@@ -16,6 +16,7 @@ members = [
     "crates/emo-channel-qq",
     "crates/emo-channel-wechat-desktop",
     "crates/emo-channel-wechat-ilink",
+    "crates/emo-channel-wechat-kf",
     "crates/emo-channel-wecom",
     "crates/emo-channel-email",
     "crates/emo-channel-x",
@@ -67,6 +68,7 @@ emo-channel-discord = { path = "crates/emo-channel-discord" }
 emo-channel-qq = { path = "crates/emo-channel-qq" }
 emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
 emo-channel-wechat-ilink = { path = "crates/emo-channel-wechat-ilink" }
+emo-channel-wechat-kf = { path = "crates/emo-channel-wechat-kf" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
 emo-channel-email = { path = "crates/emo-channel-email" }
 emo-channel-x = { path = "crates/emo-channel-x" }
@@ -89,9 +91,11 @@ emo-mcp = { path = "crates/emo-mcp" }
 emo-harness = { path = "crates/emo-harness" }
 emo-onboarding = { path = "crates/emo-onboarding" }
 anyhow = "1"
+aes = "0.8"
 async-trait = "0.1"
 base64 = "0.22"
 bytes = "1"
+cbc = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 fs2 = "0.4"

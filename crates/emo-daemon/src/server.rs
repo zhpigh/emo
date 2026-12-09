@@ -838,7 +838,11 @@ fn log_message_id<'a>(channel: &str, message_id: &'a str) -> &'a str {
 }
 
 fn log_conversation_id<'a>(channel: &str, conversation_id: &'a str) -> &'a str {
-    if matches!(channel, "mastodon" | "messenger" | "whatsapp") {
+    // The WeChat Customer Service conversation id is the opaque per-person
+    // ref. It is derived rather than raw, but it still identifies one person
+    // within the deployment, so it is redacted alongside the other
+    // per-person identifiers.
+    if matches!(channel, "mastodon" | "messenger" | "whatsapp" | "wechat-kf") {
         "<redacted>"
     } else {
         conversation_id
@@ -4733,38 +4737,53 @@ mod tests {
         mock.abort();
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn post_success_recording_failure_redacts_mastodon_message_id() {
-        static LOG_CAPTURE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    /// The captured daemon log lines.
+    ///
+    /// The daemon's log capture is a **process-wide** global subscriber, so
+    /// only one test may install it. Every test that asserts on a log line
+    /// shares this one capture and clears it before its own run.
+    static LOG_CAPTURE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-        #[derive(Clone, Copy)]
-        struct CaptureWriter;
+    #[derive(Clone, Copy)]
+    struct CaptureWriter;
 
-        impl std::io::Write for CaptureWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                LOG_CAPTURE.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
+    impl std::io::Write for CaptureWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            LOG_CAPTURE.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
         }
 
-        struct CaptureMakeWriter;
-
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureMakeWriter {
-            type Writer = CaptureWriter;
-
-            fn make_writer(&'a self) -> Self::Writer {
-                CaptureWriter
-            }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
+    }
 
+    struct CaptureMakeWriter;
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureMakeWriter {
+        type Writer = CaptureWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CaptureWriter
+        }
+    }
+
+    /// The lock that serialises the tests that share the log capture.
+    ///
+    /// The capture is one process-wide buffer, so two tests that clear and
+    /// read it must not overlap. It is an **async** mutex because the tests
+    /// that hold it await inside the test body.
+    static LOG_CAPTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Install the process-wide log capture, once.
+    ///
+    /// The level is always `INFO`, so both the `info!` and the `warn!` log
+    /// sites are captured whichever test installs first.
+    fn install_log_capture() {
         static INSTALL_CAPTURE: std::sync::Once = std::sync::Once::new();
         INSTALL_CAPTURE.call_once(|| {
             let subscriber = tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::WARN)
+                .with_max_level(tracing::Level::INFO)
                 .without_time()
                 .with_ansi(false)
                 .with_writer(CaptureMakeWriter)
@@ -4772,6 +4791,12 @@ mod tests {
             tracing::subscriber::set_global_default(subscriber)
                 .expect("install the daemon log capture subscriber");
         });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn post_success_recording_failure_redacts_mastodon_message_id() {
+        let _capture_guard = LOG_CAPTURE_LOCK.lock().await;
+        install_log_capture();
         LOG_CAPTURE.lock().unwrap().clear();
 
         let temp = tempfile::tempdir().unwrap();
@@ -4829,6 +4854,135 @@ mod tests {
         assert!(!rendered.contains("mention:7:99"));
         assert!(!rendered.contains("mention:7"));
         assert!(!rendered.contains("fixture-body-canary"));
+    }
+
+    /// The WeChat Customer Service outbound log must redact the per-person
+    /// ref, exactly like the inbound log does.
+    ///
+    /// The ref is derived rather than raw, but it still identifies one person
+    /// within the deployment. Both outbound log sites are covered: the `info!`
+    /// line of a recorded send, and the `warn!` line of a send whose task fact
+    /// could not be recorded. They are separate sites with separate
+    /// `conversation_id` fields, so each needs its own assertion.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_outbound_log_redacts_the_wechat_kf_per_person_ref() {
+        let _capture_guard = LOG_CAPTURE_LOCK.lock().await;
+        install_log_capture();
+        LOG_CAPTURE.lock().unwrap().clear();
+
+        let per_person_ref =
+            "opaque_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let channel = FakeApprovalChannel::with_channel("wechat-kf");
+
+        // Case one: the send is recorded, so the `info!` line runs.
+        {
+            let shared =
+                shared_for_store_and_channel(FactStore::open_in_memory().unwrap(), channel.clone());
+            let request = Request {
+                protocol: emo_core::PROTOCOL_VERSION,
+                token: Zeroizing::new("synthetic-token".to_owned()),
+                id: 11,
+                command: Command::SendMessageConfirmed {
+                    channel: "wechat-kf".into(),
+                    conversation_id: per_person_ref.into(),
+                    body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
+                    approval_id: "synthetic-approval".into(),
+                    confirmation_code: "synthetic-code".into(),
+                },
+            };
+
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            drop(shutdown_tx);
+            let (out_tx, _out_rx) = mpsc::channel(1);
+            let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+            assert!(matches!(
+                outcome.response.as_ref().map(|response| &response.body),
+                Some(ResponseBody::Sent { .. })
+            ));
+            assert_eq!(channel.send_calls.load(AtomicOrdering::SeqCst), 1);
+        }
+
+        let captured = String::from_utf8(LOG_CAPTURE.lock().unwrap().clone()).unwrap();
+        let rendered = captured
+            .lines()
+            .filter(|line| line.contains("channel=wechat-kf"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("sent outbound message after explicit confirmation"),
+            "the outbound log line must be captured; captured {captured}"
+        );
+        assert!(
+            rendered.contains("conversation_id=<redacted>"),
+            "the outbound log must redact the per-person ref; captured {rendered}"
+        );
+        assert!(
+            !rendered.contains(per_person_ref),
+            "the outbound log must not carry the per-person ref; captured {rendered}"
+        );
+
+        // Case two: the recording fails, so the `warn!` line runs. It is a
+        // second, separate log site with its own `conversation_id` field, so
+        // it needs its own assertion.
+        LOG_CAPTURE.lock().unwrap().clear();
+        let temp = tempfile::tempdir().unwrap();
+        let database = temp.path().join("facts.sqlite3");
+        FactStore::open(&database).unwrap();
+        let store = FactStore::open_read_only(&database).unwrap();
+        let failing_channel = FakeApprovalChannel::with_channel("wechat-kf");
+        let shared = shared_for_store_and_channel(store, failing_channel.clone());
+        let trigger = rusqlite::Connection::open(&database).unwrap();
+        trigger
+            .execute_batch(
+                "CREATE TRIGGER fail_outbound_sent
+                 BEFORE INSERT ON task_facts
+                 WHEN NEW.direction = 'outbound' AND NEW.status = 'sent'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'fixture fact-store failure');
+                 END;",
+            )
+            .unwrap();
+        drop(trigger);
+
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 12,
+            command: Command::SendMessageConfirmed {
+                channel: "wechat-kf".into(),
+                conversation_id: per_person_ref.into(),
+                body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: "synthetic-code".into(),
+            },
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        assert!(matches!(
+            outcome.response.as_ref().map(|response| &response.body),
+            Some(ResponseBody::SentButRecordingFailed { .. })
+        ));
+
+        let captured = String::from_utf8(LOG_CAPTURE.lock().unwrap().clone()).unwrap();
+        let rendered = captured
+            .lines()
+            .filter(|line| line.contains("channel=wechat-kf"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("task fact recording failed"),
+            "the recording-failure log line must be captured; captured {captured}"
+        );
+        assert!(
+            rendered.contains("conversation_id=<redacted>"),
+            "the recording-failure log must redact the per-person ref; captured {rendered}"
+        );
+        assert!(
+            !rendered.contains(per_person_ref),
+            "the recording-failure log must not carry the per-person ref; captured {rendered}"
+        );
     }
 
     #[tokio::test]
