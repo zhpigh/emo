@@ -5,9 +5,10 @@ Bot)** long connection. This is the independent `wecom` channel, display name
 "企业微信", not the separate opt-in `wechat`/`微信` desktop channel. They share no
 configuration, credentials, state, target parsing, docs, or status semantics.
 The WeChat desktop connector for personal accounts (macOS Accessibility) is
-detection-only and fail-closed by default: it reports detection state and never
-lists conversations, reads, or sends, so it is not a message channel. The
-supported personal WeChat path is the official Tencent iLink/ClawBot opt-in
+not a message channel and is not loaded by the daemon: it never lists
+conversations, reads, or sends, and the daemon exposes no runtime detection
+state for it. The supported personal WeChat path is the official Tencent
+iLink/ClawBot opt-in
 beta. No personal-account protocol, Official Account callback, public URL,
 webhook, relay, or inbound listener is implemented.
 

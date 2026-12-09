@@ -18,7 +18,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-qq](emo-channel-qq.md) | Official QQ Bot gateway and OpenAPI v2 transport |
 | [emo-channel-discord](emo-channel-discord.md) | Official Discord Bot Gateway and REST text channel |
 | [emo-channel-wechat-ilink](emo-channel-wechat-ilink.md) | Official Tencent iLink/ClawBot direct text channel `wechat` / `微信` |
-| [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Historical AX detection-only connector; not a daemon send/receive provider |
+| [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Historical AX desktop connector; not a daemon send/receive provider and not loaded by the daemon |
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
 | [emo-channel-email](emo-channel-email.md) | Unified email channel over rustls IMAP/SMTP transports |
 | [emo-channel-x](emo-channel-x.md) | Official X API v2 DMs with PKCE and confirmed sends |

@@ -40,9 +40,17 @@ real desktop.
 1. **Confirmed:** the static gate catches focus capture, input synthesis,
    hooks/injection, screenshot/clipboard capture, unsafe private paths,
    privacy-canary leakage, and baseline increases.
-2. **Confirmed debt:** `emo-daemon` still links the WeChat GUI adapter. The
-   audit reports `degraded` and the guard holds both debt metrics at 1. This is
-   not a claim of process/session isolation.
+2. **Confirmed (measured 2026-12-09):** no GUI adapter is linked into the
+   daemon. A fresh `cargo run -q -p emo-cli -- audit isolation --source-root .`
+   reports `process_boundary` and `session_paths` as `pass` ("No GUI adapter is
+   linked into the daemon" / "No GUI adapter is reachable from a non-host
+   process"), with `shared_process_adapters` and `out_of_bound_session_paths`
+   both at 0. `docs/isolation/isolation.baseline.json` still records the
+   2026-12-05 snapshot, where both checks were `degraded` and both metrics were
+   1; that file is the ratchet's historical anchor and is intentionally left
+   unchanged, so the current observed 0 is below the recorded baseline and the
+   guard still passes. This is a static source result only and is not a claim
+   of runtime process/session isolation.
 3. **Not verified:** a real dedicated, unlocked GUI isolation host; its AX
    permission scope; user-control/handoff state; runtime zero-occupancy;
    resource cost; cold/hot readiness; recovery time; and false-positive rate.
