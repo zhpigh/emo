@@ -32,17 +32,22 @@ event`.
 
 ## Executing a freshly copied binary
 
-- **Seen 2×** on hosted Linux CI (runs 47997895184 and 48104492992, both on
-  `ubuntu-latest`): `crates/emo-cli/tests/setup_binary.rs` failed at the
-  `Command::output()` unwrap with `ETXTBSY` ("Text file busy") right after
-  `std::fs::copy` put the `emo` binary on disk. Linux refuses to `exec` an
-  inode whose write count is still above zero, and the write descriptor taken
-  by the copy is released in the deferred `fput`, which is not ordered against
-  the following spawn, so the copy and the exec can overlap.
-  To put a binary on disk for execution, copy it to a sibling staging path and
-  `rename` it onto the final name: the rename publishes an inode that is
-  already fully written and no longer held open for writing. Never rely on a
-  retry, a sleep, or on ignoring `ETXTBSY`.
+- **Seen 3×** on hosted Linux CI (runs 47997895184, 48104492992, and 48209187459,
+  all on `ubuntu-latest`): `crates/emo-cli/tests/setup_binary.rs` failed at the
+  `Command::output()` unwrap with `ETXTBSY` ("Text file busy") right after the
+  `emo` binary was put on disk with `std::fs::copy`. The kernel rule behind
+  that error is confirmed by a positive control: Linux refuses to `exec` a
+  file whose inode still has an open writer.
+  The exact mechanism that makes the failure intermittent was not isolated. An
+  independent stress measurement on real Linux could not tell the
+  copy-onto-the-final-path form and the copy-to-a-staging-path-then-`rename`
+  form apart, so `rename` is not known to remove the race, and the earlier
+  claim that the rename publishes an inode that is no longer held open for
+  writing is not established by that measurement.
+  The staging-then-`rename` form is kept because it has not been shown to be
+  worse than copying straight onto the final path, which makes it the
+  conservative shape while the mechanism is unknown; it is not a proven fix.
+  Never rely on a retry, a sleep, or on ignoring `ETXTBSY`.
 
 ## Test readiness
 

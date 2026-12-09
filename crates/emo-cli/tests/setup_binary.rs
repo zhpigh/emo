@@ -44,16 +44,24 @@ fn initialize_store(emo_home: &Path) {
 
 /// Put the built `emo` binary at `target` so a test can execute it.
 ///
-/// `std::fs::copy` opens the destination for writing, and the kernel keeps the
-/// destination inode's write count above zero until that write descriptor is
-/// released. Linux refuses to `exec` a file whose inode still has a writer
-/// (`ETXTBSY`), and the release is not ordered against the following spawn, so
-/// copying straight onto the final path can fail the exec with
-/// "Text file busy".
+/// On hosted Linux CI this test has failed intermittently with `ETXTBSY`
+/// ("Text file busy") at the `Command::output()` unwrap, right after the
+/// `emo` binary was put on disk. The kernel rule behind that error is
+/// confirmed: Linux refuses to `exec` a file whose inode still has an open
+/// writer.
 ///
-/// Copying to a sibling temporary file and then renaming it into place
-/// removes the race: the rename publishes a fully written inode, and by the
-/// time the caller executes `target` the write descriptor is already closed.
+/// The exact mechanism that makes the failure intermittent was not isolated.
+/// An independent stress measurement on real Linux could not tell the
+/// copy-onto-the-final-path form and the copy-to-a-staging-path-then-rename
+/// form apart, so the rename is not known to remove the race.
+///
+/// This therefore copies to a sibling staging path and renames it onto the
+/// final name. That form has not been shown to be worse than copying straight
+/// onto the final path, so it is the conservative shape to keep while the
+/// mechanism is unknown. It is not a proven fix, and it does not change what
+/// this test asserts.
+///
+/// Never rely on a retry, a sleep, or on ignoring `ETXTBSY`.
 fn install_executable(source: &Path, target: &Path) {
     let mut staging = target.as_os_str().to_owned();
     staging.push(".staged");
