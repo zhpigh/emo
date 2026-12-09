@@ -167,14 +167,18 @@ jobs:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          [[ "$EVENT_NAME" == pull_request ]]
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$EXPECTED_SHA" == "$HEAD_SHA" ]]
+          # Every assertion in this step uses `[[ ... ]] || exit 1`: this job
+          # runs on macos-latest, whose bash 3.2 does not abort on a failing
+          # compound command in statement position, so a bare `[[ ]]` here
+          # would silently pass. `|| exit 1` aborts on both bash 3.2 and bash 5.
+          [[ "$EVENT_NAME" == pull_request ]] || exit 1
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EXPECTED_SHA" == "$HEAD_SHA" ]] || exit 1
           actual=$(git rev-parse HEAD)
           printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\n' \
             "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual"
-          [[ "$actual" == "$EXPECTED_SHA" ]]
+          [[ "$actual" == "$EXPECTED_SHA" ]] || exit 1
       - name: Prove the macOS-only regression tests are present on this checkout
         env:
           SOURCE_FILE: crates/emo-channel-wechat-desktop/src/macos.rs
@@ -227,11 +231,16 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          [[ "$EVENT_NAME" == pull_request ]]
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$EVENT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$EXPECTED_SHA" == "$MERGE_CANDIDATE_SHA" ]]
+          # Every assertion in this step uses `test` or `[[ ... ]] || exit 1`:
+          # this job runs on macos-latest, whose bash 3.2 does not abort on a
+          # failing compound command in statement position, so a bare `[[ ]]`
+          # here would silently pass. `test` and `|| exit 1` both abort on
+          # bash 3.2 and on bash 5.
+          [[ "$EVENT_NAME" == pull_request ]] || exit 1
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EVENT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EXPECTED_SHA" == "$MERGE_CANDIDATE_SHA" ]] || exit 1
           actual=$(git rev-parse HEAD)
           base_tip=$(git rev-parse "refs/remotes/origin/$BASE_REF")
           merge_parent1=$(git rev-parse HEAD^1)
@@ -239,10 +248,6 @@ jobs:
           printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\nbase_ref=%s\nbase_tip=%s\nmerge_parent1=%s\nmerge_parent2=%s\nevent_base_sha=%s\n' \
             "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual" \
             "$BASE_REF" "$base_tip" "$merge_parent1" "$merge_parent2" "$EVENT_BASE_SHA"
-          # Every assertion below uses `test`, not a bare `[[ ]]`: this job runs
-          # on macos-latest, whose bash 3.2 does not abort on a failing
-          # compound command in statement position, so a bare `[[ ]]` here
-          # would silently pass. `test` aborts on both bash 3.2 and bash 5.
           test "$actual" = "$EXPECTED_SHA"
           test "$merge_parent2" = "$HEAD_SHA"
           test "$merge_parent1" = "$base_tip"
