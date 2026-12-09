@@ -1,4 +1,4 @@
-# ADR 0011: Shared typed access layer and bounded daemon waits
+# ADR 0018: Shared typed access layer and bounded daemon waits
 
 - Status: Accepted
 - Date: 2026-12-05

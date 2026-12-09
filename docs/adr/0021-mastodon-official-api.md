@@ -1,4 +1,4 @@
-# ADR 0013: Mastodon uses the official REST API with bounded polling
+# ADR 0021: Mastodon uses the official REST API with bounded polling
 
 - Status: Proposed
 - Date: 2026-12-06

@@ -1,6 +1,6 @@
 # emo-channel-mastodon
 
-Official Mastodon API adapter (`mastodon`, display name `Mastodon`) using bounded outbound notification polling and reply-only status sends. The daemon owns the connection; there are no webhooks, public listeners, relays, private protocols, personal-account automation, or simulated sends. See [ADR 0013](../adr/0013-mastodon-official-api.md).
+Official Mastodon API adapter (`mastodon`, display name `Mastodon`) using bounded outbound notification polling and reply-only status sends. The daemon owns the connection; there are no webhooks, public listeners, relays, private protocols, personal-account automation, or simulated sends. See [ADR 0021](../adr/0021-mastodon-official-api.md).
 
 ## Runtime behavior
 
