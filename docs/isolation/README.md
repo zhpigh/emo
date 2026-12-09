@@ -100,9 +100,10 @@ The shared-process/session debt is tightened to 0, the value measured on
 - `out_of_bound_session_paths = 0` — that adapter is no longer reachable from
   a non-host process.
 
-Both were tightened, not loosened: the migration away from the daemon boundary
-already happened, so the limits and the committed baseline now match the
-measurement. Zero here is a source-level result about the daemon process
+Both were tightened, not loosened: the adapter has been moved out of the
+daemon's runtime dependencies, so the limits and the committed baseline now
+match the measurement. A separate isolated host binary for it does not exist in
+this repository yet. Zero here is a source-level result about the daemon process
 boundary; it is not evidence that a real GUI host is isolated, dedicated,
 unlocked, or verified — those host-mode items remain **未验证**. Every
 isolation metric is lower-is-better: `guard::compare` rejects any candidate

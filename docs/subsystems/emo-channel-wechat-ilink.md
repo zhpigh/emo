@@ -141,7 +141,8 @@ payload 中。这些都不是微信真实收发证据，也不证明真实扫码
 daemon 生命周期；按 store 的 `occurred_at` 相隔 **126.09 秒** —— daemon 日志那两行相隔
 124.63 秒，因为日志写于落库之后，量的是记录时刻而非事件时刻）；**未验证的是对方回信这一段**
 —— 那次出站没有拿到对方的回执。四行记录的
-`sender_hash` 全同（per-sender 的 `sha256(from_user_id)`，而入站时它与 `conversation_id` 取的是
+`sender_hash` 全同（三行入站是 per-sender 的 `sha256(from_user_id)`，出站那行是
+`sha256(conversation_id)`，而本次入站的 `from_user_id` 与 `conversation_id` 取的是
 同一个值），**只有一个账号参与**，不是双账号往返。完整记录见
 [微信真实收发验收清单](../channels/wechat-real-account-acceptance.md)。
 beta 接口变更、账号资格、地区/灰度、速率限制和真实 delivery 语义仍是显式风险。
