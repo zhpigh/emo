@@ -48,7 +48,7 @@ registry records `receive: false`, `send_text: true`, `send_file: false`, and
 explicitly authorized targets, but receive and daemon reply remain fail closed
 because LINE requires a public HTTPS webhook and public ingress/cloud relays are
 paused. Offline configuration never proves LINE authorization or delivery.
-`whatsapp` is an official WhatsApp Cloud API channel with outbound text sends and a signed inbound seam. Receive requires the user-operated public HTTPS gateway and private Unix connection profile because emo never hosts a public callback. File send and download are unsupported. The registry requires `EMO_WHATSAPP_ALLOWED_RECIPIENTS` to contain
+`whatsapp` is an official WhatsApp Cloud API channel with per-contact inbound and per-send-approved outbound text. Receive requires the owner-operated public HTTPS gateway and private Unix connection profile because emo never hosts a public callback; the repository supplies that gateway as a separate loopback-only process (`emo whatsapp gateway`). The AI addresses a person by the scoped opaque contact reference learned from that contact's inbound message, and every send needs one explicit single-use approval bound to the canonical destination and body hash. File send and download are unsupported. The registry requires `EMO_WHATSAPP_ALLOWED_RECIPIENTS` to contain
 1–128 unique exact canonical `phone:<8-15 decimal digits>` targets within 8192
 bytes and `EMO_WHATSAPP_SEND_AUTHORIZED` to parse as true; offline doctor validates
 both without reading the access-token value. The adapter enforces the same
