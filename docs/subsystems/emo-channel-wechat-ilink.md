@@ -130,10 +130,21 @@ TTL；确认时再次检查这些值、context token、会话有效性和 allowl
 transport 覆盖每个状态转换（等待、已扫码、redirect 不跟随、验证码提示/重试/成功、
 验证码封锁、过期、窗口超时、已绑定、未知状态、凭据不全、非官方 baseurl）、
 logout zeroize、显式 allowlist 不被扩大，以及 token 不出现在视图/Debug/IPC
-payload 中。这些都不是微信真实收发证据，也不证明真实扫码可用。真实账号 A/B 验证仍待执行：至少需要两个用户、用 `emo wechat login` 真实扫码
-（含手机验证数字路径）、真实 direct 入站、
-带 context token 的确认后出站、撤销/过期和停机检查。beta 接口变更、账号资格、
-地区/灰度、速率限制和真实 delivery 语义仍是显式风险。
+payload 中。这些都不是微信真实收发证据，也不证明真实扫码可用。
+
+真实账号验证已于 2026-12-09 部分执行：两个不同的扫码登录会话、同一条对话。
+第一次会话收到 2 条真实入站；第二次会话收到 1 条真实入站，**并在该会话内出站 1 条**
+（出站所需的 context token 来自该会话内的那条入站），出站是在主人显式单次授权下发出的
+（官方接口返回 `ret=0` 并给出官方 `message_id` 7536260470308028168，22 字节；emo 将其
+记为 `sent`）。合计入站 3 条、出站 1 条，但**分属两次独立扫码登录会话**。
+**单次会话内的进出互换在第二次会话里发生过**（入站 1 条 → 出站 1 条，同一次扫码登录、同一
+daemon 生命周期；按 store 的 `occurred_at` 相隔 **126.09 秒** —— daemon 日志那两行相隔
+124.63 秒，因为日志写于落库之后，量的是记录时刻而非事件时刻）；**未验证的是对方回信这一段**
+—— 那次出站没有拿到对方的回执。四行记录的
+`sender_hash` 全同（per-sender 的 `sha256(from_user_id)`，而入站时它与 `conversation_id` 取的是
+同一个值），**只有一个账号参与**，不是双账号往返。完整记录见
+[微信真实收发验收清单](../channels/wechat-real-account-acceptance.md)。
+beta 接口变更、账号资格、地区/灰度、速率限制和真实 delivery 语义仍是显式风险。
 
 桌面 AX crate 仅保留历史兼容测试，不再是 daemon `wechat` 收发 provider；任何
 AX detection-only 结果都不能宣称官方 iLink 收发完成。
