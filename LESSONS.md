@@ -251,3 +251,28 @@ handshake byte, and the caller must release the child before joining that
 thread. And a test that parks the child in `pre_exec` inherits *every*
 descriptor the parent has open, so the parent must not hold descriptors that
 the test asserts on afterwards.
+
+## Probing a platform's `stat` spelling
+
+- **Seen 1×** on `master`: `scripts/dev/test-release-package.sh` collected the
+  inspected package's state with
+  `find ... -exec stat -f '%N %m' {} \; 2>/dev/null | sort || find ... -exec stat -c '%n %Y' {} \; | sort`.
+  Two defects stacked. On GNU, `stat -f` is short for `--file-system`, so
+  `stat -f '%N %m'` prints a five-line snapshot of the filesystem instead of
+  the file's name and mtime; the `Blocks: Free` and `Inodes: Free` counters
+  move whenever another process allocates space, so the read-only assertion
+  reported a modification that never happened. And the `||` fallback never
+  ran, because a pipeline reports the exit status of its *last* command
+  (`sort`), so the working GNU `-c` spelling was dead code.
+  Two lessons. First, the BSD and GNU spellings for the same fact are not
+  interchangeable, so pick one by probing, and make the probe check the
+  **output shape** rather than only the exit status: a GNU filesystem
+  snapshot is five lines and starts with `File: "..."`, so a shape check
+  rejects it. Second, never write `cmd | sort || fallback`: the pipeline
+  masks `cmd`'s status, so the fallback is unreachable. Capture the output,
+  check the status, then sort the captured text.
+  A read-only assertion is only worth its cost if it can still fail. Prove it
+  with a negative control: a checker that changes only an mtime, and a
+  checker that adds a file. Then prove the control is not vacuous by running
+  deliberately weakened variants (names only, mtimes only, comparison always
+  succeeds) and confirming each is caught.
