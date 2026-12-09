@@ -12,7 +12,10 @@ type HmacSha256 = Hmac<sha2::Sha256>;
 /// Product channel ids are stable. Subject type, application type, scopes, and
 /// ingress are connection details and never become additional channel ids.
 pub fn is_known_product_channel(channel: &str) -> bool {
-    matches!(channel, "douyin" | "kuaishou" | "xiaohongshu" | "whatsapp")
+    matches!(
+        channel,
+        "douyin" | "kuaishou" | "xiaohongshu" | "whatsapp" | "wechat-kf"
+    )
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -890,5 +893,15 @@ mod tests {
             let profile = ConnectionProfile::new("conn-1", channel, "enterprise", "app");
             assert!(profile.validate().is_err());
         }
+    }
+
+    #[test]
+    fn the_wechat_customer_service_channel_is_a_valid_webhook_profile() {
+        // The WeChat Customer Service callback is the official inbound seam
+        // for that channel, so unlike the personal-WeChat channel it must be
+        // accepted as a webhook profile.
+        let profile =
+            ConnectionProfile::new("kf-main", "wechat-kf", "enterprise", "customer_service");
+        assert!(profile.validate().is_ok());
     }
 }
