@@ -486,7 +486,7 @@ emo --home <home> channels
 emo --home <home> --json recv --conversation <conversation-id> --ids-only
 emo --home <home> --json recv --conversation <conversation-id> --ids-only --wait --timeout 30 --wait-id incoming-1
 emo --home <home> cancel-wait --wait-id incoming-1
-emo --home <home> desktop-status --connector wechat   # reports "desktop connector wechat is not configured"
+emo --home <home> desktop-status --connector wechat   # exit 4, desktop_not_found: no AX desktop connector
 ```
 
 For non-email text send, use the [portable direct argv and in-memory stdin

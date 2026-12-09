@@ -21,7 +21,17 @@ receiving messages, or sending messages in this release, and the daemon does
 not load this connector at all.** There is no daemon path that observes AX
 structure: `emo desktop-status --connector wechat` and the MCP `desktop_status`
 tool resolve the connector from the daemon's loaded channels and therefore
-report `desktop_not_found` ("desktop connector wechat is not configured").
+report `desktop_not_found`. Two different messages reach that same code, and
+both mean the same thing — there is no AX desktop connector here:
+
+- The daemon registers the official iLink adapter under the channel id
+  `wechat`, and that adapter is not a desktop connector. When `wechat` is
+  loaded (`EMO_WECHAT_ILINK=1`, the normal case, including while it waits for
+  a login) the message is "channel wechat is not a desktop connector".
+- When no `wechat` channel is loaded at all (`EMO_WECHAT_ILINK` is not true),
+  the message is "desktop connector wechat is not configured".
+
+Both exit with code 4. Branch on the code, not on the message text.
 A matching version prefix, AX grant, target allowlist, or subsequent unlock
 does not enable personal operations, and no configuration can enable them.
 Do not retry a blocked send.
@@ -148,8 +158,14 @@ own background activity or any older clients still using it.
 4. With the new CLI, run `emo --home "$EMO_HOME" desktop-status --connector wechat`.
    It fails with exit code 4 (`desktop_not_found`) because the daemon loads
    only the official iLink `wechat` provider and registers no desktop
-   connector. That is the expected result, not a successful status report; do
-   not try list/read/send to establish readiness. Then rerun ordinary setup
+   connector. The message depends on what the `wechat` id resolves to: it is
+   "channel wechat is not a desktop connector" when the iLink provider is
+   loaded (`EMO_WECHAT_ILINK=1`), and "desktop connector wechat is not
+   configured" when no `wechat` channel is loaded at all. Both are exit code 4
+   with the `desktop_not_found` code, so check the code and the exit status
+   rather than matching the message text. That is the expected result, not a
+   successful status report; do not try list/read/send to establish
+   readiness. Then rerun ordinary setup
    with the new CLI and `emo-mcp` before
    reconnecting the Harness. If an existing MCP entry points at an old path,
    review it manually; setup will not silently replace a conflicting entry.
@@ -161,6 +177,10 @@ The compatibility list/read commands retain `status`, `conversations` or
 MCP returns `isError: true`. A status call for the `wechat` connector fails the
 same way, because the daemon registers no desktop connector for it: the CLI
 exits 4 and MCP returns `isError: true` with the `desktop_not_found` reason.
+The message text varies with what the `wechat` id resolves to — "channel
+wechat is not a desktop connector" when the iLink provider is loaded, and
+"desktop connector wechat is not configured" when it is not — so branch on the
+`desktop_not_found` code and the exit status, not on the message.
 Tool names and the
 `desktop_target_label` field remain
 compatible, but the field does not enable native personal sends.
