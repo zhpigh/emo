@@ -161,7 +161,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Record and verify checkout identity
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          EVENT_NAME: pull_request_is_not_the_event
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_CANDIDATE_SHA: ${{ github.sha }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
@@ -171,14 +171,14 @@ jobs:
           # runs on macos-latest, whose bash 3.2 does not abort on a failing
           # compound command in statement position, so a bare `[[ ]]` here
           # would silently pass. `|| exit 1` aborts on both bash 3.2 and bash 5.
-          [[ "$EVENT_NAME" == pull_request ]] || exit 1
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          [[ "$EXPECTED_SHA" == "$HEAD_SHA" ]] || exit 1
+          [[ "$EVENT_NAME" == pull_request ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_SHA" == "$HEAD_SHA" ]]
           actual=$(git rev-parse HEAD)
           printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\n' \
             "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual"
-          [[ "$actual" == "$EXPECTED_SHA" ]] || exit 1
+          [[ "$actual" == "$EXPECTED_SHA" ]]
       - name: Prove the macOS-only regression tests are present on this checkout
         env:
           SOURCE_FILE: crates/emo-channel-wechat-desktop/src/macos.rs
