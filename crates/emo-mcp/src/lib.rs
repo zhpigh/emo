@@ -284,7 +284,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "desktop_status",
-            "description": "Report metadata-only detection for opt-in personal WeChat 4.2.1 (wechat). Native personal conversation listing, reading, receiving, and sending are paused. WeCom (wecom, 企业微信) is a separate official channel.",
+            "description": "Report whether a desktop connector is configured for the daemon. Personal WeChat desktop operations are paused and the macOS Accessibility connector is not loaded by the daemon, so this reports it as not configured rather than a detection state. Native personal conversation listing, reading, receiving, and sending are paused. Personal WeChat uses the official Tencent iLink path. WeCom (wecom, 企业微信) is a separate official channel.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -295,7 +295,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "list_desktop_conversations",
-            "description": "Compatibility tool. Listing native personal WeChat conversations is paused, even on an unlocked, permitted host. Unavailable operations return a tool error with a redacted reason; use desktop_status for detection.",
+            "description": "Compatibility tool. Listing native personal WeChat conversations is paused, even on an unlocked, permitted host: the AX connector is not loaded by the daemon, so this returns a redacted not-configured error rather than conversations. WeCom (wecom, 企业微信) is a separate official channel.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -306,7 +306,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "read_desktop_conversation",
-            "description": "Compatibility tool. Reading native personal WeChat conversations is paused. Unavailable operations return a tool error with a redacted reason; use desktop_status for detection.",
+            "description": "Compatibility tool. Reading native personal WeChat conversations is paused, and the AX connector is not loaded by the daemon, so this returns a redacted not-configured error rather than messages. WeCom (wecom, 企业微信) is a separate official channel.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

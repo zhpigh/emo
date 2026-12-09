@@ -9,8 +9,15 @@ install:
     ./target/release/emo setup
 
 # Build independently distributable plugin packages in a new empty directory.
+# The output directory must not exist; use `just plugin-packages-rebuild` to
+# regenerate the default one.
 plugin-packages:
     ./scripts/package-plugins.sh
+
+# Regenerate the default plugin package directory, replacing the packages it
+# holds. It never writes into a directory that holds anything else.
+plugin-packages-rebuild:
+    ./scripts/package-plugins.sh --rebuild
 
 # Build the real workspace, stage a releasable directory and archive, and
 # verify both carry emo, emo-mcp and emo-daemon. Never publishes a release.
@@ -21,7 +28,7 @@ package dir="dist/emo":
     scripts/dev/check-release-package.sh {{quote(dir)}}.tar.gz
 
 # The single completion gate.
-check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test verify-observation
+check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test plugin-package-test verify-observation
 
 # Exercise the observe-only live path using a Unix-socket stand-in, never a provider.
 verify-observation:
@@ -71,6 +78,11 @@ verify-selftest:
 # Offline contract test for the read-only release-package content check.
 release-package-test:
     scripts/dev/test-release-package.sh
+
+# Offline contract test for the plugin packaging script's output ownership
+# rules. It never builds a real plugin.
+plugin-package-test:
+    scripts/dev/test-package-plugins.sh
 
 # Inspect a built release directory or archive for emo, emo-mcp and emo-daemon.
 release-package-check directory:

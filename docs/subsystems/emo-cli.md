@@ -149,9 +149,11 @@ a fallback, then polls until the owner scans (and, if the phone asks for
 it, types the verification number read from `/dev/tty`). The bot token is
 installed in daemon memory only and never crosses IPC; `emo wechat logout`
 revokes and zeroizes it. Outbound iLink text still fails closed: every send
-must go through the daemon `prepare_send` plus one exact, single-use approval. Personal WeChat 4.2.1 desktop automation remains
-detection only, not listing, reading, receiving, or sending. Use
-`emo desktop-status --connector wechat` for redacted detection metadata.
+must go through the daemon `prepare_send` plus one exact, single-use approval. The
+personal WeChat 4.2.1 desktop AX connector is not a message channel: it never
+lists, reads, receives, or sends, and the daemon does not load it, so
+`emo desktop-status --connector wechat` currently reports that the connector
+is not configured rather than a runtime detection state.
 Rejected desktop list/read commands retain their JSON fields and exit nonzero;
 `--desktop-target-label` is retained for compatibility, not to enable sending.
 Telegram text targets use `chat:<numeric_chat_id>`; forum topics use
@@ -291,8 +293,9 @@ Prerequisite checks:
 - `$EMO_HOME` is reported `UNVERIFIED` during planning and becomes `ok` only
   after the daemon has initialized the task-fact store.
 
-Ordinary setup checks the same-home daemon's detection-only contract, then
-launches the exact `emo-mcp` command in the plan with the planned `EMO_HOME`.
+Ordinary setup checks the same-home daemon's desktop contract
+(`wechat_detection_only_v1`), then launches the exact `emo-mcp` command in the
+plan with the planned `EMO_HOME`.
 Along with MCP `initialize` and `tools/list` discovery, it requires the
 versioned [MCP desktop contract declaration](emo-mcp.md#protocol). It checks
 compatibility, not executable identity or protection against later file

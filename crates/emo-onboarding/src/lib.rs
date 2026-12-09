@@ -201,8 +201,8 @@ const REASON_METADATA: &[ReasonMetadata] = &[
     },
     ReasonMetadata {
         code: "desktop_operations_paused",
-        remediation: "check_daemon_desktop_status",
-        summary: "Personal WeChat is detection-only; offline doctor cannot check lock, Accessibility permission, app version, or AX tree.",
+        remediation: "build_and_run_ax_probe",
+        summary: "Personal WeChat desktop automation is paused and the AX connector is not loaded by the daemon, so the daemon reports no detection state; only the standalone probe observes AX structure. Offline doctor cannot check lock, Accessibility permission, app version, or AX tree.",
     },
     ReasonMetadata {
         code: "legacy_desktop_disabled",

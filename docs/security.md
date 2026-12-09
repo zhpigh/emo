@@ -408,8 +408,11 @@ is explicit opt-in.
   exact allowlisted subscriber id in addition to daemon send policy. Public
   HTTPS webhook ingress is paused; no listener, callback parser, `set_webhook`
   call, or simulated receive exists, and full Viber receive remains blocked.
-- Personal WeChat 4.2.1 is detection-only. On an unlocked isolated session,
-  the daemon checks AX structure without fetching chat labels, identifiers,
+- Personal WeChat 4.2.1 desktop automation is not a message channel, and the
+  daemon does not load the AX connector, so no daemon path reports a runtime
+  detection state. Where the standalone probe observes AX structure on an
+  unlocked isolated session, it checks AX structure without fetching chat
+  labels, identifiers,
   drafts, or bodies. It does not click, type, list chats, read messages, send,
   or retry. WeCom is a separate official Intelligent Bot long-connection
   channel, with its own configuration, credentials, and targets. Personal

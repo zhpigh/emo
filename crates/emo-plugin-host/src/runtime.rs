@@ -354,7 +354,10 @@ impl PluginChannel {
                 return Err(EmoError::Channel("plugin package validation failed".into()));
             }
         };
-        if !current.enabled || current.manifest != self.installed.manifest {
+        if !current.enabled
+            || !current.core_compatible
+            || current.manifest != self.installed.manifest
+        {
             state.terminal = true;
             return Err(EmoError::NotPermitted);
         }
@@ -750,7 +753,10 @@ impl Channel for PluginChannel {
             .manager
             .info(self.channel_id())
             .map_err(|_| EmoError::Channel("plugin package validation failed".into()))?;
-        if !current.enabled || current.manifest != self.installed.manifest {
+        if !current.enabled
+            || !current.core_compatible
+            || current.manifest != self.installed.manifest
+        {
             return Err(EmoError::NotPermitted);
         }
         validate_required_credentials(&current.manifest)
@@ -843,6 +849,7 @@ pub async fn invoke_harness_plugin(
         }
     };
     if !installed.enabled
+        || !installed.core_compatible
         || installed.manifest.plugin_type != PluginType::Harness
         || !installed
             .manifest

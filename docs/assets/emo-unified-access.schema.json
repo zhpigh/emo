@@ -78,7 +78,7 @@
           "--connector",
           "wechat"
         ],
-        "purpose": "Metadata-only detection; no personal chat access.",
+        "purpose": "Reports whether a desktop connector is configured; the personal WeChat AX connector is not loaded by the daemon and no personal chat access exists.",
         "requires_explicit_authorization": false,
         "stdin": "none"
       }

@@ -90,9 +90,9 @@ hardware-key access controls (`kSecAccessControlPrivateKeyUsage` and
 `kSecAccessControlBiometryCurrentSet`); a successful `LAContext` callback by
 itself is not independently verifiable and does not attest to displayed text.
 emo has no enrolled owner key, identity-checked review app, or verified private
-display path. The WeChat Accessibility (AX) detection connector supplies none of
-these: it reports detection state only and never lists conversations, reads, or
-sends.
+display path. The WeChat Accessibility (AX) desktop connector supplies none of
+these: it is not a message channel, it never lists conversations, reads, or
+sends, and the daemon does not load it.
 
 A candidate macOS integration must satisfy **all** of the following before
 production delivery can be enabled:

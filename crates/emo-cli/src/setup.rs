@@ -3737,7 +3737,7 @@ mod tests {
             "api_version": 1,
             "protocol_version": 1,
             "core_compatibility": {
-                "min_core_version": "0.2.0",
+                "min_core_version": "0.1.0",
                 "max_core_version": "0.2.0"
             },
             "entrypoint": format!("bin/emo-plugin-{id}"),

@@ -91,7 +91,7 @@ channel_required_vars() {
         dingtalk) printf '%s\n' "EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET" ;;
         qq) printf '%s\n' "EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET" ;;
         wecom) printf '%s\n' "EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET" ;;
-        wechat) printf '%s\n' "EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
+        wechat) printf '%s\n' ;;
         discord) printf '%s\n' "EMO_DISCORD_BOT_TOKEN" ;;
         telegram) printf '%s\n' "EMO_TELEGRAM_BOT_TOKEN" ;;
         slack) printf '%s\n' "EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN" ;;
@@ -613,6 +613,112 @@ SHIM
             "result=PASS" "exit=$EXIT_CREDENTIALS"
     done
 
+    # Bash 3.2 with nounset expands an empty array as an unbound variable, so a
+    # channel with no required variables must still expand to zero words. This
+    # asserts the guarded expansion directly, so the check does not depend on
+    # the runner's bash version: Linux CI ships bash 5, where the unguarded
+    # form would silently succeed and hide the regression.
+    local empty_guard_rc
+    empty_guard_rc=0
+    (
+        set -euo pipefail
+        empty_arr=()
+        # The guarded form must yield zero words for an empty array...
+        guarded=$(printf '%s' ${empty_arr[@]+"${empty_arr[@]}"})
+        [ -z "$guarded" ] || exit 1
+        # ...and must still yield every element for a populated one, including
+        # an element that contains a space.
+        filled=(one "two three")
+        guarded=$(printf '%s|' ${filled[@]+"${filled[@]}"})
+        [ "$guarded" = "one|two three|" ] || exit 1
+    ) >/dev/null 2>&1 || empty_guard_rc=$?
+    if [ "$empty_guard_rc" -ne 0 ]; then
+        printf '[%s] FAIL self-test empty-array expansion is not bash 3.2 safe\n' \
+            "$(timestamp_utc)" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    evidence "suite=selftest" "case=empty-array-expansion" "result=PASS" \
+        "empty=zero-words" "populated=all-elements" "bash=3.2-safe"
+
+    # Static guard on this script's own call sites. The runtime assertion above
+    # proves the idiom works; this proves the script still uses it, so a later
+    # edit cannot reintroduce the unguarded expansion unnoticed. Linux CI runs
+    # bash 5, where the unguarded form would not fail at all.
+    #
+    # The guarded form adds a "+" to the element subscript and wraps the
+    # expansion in quotes, so it contains the plain form as a substring:
+    # searching for the plain form alone cannot tell the two apart. The check
+    # therefore removes every occurrence of the whole guarded construct and
+    # then looks for a surviving plain expansion. What is left over is exactly
+    # the unguarded sites, even when one line carries both forms.
+    #
+    # The two search strings are assembled at runtime from a separate dollar
+    # variable, so this guard's own source lines cannot match them. Comments
+    # are stripped first, so prose that mentions the array is not mistaken for
+    # a call site.
+    local dollar plain_ref guard_ref guarded_construct unguarded_sites
+    dollar='$'
+    plain_ref="${dollar}{COLLECTED_ENV[@]}"
+    guard_ref="${dollar}{COLLECTED_ENV[@]+"
+    guarded_construct="${guard_ref}\"${plain_ref}\"}"
+    unguarded_sites=$(awk -v plain="$plain_ref" -v construct="$guarded_construct" '
+        function strip_comment(s,   i, c, out, n, in_sq, in_dq, prev) {
+            n = length(s)
+            out = ""
+            in_sq = 0
+            in_dq = 0
+            prev = ""
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (in_sq) {
+                    if (c == "\047") in_sq = 0
+                } else if (in_dq) {
+                    if (c == "\\") {
+                        out = out c
+                        i++
+                        out = out substr(s, i, 1)
+                        prev = ""
+                        continue
+                    }
+                    if (c == "\"") in_dq = 0
+                } else {
+                    if (c == "\047") {
+                        in_sq = 1
+                    } else if (c == "\"") {
+                        in_dq = 1
+                    } else if (c == "#" && (prev == "" || prev == " " || prev == "\t")) {
+                        break
+                    }
+                }
+                out = out c
+                prev = c
+            }
+            return out
+        }
+        {
+            body = strip_comment($0)
+            if (body ~ /^[ \t]*$/) next
+            residual = body
+            while ((p = index(residual, construct)) > 0) {
+                residual = substr(residual, 1, p - 1) \
+                    substr(residual, p + length(construct))
+            }
+            if (index(residual, plain) > 0) print NR ": " $0
+        }
+    ' "$SCRIPT_PATH" || true)
+    if [ -n "$unguarded_sites" ]; then
+        printf '[%s] FAIL self-test found an unguarded COLLECTED_ENV expansion: %s\n' \
+            "$(timestamp_utc)" "$unguarded_sites" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    if ! grep -qF "$guard_ref" "$SCRIPT_PATH"; then
+        printf '[%s] FAIL self-test found no guarded COLLECTED_ENV expansion\n' \
+            "$(timestamp_utc)" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    evidence "suite=selftest" "case=empty-array-expansion-static" "result=PASS" \
+        "guarded_sites=all" "unguarded=none"
+
     evidence "suite=selftest" "case=happy-path" "result=PASS" "exit=0" "mcp_stdio=verified"
     if [ -n "$BUILT_BIN_DIR" ]; then
         evidence "suite=selftest" "case=binary-selection" "result=PASS" "source=pinned-cargo-artifacts"
@@ -745,7 +851,7 @@ fi
 channel_required_vars "$CHANNEL" >/dev/null 2>&1 ||
     die "$EXIT_USAGE" "unknown channel: $CHANNEL (see --list)"
 if [ "$CHANNEL" = wechat ] && [ "$LOOPBACK" -eq 0 ]; then
-    die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 is detection-only; use emo desktop-status --connector wechat"
+    die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 desktop automation is not a message channel; the daemon does not load the macOS AX connector (its wechat provider is the official Tencent iLink adapter), so no desktop-status readiness state exists"
 fi
 if [ "$MCP_STDIO" -eq 1 ] && [ "$CHANNEL" != mock ]; then
     die "$EXIT_USAGE" "--mcp-stdio is only valid with the mock channel"
@@ -856,20 +962,20 @@ else
     if [ "$CHANNEL" = wechat ]; then
         [ "$(uname -s)" = Darwin ] ||
             die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: wechat desktop requires macOS"
-        if [ "$(var_value EMO_WECHAT_DESKTOP)" != "1" ]; then
-            missing="$missing EMO_WECHAT_DESKTOP=1"
-        fi
     fi
     if [ -n "$missing" ]; then
         evidence "channel=$CHANNEL" "phase=credentials" "result=FAIL" "missing=\"$missing\""
         die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: set${missing} (values are never printed)"
     fi
     if [ "$CHANNEL" = wechat ]; then
-        allowed=",$(var_value EMO_WECHAT_DESKTOP_ALLOWED_TARGETS),"
-        case "$allowed" in
-            *",$TARGET,"*) ;;
-            *) die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: target is not in EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
-        esac
+        # The daemon's `wechat` provider is the official Tencent iLink adapter, so
+        # the personal WeChat channel has no desktop credentials to check. The
+        # deprecated EMO_WECHAT_DESKTOP* variables are not daemon configuration:
+        # setting EMO_WECHAT_DESKTOP=1 makes the iLink config reader fail, which
+        # aborts daemon startup. The live path already stopped earlier at the
+        # desktop-readiness block, and the loopback path uses synthetic values.
+        evidence "channel=$CHANNEL" "phase=credentials" "result=PASS" \
+            "required=none" "reason=no_desktop_credentials_for_wechat"
     fi
     if [ "$CHANNEL" != mock ]; then
         IFS=' ' read -r -a channel_var_names <<<"$(channel_env_vars "$CHANNEL")"
@@ -971,14 +1077,19 @@ elif [ "$LOOPBACK" -eq 1 ]; then
         "EMO_VERIFY_LOOPBACK_REQUIRED=$(channel_required_vars "$CHANNEL" | tr '\n' ' ')"
         "EMO_VERIFY_LOOPBACK_FOREIGN=$(foreign_channel_vars "$CHANNEL" | tr '\n' ' ')"
     )
-    run_constructed "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" "${LOOPBACK_ENV[@]}" \
+    # Bash 3.2 with nounset requires guarding an empty array expansion.
+    # COLLECTED_ENV is empty for a channel with no required variables, such as
+    # wechat now that the deprecated desktop credentials are gone.
+    run_constructed "${BASE_ENV[@]}" ${COLLECTED_ENV[@]+"${COLLECTED_ENV[@]}"} \
+        "${LOOPBACK_ENV[@]}" \
         "$PYTHON" "$LOOPBACK_DAEMON" run --home "$EMO_HOME" \
         >"$LOGS/daemon.log" 2>&1 &
     DAEMON_PID=$!
     evidence "channel=$CHANNEL" "phase=daemon-start" "mode=loopback" \
         "daemon=loopback-fake" "home=$EMO_HOME" "platform=not-contacted"
 else
-    run_constructed "${BASE_ENV[@]}" "${COLLECTED_ENV[@]}" \
+    # Bash 3.2 with nounset requires guarding an empty array expansion.
+    run_constructed "${BASE_ENV[@]}" ${COLLECTED_ENV[@]+"${COLLECTED_ENV[@]}"} \
         "EMO_ALLOW_SEND=0" \
         "EMO_ALLOWED_CHANNELS=$CHANNEL_ID" \
         "EMO_ALLOWED_CONVERSATIONS=$TARGET" \
@@ -1001,14 +1112,15 @@ fi
 evidence "channel=$CHANNEL" "phase=daemon-channel-connect" "result=PASS" "connected=true" "mode=$RUN_MODE"
 
 if [ "$CHANNEL" = wechat ]; then
-    status_json=$(child "$EMO_CLI" --home "$EMO_HOME" \
-        desktop-status --connector wechat 2>"$DIAG/desktop-status.err") ||
-        die "$EXIT_DAEMON" "phase=desktop-readiness result=FAIL: emo desktop-status failed"
-    desktop_state=$(printf '%s' "$status_json" | jq -r '.state // "unknown"')
-    if [ "$desktop_state" != ready ]; then
-        die "$EXIT_DAEMON" "phase=desktop-readiness result=FAIL: wechat state=$desktop_state (requires an unlocked isolated macOS session, Accessibility permission, and WeChat running)"
-    fi
-    evidence "channel=$CHANNEL" "phase=desktop-readiness" "result=PASS" "state=ready"
+    # The daemon does not register the macOS AX connector: its `wechat`
+    # provider is the official Tencent iLink adapter, which exposes no desktop
+    # connector. `desktop-status` therefore resolves to desktop_not_found and
+    # can never report a ready state. Skip the probe instead of waiting for an
+    # impossible result, and record the block explicitly so this run never
+    # presents itself as an AX readiness check.
+    evidence "channel=$CHANNEL" "phase=desktop-readiness" "result=BLOCKED" \
+        "reason=ax_connector_not_registered" "daemon_loader=emo-channel-wechat-ilink" \
+        "supported_path=official-ilink"
 fi
 
 # --- confirm a fixture injection or independently coordinated observation ---
