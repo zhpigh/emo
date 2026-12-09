@@ -32,17 +32,31 @@ event`.
 
 ## Executing a freshly copied binary
 
-- **Seen 2×** on hosted Linux CI (runs 47997895184 and 48104492992, both on
-  `ubuntu-latest`): `crates/emo-cli/tests/setup_binary.rs` failed at the
-  `Command::output()` unwrap with `ETXTBSY` ("Text file busy") right after
-  `std::fs::copy` put the `emo` binary on disk. Linux refuses to `exec` an
-  inode whose write count is still above zero, and the write descriptor taken
-  by the copy is released in the deferred `fput`, which is not ordered against
-  the following spawn, so the copy and the exec can overlap.
-  To put a binary on disk for execution, copy it to a sibling staging path and
-  `rename` it onto the final name: the rename publishes an inode that is
-  already fully written and no longer held open for writing. Never rely on a
-  retry, a sleep, or on ignoring `ETXTBSY`.
+- **Seen 3×** on hosted Linux CI (runs 47997895184 job 147245629210,
+  48104492992 job 147612422508, and 48209187459 job 147980754408): the
+  `crates/emo-cli/tests/setup_binary.rs` test that copies the built `emo`
+  binary and then executes it failed at the `Command::output()` unwrap with
+  `ETXTBSY` ("Text file busy"). Linux refuses to `exec` an inode whose
+  per-inode write count is still above zero, and `close()` does not release
+  that count synchronously: it goes through `fput()`, which defers `__fput()`
+  -- the function that calls `put_write_access()` -- to task work that is not
+  ordered against the following spawn. So the copy's writer can still be
+  counted when the child `execve`s the file.
+  **Copying to a staging path and renaming it into place does not fix this.**
+  A rename only changes the name; it does not change the inode's write count,
+  and the count is still released in the deferred `__fput`. Measured on real
+  ext4 at 24 threads, `copy` failed 39.8% of the time and `copy` + `rename`
+  failed 39.3% -- the same rate.
+  To put a binary on disk for execution, either hard link it (no inode is
+  written at all, so there is no writer to race) or, when the two paths are
+  on different filesystems, copy it in a child process and wait for that
+  child before executing: the child has exited and run the deferred `__fput`
+  by the time `wait` returns, so the published inode has no outstanding
+  writer. That is an ordering guarantee, not a retry or a sleep.
+  Never rely on a retry, a sleep, on ignoring `ETXTBSY`, or on a rename.
+  Beware of symlinks too: on Linux `current_exe()` resolves a symlink to its
+  target, which moves a sibling-binary lookup to the build directory and can
+  silently change what the test verifies.
 
 ## Test readiness
 
