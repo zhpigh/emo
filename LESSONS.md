@@ -39,8 +39,11 @@ event`.
   at `crates/emo-cli/tests/setup_binary.rs:70` with
   `Os { code: 26, kind: ExecutableFileBusy, message: "Text file busy" }`, and
   in every one of those six checkouts the file still had no `install_executable`
-  helper -- it was the original `std::fs::copy` straight onto the final path,
-  with line 70 the `.unwrap()` of that copy.
+  helper -- it was the original `std::fs::copy` straight onto the final path.
+  Line 70 is the `.unwrap()` of the `Command::output()` call, i.e. the line
+  that reports the failed `exec`; the copy itself is line 52 and it **succeeded**
+  -- the copy is what leaves the writer counted, so the failure shows up on the
+  later `exec`, not on the copy.
   This count is a **lower bound, not a total**. The scan is exhaustive for
   2026-12-08 00:00Z to 2026-12-09 03:00Z only. The 2026-12-05 (the day the
   test landed) to 2026-12-08 window was **not** fully scanned: 38 logs were
@@ -67,12 +70,18 @@ event`.
   ref, which is reliable, unlike grepping a sha out of a job log, where
   several shas appear and the wrong one can be picked -- are
   `6fb5e9d39db6293ad1ebe5af322e32f00555e86e` (job 147233445266),
-  `2cf8bd706dc7534fb0b5f958f9da602b26e79316` (jobs 147245629156 and
-  147245629210), `36ded720c6db77eb3f1732e54a2bc5bb86c1f162` (job
-  147612422508), `308166a38f1580bf69274223020f98b28dfd681c` (job
-  147980754408) and `491c2c8b81394649d54f941c263488596f5cb37e` (job
-  147996628995). None of them contains `install_executable`, and in each of
-  them line 70 is the `.unwrap()` of the original `std::fs::copy`.
+  `f5d37ff3d63b20a3ae72ca59bc25b4734ccec21b` (job 147245629156, which
+  checked out the merge ref `refs/remotes/pull/75/merge`),
+  `2cf8bd706dc7534fb0b5f958f9da602b26e79316` (job 147245629210),
+  `72ed76c9ab1846f02fc6ae82da8e65071afc12ea` (job 147612422508, which
+  checked out the merge ref `refs/remotes/pull/82/merge`),
+  `d6f105e74b10303c2f196480f08000195dc3173f` (job 147980754408, which
+  checked out the merge ref `refs/remotes/pull/89/merge`) and
+  `491c2c8b81394649d54f941c263488596f5cb37e` (job 147996628995). All six
+  carry the same `setup_binary.rs` blob,
+  `308ca3fb9d7f2a79998bfb078e246f20bcc0cb2d`, which contains no
+  `install_executable`; in it line 70 is the `.unwrap()` of
+  `Command::output()` and line 52 is the `std::fs::copy`.
   Linux refuses to `exec` an inode whose per-inode write count is still above
   zero, and `close()` does not release that count synchronously: it goes
   through `fput()`, which defers `__fput()` -- the function that calls
@@ -81,22 +90,24 @@ event`.
   `execve`s the file.
   **Copying to a staging path and renaming it into place does not fix this.**
   A rename only changes the name; it does not change the inode's write count,
-  and the count is still released in the deferred `__fput`. Two independent
+  and the count is still released in the deferred `__fput`. Independent
   measurements on real ext4 agree on the relative result, and differ in the
   absolute rate:
-  - 24 concurrent threads, 9600 attempts per shape, 4.5 MB source: `copy`
-    failed 39.8% of the time and `copy` + `rename` failed 39.3% -- the same
-    rate.
+  - 24 concurrent threads, 9600 attempts per shape, 13.7 MB source, copy
+    primitive `std::fs::copy` (which on Linux goes through
+    `copy_file_range`): `copy` failed 39.8% of the time and `copy` +
+    `rename` failed 39.3% -- the same rate.
   - 24 concurrent threads, 3 rounds of 3600 attempts per shape, 68 KB
-    source: `copy` failed 1.78% / 1.86% / 1.89%, and `copy` + `rename`
-    failed 2.06% / 1.58% / 2.56% -- again the same rate, an order of
-    magnitude lower.
+    source, on a different machine and with a different copy primitive:
+    `copy` failed 1.78% / 1.86% / 1.89%, and `copy` + `rename` failed
+    2.06% / 1.58% / 2.56% -- again the same rate, an order of magnitude
+    lower.
 
   The absolute failure rate **depends on the measurement conditions** (source
-  file size, copy primitive, concurrency, machine) and is **not a property of
-  the code shape**. A sweep that varied only the source size -- same harness,
-  same ext4 volume, same 24-way concurrency, 24 × 100 = 2400 attempts per
-  shape -- gave:
+  file size, copy primitive, source type, concurrency, machine) and is **not
+  a property of the code shape**. A sweep over the source size -- same
+  harness, same ext4 volume, same 24-way concurrency, 24 × 100 = 2400
+  attempts per shape -- gave:
 
   | source size | `copy` | `copy` + `rename` | `hard_link` |
   | --- | --- | --- | --- |
@@ -105,11 +116,22 @@ event`.
   | 2 MB | 8.62% | 7.75% | **0.00%** |
   | 4.5 MB | 6.29% | 6.12% | **0.00%** |
 
+  That sweep varies the source size, but it does **not** isolate it: its
+  sources are `/bin/true` padded with zeroes rather than real ELF binaries
+  (only the first four bytes are ELF magic; the page layout differs), it
+  used a copy primitive that is a plain `read`/`write` loop, and the ext4
+  volume was 95% full while it ran. A separate measurement on a different
+  machine, with real ELF sources of 4.5 MB and 20 MB and a copy primitive of
+  `std::fs::copy` (which on Linux goes through `copy_file_range`), gave
+  49.500% and 26.458% for `copy`, and 42.479% for `copy` + `rename`, with
+  `hard_link` at 0.000%.
   So the source size is **one main cause but not all of it**: at the same
-  4.5 MB size, another measurement of a real ELF gave 39-49%, still about
-  7x the 6.29% above, and that remaining difference is **not determined**.
-  These numbers are **not interchangeable** and none of them is the failure
-  rate of a code shape.
+  4.5 MB size the two measurements differ by about 7x, and that remaining
+  difference is **not determined**. The copy primitive, the source type and
+  the volume's fullness are all still candidates for it -- an earlier
+  attempt to rule the copy primitive out was based on a mistaken premise and
+  is **not** a result. These numbers are **not interchangeable** and none of
+  them is the failure rate of a code shape.
   **The one result that holds under every measurement condition is that
   `copy` and `copy` + `rename` always fail at comparable rates, while
   `hard_link` is always exactly 0.** That is the conclusion the fix rests
