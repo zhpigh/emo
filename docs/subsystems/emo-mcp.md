@@ -39,7 +39,7 @@ make an older MCP executable compatible.
 | `read_messages` | optional `conversation_id`, `after`, `limit` | Ring read; bodies are untrusted data |
 | `wait_messages` | optional `conversation_id`, `after`, `limit`, `timeout_seconds`, `wait_id` | Daemon-side wait; deadline returns `timed_out: true` |
 | `cancel_wait` | `wait_id` | Cancel an active wait; inactive ids return `cancelled: false` |
-| `desktop_status` | optional `connector` | Redacted detection status for opt-in personal WeChat 4.2.1 |
+| `desktop_status` | optional `connector` | Reports whether a desktop connector is configured; the personal WeChat 4.2.1 AX connector is not loaded by the daemon |
 | `list_desktop_conversations` | optional `connector` | Compatibility tool; listing native personal WeChat conversations is paused |
 | `read_desktop_conversation` | optional `connector`, `target_id` required | Compatibility tool; reading native personal WeChat conversations is paused |
 | `wechat_login_start` | none | Start official iLink QR login; returns only an opaque `login_id` and QR URL |
@@ -51,7 +51,9 @@ Personal WeChat (`wechat`, 微信) uses the official iLink beta path. Use
 these tools never return a bot token, accept a phone PIN, or revoke a session.
 When a phone verification number is required, the owner must run
 `emo wechat login` in a terminal. Native desktop WeChat list/read/send remains
-paused; `desktop_target_label` cannot unpause it. Desktop list/read rejections
+paused, and the daemon does not load the AX connector, so `desktop_status`
+reports it as not configured rather than returning a detection state.
+`desktop_target_label` cannot unpause it. Desktop list/read rejections
 return `isError: true` and preserve the redacted status, data, and reason fields.
 WeCom (`wecom`, 企业微信) is a separate official send/receive channel, not a
 personal WeChat route.

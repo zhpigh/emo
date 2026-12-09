@@ -82,7 +82,7 @@ enum Command {
     },
     /// Report webhook connection readiness and effective capabilities as JSON.
     Connections(ConnectionArgs),
-    /// Detect personal WeChat 4.2.1 without reading content. WeCom (wecom) is a separate official channel.
+    /// Report whether a desktop connector is configured for the daemon. The personal WeChat 4.2.1 AX connector is not loaded by the daemon. WeCom (wecom) is a separate official channel.
     DesktopStatus {
         #[arg(long, default_value = "wechat")]
         connector: String,

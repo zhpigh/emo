@@ -91,7 +91,7 @@ channel_required_vars() {
         dingtalk) printf '%s\n' "EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET" ;;
         qq) printf '%s\n' "EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET" ;;
         wecom) printf '%s\n' "EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET" ;;
-        wechat) printf '%s\n' "EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
+        wechat) printf '%s\n' ;;
         discord) printf '%s\n' "EMO_DISCORD_BOT_TOKEN" ;;
         telegram) printf '%s\n' "EMO_TELEGRAM_BOT_TOKEN" ;;
         slack) printf '%s\n' "EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN" ;;
@@ -745,7 +745,7 @@ fi
 channel_required_vars "$CHANNEL" >/dev/null 2>&1 ||
     die "$EXIT_USAGE" "unknown channel: $CHANNEL (see --list)"
 if [ "$CHANNEL" = wechat ] && [ "$LOOPBACK" -eq 0 ]; then
-    die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 is detection-only; use emo desktop-status --connector wechat"
+    die "$EXIT_USAGE" "phase=desktop-readiness result=BLOCKED: personal WeChat 4.2.1 desktop automation is not a message channel; the daemon does not load the macOS AX connector (its wechat provider is the official Tencent iLink adapter), so no desktop-status readiness state exists"
 fi
 if [ "$MCP_STDIO" -eq 1 ] && [ "$CHANNEL" != mock ]; then
     die "$EXIT_USAGE" "--mcp-stdio is only valid with the mock channel"
@@ -856,20 +856,20 @@ else
     if [ "$CHANNEL" = wechat ]; then
         [ "$(uname -s)" = Darwin ] ||
             die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: wechat desktop requires macOS"
-        if [ "$(var_value EMO_WECHAT_DESKTOP)" != "1" ]; then
-            missing="$missing EMO_WECHAT_DESKTOP=1"
-        fi
     fi
     if [ -n "$missing" ]; then
         evidence "channel=$CHANNEL" "phase=credentials" "result=FAIL" "missing=\"$missing\""
         die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: set${missing} (values are never printed)"
     fi
     if [ "$CHANNEL" = wechat ]; then
-        allowed=",$(var_value EMO_WECHAT_DESKTOP_ALLOWED_TARGETS),"
-        case "$allowed" in
-            *",$TARGET,"*) ;;
-            *) die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: target is not in EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
-        esac
+        # The daemon's `wechat` provider is the official Tencent iLink adapter, so
+        # the personal WeChat channel has no desktop credentials to check. The
+        # deprecated EMO_WECHAT_DESKTOP* variables are not daemon configuration:
+        # setting EMO_WECHAT_DESKTOP=1 makes the iLink config reader fail, which
+        # aborts daemon startup. The live path already stopped earlier at the
+        # desktop-readiness block, and the loopback path uses synthetic values.
+        evidence "channel=$CHANNEL" "phase=credentials" "result=PASS" \
+            "required=none" "reason=no_desktop_credentials_for_wechat"
     fi
     if [ "$CHANNEL" != mock ]; then
         IFS=' ' read -r -a channel_var_names <<<"$(channel_env_vars "$CHANNEL")"
@@ -1001,14 +1001,15 @@ fi
 evidence "channel=$CHANNEL" "phase=daemon-channel-connect" "result=PASS" "connected=true" "mode=$RUN_MODE"
 
 if [ "$CHANNEL" = wechat ]; then
-    status_json=$(child "$EMO_CLI" --home "$EMO_HOME" \
-        desktop-status --connector wechat 2>"$DIAG/desktop-status.err") ||
-        die "$EXIT_DAEMON" "phase=desktop-readiness result=FAIL: emo desktop-status failed"
-    desktop_state=$(printf '%s' "$status_json" | jq -r '.state // "unknown"')
-    if [ "$desktop_state" != ready ]; then
-        die "$EXIT_DAEMON" "phase=desktop-readiness result=FAIL: wechat state=$desktop_state (requires an unlocked isolated macOS session, Accessibility permission, and WeChat running)"
-    fi
-    evidence "channel=$CHANNEL" "phase=desktop-readiness" "result=PASS" "state=ready"
+    # The daemon does not register the macOS AX connector: its `wechat`
+    # provider is the official Tencent iLink adapter, which exposes no desktop
+    # connector. `desktop-status` therefore resolves to desktop_not_found and
+    # can never report a ready state. Skip the probe instead of waiting for an
+    # impossible result, and record the block explicitly so this run never
+    # presents itself as an AX readiness check.
+    evidence "channel=$CHANNEL" "phase=desktop-readiness" "result=BLOCKED" \
+        "reason=ax_connector_not_registered" "daemon_loader=emo-channel-wechat-ilink" \
+        "supported_path=official-ilink"
 fi
 
 # --- confirm a fixture injection or independently coordinated observation ---

@@ -88,9 +88,10 @@ requires the separate owner approval flow; X requires human-confirmed CLI.
    `EMO_ALLOWED_CONVERSATIONS` do not replace user approval of each exact send.
    File send is off by default; supported channels require canonical paths
    within `EMO_SEND_ROOT`.
-6. Official interfaces only, except explicitly consented isolated personal
-   WeChat Accessibility detection (ADR 0003). No unofficial account protocols,
-   injection, hooks, cache extraction, focus grabs, or lock/login bypass.
+6. Official interfaces only. The historical personal
+   WeChat Accessibility connector is not loaded by the daemon, and no unofficial
+   account protocol, injection, hook, cache extraction, focus grab, or
+   lock/login bypass is implemented.
    WeChat cannot list, read, receive, or send even when unlocked. WeCom and
    WeChat have separate config, credentials, state, destinations and statuses.
 7. Credentials belong in the daemon environment; configs and manifests carry
