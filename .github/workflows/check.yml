@@ -43,3 +43,76 @@ jobs:
         run: brew install just
       - name: Run completion gate
         run: just check
+      - name: WeChat loopback on the macOS system bash 3.2
+        # Pinned to /bin/bash rather than the `bash` keyword: this lane is
+        # only worth anything on the interpreter that actually explodes, and
+        # the script's own shebang is `#!/usr/bin/env bash`, which resolves
+        # through PATH. This job prepends Homebrew's bin directory, so PATH
+        # order is not a safe assumption.
+        shell: /bin/bash {0}
+        env:
+          VERIFY_BIN_DIR: target/debug
+        run: |
+          set -euo pipefail
+
+          # This lane exists to run the wechat loopback path on the macOS
+          # system bash 3.2, because that is where an empty-array expansion
+          # under `set -u` aborts. Assert the interpreter FIRST and visibly:
+          # if a future runner image ships a different bash, this lane would
+          # silently stop exercising the fragile path, and the shape of that
+          # failure is a fully green gate. A degraded guard must be visible,
+          # not silent. Failing (rather than skipping) is deliberate: a skip
+          # would leave the job green, which is exactly the silent shape we
+          # are refusing.
+          if [ ! -x /bin/bash ]; then
+            printf '::error::/bin/bash is missing; this lane cannot pin the interpreter version.\n'
+            exit 1
+          fi
+          /bin/bash --version
+          system_bash_version=$(/bin/bash -c 'printf "%s" "$BASH_VERSION"')
+          printf 'system bash version: %s\n' "$system_bash_version"
+          if ! [[ "$system_bash_version" =~ ^3\.2\. ]]; then
+            printf '::warning::expected macOS system bash 3.2.x, found %s\n' "$system_bash_version"
+            printf '::warning::this lane only has value on bash 3.2.x; on any other bash the empty-array branch is not exercised.\n'
+            printf '::error::refusing to pass on a non-3.2.x bash: a green job here would mean the guard is gone, not that the code is sound.\n'
+            exit 1
+          fi
+
+          # Confirm the tools this path needs instead of assuming the runner
+          # image provides them: python3 runs the loopback fake daemon, and
+          # jq parses the JSON receipt. (The mock fixture binary is not on
+          # this path -- only the `mock` channel uses it.)
+          for tool in python3 jq; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              printf '::error::required tool not found on PATH: %s\n' "$tool"
+              exit 1
+            fi
+            printf 'tool %s -> %s\n' "$tool" "$(command -v "$tool")"
+          done
+
+          # The completion gate above built this; check rather than assume.
+          if [ ! -x "$VERIFY_BIN_DIR/emo" ]; then
+            printf '::error::%s/emo is missing; the completion gate must build it first.\n' \
+              "$VERIFY_BIN_DIR"
+            exit 1
+          fi
+
+          log="${RUNNER_TEMP:-$PWD}/wechat-loopback.log"
+          rc=0
+          /bin/bash scripts/dev/verify-channel.sh wechat --loopback \
+            --bin-dir "$VERIFY_BIN_DIR" --timeout 60 >"$log" 2>&1 || rc=$?
+          cat "$log"
+          printf 'verify-channel exit code: %s\n' "$rc"
+
+          # Assert the exit code AND the success line. Asserting only that
+          # some error line is absent would also hold when the script never
+          # ran at all.
+          if [ "$rc" -ne 0 ]; then
+            printf '::error::verify-channel.sh wechat --loopback exited %s\n' "$rc"
+            exit 1
+          fi
+          if ! grep -qF 'VERIFY PASS channel=wechat mode=loopback' "$log"; then
+            printf '::error::verify-channel.sh wechat --loopback did not print VERIFY PASS channel=wechat mode=loopback\n'
+            exit 1
+          fi
+          printf 'wechat --loopback passed on bash %s\n' "$system_bash_version"
