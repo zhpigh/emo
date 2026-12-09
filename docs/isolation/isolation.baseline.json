@@ -116,7 +116,8 @@
   "notes": [
     "Metadata only: no message bodies, clipboard, screenshots, or raw send requests are collected.",
     "Static mode does not observe runtime input or focus events; zero counts mean no code path was found.",
-    "Real GUI isolation host readiness and recovery remain unverified unless host mode is run by the owner."
+    "Real GUI isolation host readiness and recovery remain unverified unless host mode is run by the owner.",
+    "The log_permissions and trace_permissions fields are a snapshot of the environment that produced this baseline (a macOS aarch64 run with a private 0700 emo home), not a statement about isolation state; regenerating on a machine with different home permissions can differ in that one field while every isolation metric stays the same."
   ],
   "guard_decision": "pass"
 }
