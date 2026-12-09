@@ -56,6 +56,7 @@ fn subsystem_index_covers_every_page_and_crate() {
         "emo-channel-googlechat",
         "emo-channel-line",
         "emo-channel-whatsapp",
+        "emo-whatsapp-gateway",
         "emo-channel-matrix",
         "emo-channel-mastodon",
         "emo-channel-messenger",

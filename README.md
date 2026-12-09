@@ -192,8 +192,8 @@ emo setup
 `EMO_WECHAT_ILINK_ALLOWED_TARGETS` 时，登录者本人是唯一目标，登录不会扩大可见范围；
 已配置的 allowlist 也不会被登录扩大。direct text 之外的事件、群聊和媒体均 fail closed，
 出站走 `prepare_send` + 单次 approval。token、context token 和正文不落盘、不进日志或 argv；
-停机、过期、撤销和未知 delivery 均不自动重试。扫码登录本身是 beta，真实账号扫码与 A/B
-收发验证仍待执行，详见
+停机、过期、撤销和未知 delivery 均不自动重试。扫码登录本身是 beta，真实账号的
+双账号收发验证仍待执行，详见
 [微信 iLink 子系统](docs/subsystems/emo-channel-wechat-ilink.md)。企业微信 `wecom`
 仍通过其独立官方插件收发。
 
@@ -395,9 +395,10 @@ export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"what
 emo-daemon run
 ```
 
-发送目标使用 `phone:<8-15 decimal digits>`，例如 `phone:8613812345678`，并且必须精确匹配
-1–128 个非空、无重复、最多 8192 字节的允许接收者列表之一；适配器会在网络传输前同时检查
-该列表和显式发送授权。只有响应中恰好一个 `messages[]` 对象含有效 id、官方
+主人配置的允许接收者列表使用 `phone:<8-15 decimal digits>`，例如 `phone:8613812345678`，并且必须
+精确匹配 1–128 个非空、无重复、最多 8192 字节的列表之一；但 AI 侧寻址用的是从入站消息学到的
+作用域化不透明联系人引用，从不出现电话号码。每次发送都需要一次显式的单次批准，绑定规范化目标与
+正文哈希；适配器会在网络传输前同时检查允许列表和显式发送授权。只有响应中恰好一个 `messages[]` 对象含有效 id、官方
 `messaging_product` 与接收者元数据不矛盾时才记录为已发送；嵌套 `message_status` 是可选字段，
 缺失或显式 `accepted` 均表示 API 接受，显式 `failed` 表示未接受。挂起、暂停、null、非字符串、
 未知值、意外的顶层 `message_status` 或其他矛盾结果不会记录为已发送；接受状态未知或歧义时

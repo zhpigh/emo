@@ -1464,9 +1464,14 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
             "Recipient opt-in and the customer-service window or an approved template",
             "Owner-operated public HTTPS gateway with Meta challenge, raw-body signature verification, and WABA messages subscription",
             "Private Unix-socket forwarding into emo with bounded memory-only processing",
+            "A separate owner-started loopback gateway process (emo whatsapp gateway) that forwards untouched signed requests",
+            "Recipient opt-in inside the 24-hour customer-service window, or an approved message template",
         ],
         default_mode: "receive_only",
-        target_format: "phone:<8-15 decimal digits>",
+        // The AI addresses a person by the scoped opaque contact reference it
+        // learned from that person's inbound message. It never handles a
+        // phone number; the daemon resolves the reference in memory.
+        target_format: "opaque contact reference learned from a verified inbound message",
         docs_path: "docs/subsystems/emo-channel-whatsapp.md",
         reasons: REASON_METADATA,
     },
@@ -4872,7 +4877,12 @@ mod tests {
             }
         );
         assert_eq!(descriptor.default_mode, "receive_only");
-        assert_eq!(descriptor.target_format, "phone:<8-15 decimal digits>");
+        // The AI addresses a person by the scoped opaque contact reference it
+        // learned from that person's inbound message, never by a phone number.
+        assert_eq!(
+            descriptor.target_format,
+            "opaque contact reference learned from a verified inbound message"
+        );
         for required in [
             "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
             "EMO_WHATSAPP_SEND_AUTHORIZED",

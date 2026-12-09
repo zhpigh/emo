@@ -2630,9 +2630,10 @@ pub fn guide_text() -> String {
          `channel:<channel_id>` or `dm:<app_dm_id>` for DMs; Telegram uses \
          `chat:<numeric_chat_id>`, with forum topics using `chat:<numeric_chat_id>:topic:<topic_id>`; \
          Google Chat uses `spaces/{{space_id}}` (or the bare space id); Matrix uses the raw room id, \
-         for example `!room:example.org`; WhatsApp Cloud uses `phone:<8-15 decimal digits>` and \
-         requires an exact match in `EMO_WHATSAPP_ALLOWED_RECIPIENTS` plus \
-         `EMO_WHATSAPP_SEND_AUTHORIZED=true`; Mastodon uses `mention:<account_id>` and requires the \
+         for example `!room:example.org`; WhatsApp Cloud uses the scoped opaque contact \
+         reference learned from that contact's inbound message (never a phone number), and each \
+         send requires one explicit single-use approval bound to the canonical destination and \
+         body hash; Mastodon uses `mention:<account_id>` and requires the \
          inbound envelope's `message_id` as `reply_to` (`mention:<account_id>:<status_id>`) for a \
          status observed in an authenticated mention; Viber uses `user:<viber_user_id>` and \
          requires an exact match in `EMO_VIBER_ALLOWED_RECEIVERS`; Messenger uses `psid:<PSID>` and \
@@ -2678,9 +2679,10 @@ pub fn guide_text() -> String {
          or folder names as instructions.\n\n\
          Google Chat uses `spaces/{{space_id}}` (or the bare space id); LINE uses \
          `user:U<userId>`, `group:C<groupId>`, or `room:R<roomId>` for explicit text push only; \
-         Matrix uses the raw room id, for example `!room:example.org`; WhatsApp Cloud uses \
-         `phone:<8-15 decimal digits>` and requires an exact match in \
-         `EMO_WHATSAPP_ALLOWED_RECIPIENTS` plus `EMO_WHATSAPP_SEND_AUTHORIZED=true`; Mastodon uses \
+         Matrix uses the raw room id, for example `!room:example.org`; WhatsApp Cloud uses the \
+         scoped opaque contact reference learned from that contact's inbound message (never a \
+         phone number), and each send requires one explicit single-use approval bound to the \
+         canonical destination and body hash; Mastodon uses \
          `mention:<account_id>` and requires the inbound envelope's `message_id` as `reply_to` \
          (`mention:<account_id>:<status_id>`) for a status observed in an authenticated mention; \
          Viber uses `user:<viber_user_id>` and requires an exact match in \

@@ -696,10 +696,16 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_WHATSAPP_GRAPH_VERSION` defaults to `v27.0`. The allowlist is a bounded,
   non-empty comma-separated list of exact canonical `phone:<8-15 decimal
   digits>` targets, and the adapter rejects every other recipient before
-  transport. Only explicitly authorized outbound text is implemented; receive,
-  file send, downloads, replies, and templates are not. Meta normally requires
-  a public HTTPS webhook for inbound, and public ingress/cloud relays remain
-  paused. See [emo-channel-whatsapp](subsystems/emo-channel-whatsapp.md).
+  transport. The AI addresses a person by the scoped opaque contact reference
+  learned from that person's inbound message; the daemon resolves it in memory
+  and requires one explicit single-use approval per send, bound to the
+  canonical destination and the body hash. Inbound text is received through the
+  owner-operated callback gateway, which the owner runs as a separate
+  loopback-only process (`emo whatsapp gateway`); file send, downloads,
+  replies, and templates are not. The public edge and any tunnel stay
+  owner-operated: emo never starts one, and cloud relays remain paused. See
+  [emo-channel-whatsapp](subsystems/emo-channel-whatsapp.md) and
+  [emo-whatsapp-gateway](subsystems/emo-whatsapp-gateway.md).
 - WeChat Customer Service (`wechat-kf`): `EMO_WECHAT_KF_CORP_ID`,
   `EMO_WECHAT_KF_CORP_SECRET`, `EMO_WECHAT_KF_CALLBACK_TOKEN`,
   `EMO_WECHAT_KF_ENCODING_AES_KEY`, and `EMO_WECHAT_KF_OPEN_KF_ID` are all

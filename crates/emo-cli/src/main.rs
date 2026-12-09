@@ -69,7 +69,7 @@ enum Command {
         #[command(subcommand)]
         action: HarnessAction,
     },
-    /// Send a text message or local file. X and official iLink WeChat require human confirmation.
+    /// Send a text message or local file. X, official iLink WeChat, and WhatsApp Cloud require human confirmation.
     Send(SendArgs),
     /// Approve and execute one exact pending LINE push after reviewing its content.
     ApproveLineSend(ApproveLineSendArgs),
@@ -126,6 +126,11 @@ enum Command {
     Wechat {
         #[command(subcommand)]
         command: emo_cli::wechat::WechatCommand,
+    },
+    /// Owner-operated WhatsApp Cloud callback gateway and configuration doctor.
+    Whatsapp {
+        #[command(subcommand)]
+        command: emo_cli::whatsapp::WhatsappCommand,
     },
 }
 
@@ -235,10 +240,10 @@ struct SendArgs {
     text_stdin: bool,
     #[arg(long)]
     reply_to: Option<String>,
-    /// Approval id printed by the first X or official iLink WeChat send invocation.
+    /// Approval id printed by the first X, official iLink WeChat, or WhatsApp Cloud send invocation.
     #[arg(long, requires = "confirmation_code")]
     approval_id: Option<String>,
-    /// One-time confirmation code printed for this exact X or WeChat target and body.
+    /// One-time confirmation code printed for this exact X, WeChat, or WhatsApp Cloud target and body.
     #[arg(long, requires = "approval_id", value_parser = clap::value_parser!(SecretString))]
     confirmation_code: Option<SecretString>,
     /// Retained for compatibility; does not enable personal WeChat sends. Other channels ignore it.
@@ -443,6 +448,7 @@ fn operation_for(command: &Command) -> Operation {
         Command::Doctor { .. } => Operation::Doctor,
         Command::Audit(_) | Command::Email { .. } | Command::Plugin { .. } => Operation::Unknown,
         Command::Wechat { .. } => Operation::Unknown,
+        Command::Whatsapp { .. } => Operation::Unknown,
         Command::DesktopStatus { .. } => Operation::DesktopStatus,
         Command::DesktopConversations { .. } => Operation::DesktopConversations,
         Command::DesktopConversation { .. } => Operation::DesktopConversation,
@@ -686,7 +692,7 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             {
                 if !supports_cli_approval(&args.channel) {
                     return Err(EmoError::InvalidInput(
-                        "confirmed send is supported only for X, official iLink WeChat, and WeChat Customer Service text messages".into(),
+                        "confirmed send is supported only for X, official iLink WeChat, WhatsApp Cloud, and WeChat Customer Service text messages".into(),
                     ));
                 }
                 let conversation_id = args.conversation_id.clone().ok_or(
@@ -1169,6 +1175,14 @@ async fn run(cli: Cli, operation: Operation, request_id: &str) -> Result<ExitCod
             let client = ensure_running(&paths).await?;
             emo_cli::wechat::run(&client, command, json).await
         }
+        Command::Whatsapp { command } => match command {
+            emo_cli::whatsapp::WhatsappCommand::Gateway(args) => {
+                emo_cli::whatsapp::run_gateway(args, paths.webhook_socket()).await
+            }
+            emo_cli::whatsapp::WhatsappCommand::Doctor(args) => {
+                emo_cli::whatsapp::run_doctor(args, json).await
+            }
+        },
         Command::Email { command } => match command {
             EmailCommand::Discover { address, json } => {
                 let address = read_discovery_address(address).map_err(into_emo_error)?;
@@ -1625,7 +1639,10 @@ fn validate_desktop_target_label(label: Option<&str>) -> Result<(), EmoError> {
 /// destination, and the body. The CLI is an owner-operated surface, so it is
 /// the place where that approval is produced and consumed.
 fn supports_cli_approval(channel: &str) -> bool {
-    matches!(channel, "x" | "wechat" | "wechat-kf")
+    // WhatsApp Cloud sends are prepared and confirmed in the CLI exactly like
+    // X and official iLink WeChat: the daemon refuses a direct send, and the
+    // owner copies the one-time code from the preview back into the command.
+    matches!(channel, "x" | "wechat" | "whatsapp" | "wechat-kf")
 }
 
 /// Route one outbound CLI send to the daemon command that carries it.
@@ -2767,9 +2784,10 @@ mod tests {
     // --- LINE owner-confirmation slice (PR #37) ---
 
     #[test]
-    fn cli_approval_supports_x_and_the_two_official_wechat_channels_only() {
+    fn cli_approval_supports_x_official_wechat_whatsapp_and_wechat_kf_only() {
         assert!(supports_cli_approval("x"));
         assert!(supports_cli_approval("wechat"));
+        assert!(supports_cli_approval("whatsapp"));
         assert!(supports_cli_approval("wechat-kf"));
         for channel in ["feishu", "line", "email", "wechat-desktop", "wecom"] {
             assert!(

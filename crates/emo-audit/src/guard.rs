@@ -261,20 +261,31 @@ mod tests {
     use super::*;
     use crate::model::{AuditMode, Check, CheckStatus, EvidenceGrade, IsolationReport};
 
+    /// A clean report matching the measured 2026-12-09 state: the daemon no
+    /// longer links a GUI adapter, so both debt metrics are 0 and the
+    /// boundary checks pass.
     fn report() -> IsolationReport {
         let mut report = IsolationReport::new(AuditMode::Static);
         report.privacy_scan = "pass".into();
         for name in STATIC_METRICS {
             report.set_metric(name, 0);
         }
-        report.set_metric(SHARED_PROCESS_ADAPTERS, 1);
         report.set_check(
             "process_boundary",
             Check::new(
-                CheckStatus::Degraded,
+                CheckStatus::Pass,
                 EvidenceGrade::Code,
-                "shared-process-adapter",
-                "fixed summary",
+                "process-boundary-separated",
+                "No GUI adapter is linked into the daemon",
+            ),
+        );
+        report.set_check(
+            "session_paths",
+            Check::new(
+                CheckStatus::Pass,
+                EvidenceGrade::Code,
+                "session-paths-dedicated",
+                "No GUI adapter is reachable from a non-host process",
             ),
         );
         report
@@ -292,6 +303,40 @@ mod tests {
             evaluate(&report(), &loaded).unwrap().decision,
             GuardDecision::Pass
         );
+    }
+
+    #[test]
+    fn tightened_debt_limits_reject_a_reintroduced_gui_adapter() {
+        let loaded = guard();
+        let static_limits = &loaded.profiles.get("static").unwrap().static_limits;
+        assert_eq!(static_limits.shared_process_adapters, 0);
+        assert_eq!(static_limits.out_of_bound_session_paths, 0);
+
+        // The clean report passes, so a failure below is caused by the
+        // reintroduced dependency and not by the fixture itself.
+        let mut candidate = report();
+        candidate.set_metric(SHARED_PROCESS_ADAPTERS, 1);
+        let result = evaluate(&candidate, &loaded).unwrap();
+        assert_eq!(result.decision, GuardDecision::Fail);
+        assert_eq!(result.violations[0].metric_index, 6);
+        assert_eq!(result.violations[0].observed, 1);
+        assert_eq!(result.violations[0].limit, 0);
+
+        let mut candidate = report();
+        candidate.set_metric(OUT_OF_BOUND_SESSION_PATHS, 1);
+        let result = evaluate(&candidate, &loaded).unwrap();
+        assert_eq!(result.decision, GuardDecision::Fail);
+        assert_eq!(result.violations[0].metric_index, 4);
+        assert_eq!(result.violations[0].observed, 1);
+        assert_eq!(result.violations[0].limit, 0);
+    }
+
+    #[test]
+    fn tightened_debt_limits_are_zero_in_the_host_profile_too() {
+        let loaded = guard();
+        let host_limits = &loaded.profiles.get("host").unwrap().static_limits;
+        assert_eq!(host_limits.shared_process_adapters, 0);
+        assert_eq!(host_limits.out_of_bound_session_paths, 0);
     }
 
     #[test]

@@ -110,11 +110,14 @@ use narrow channel and destination allowlists when enabling sends:
   `channel:C012ABC,dm:D012ABC`, where `dm:` is Slack's app-DM conversation id;
   Telegram destinations use `chat:<numeric_chat_id>` or
   `chat:<numeric_chat_id>:topic:<topic_id>` for forum topics; Google Chat uses
-  `spaces/{space_id}`; WhatsApp Cloud uses `phone:<8-15 decimal digits>`, pins
+  `spaces/{space_id}`; WhatsApp Cloud uses the scoped opaque contact reference
+  learned from a contact's inbound message (never a phone number), pins
   requests to the official `https://graph.facebook.com` host with redirects
-  disabled, and additionally requires an exact match in the bounded, non-empty
+  disabled, and additionally requires that the resolved canonical target match
+  exactly one entry of the bounded, non-empty
   `EMO_WHATSAPP_ALLOWED_RECIPIENTS` plus `EMO_WHATSAPP_SEND_AUTHORIZED=true`
-  before transport; Matrix uses the raw room ID, for example
+  before transport, with one explicit single-use approval bound to the
+  destination and body hash; Matrix uses the raw room ID, for example
   `!room:example.org`; Mastodon uses `mention:<account_id>`; X destinations use
   `user:<participant_id>,conversation:<dm_conversation_id>`; Messenger uses
   `psid:<PSID>` with a separate explicit Page-scoped PSID allowlist and
@@ -363,8 +366,11 @@ is explicit opt-in.
   acceptance. These non-success outcomes never produce `SentRef` or a `Sent`
   task fact. The access token, recipient
   phone numbers, response bodies, provider error text, and message body are
-  never logged; the canonical recipient may be stored only as the task-fact
-  conversation reference, never as message content. Only bounded numeric Graph
+  never logged; the canonical recipient is never stored as the task-fact
+  conversation reference either — the outbound task fact carries the scoped
+  opaque contact reference, and the canonical target stays inside the
+  adapter and the daemon's memory-only registry, never as message content
+  and never on disk. Only bounded numeric Graph
   API error codes and retry timing may be diagnosed. Confirmed throttling code
   `80008` and HTTP `429` use bounded `Retry-After`/BUC timing; undocumented
   numeric codes are not classified as throttling. Environment-configured proxies

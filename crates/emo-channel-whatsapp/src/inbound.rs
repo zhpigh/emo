@@ -8,11 +8,14 @@ use emo_webhook::{
     WebhookAdapter, WebhookCapability, WebhookEnvelope, WebhookEvent, WebhookReject, opaque_ref,
     verify_hmac_sha256_hex, verify_timestamp,
 };
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 
 use serde_json::Value;
 use url::form_urlencoded;
 
 use crate::config::ENV_VERIFY_TOKEN;
+use crate::contacts::ContactRegistry;
 
 const MAX_TEXT_BYTES: usize = 4 * 1024;
 const MAX_TEXT_CHARS: usize = 4 * 1024;
@@ -27,11 +30,34 @@ const MAX_MESSAGES_PER_BATCH: usize = 128;
 /// The adapter runs behind `emo-webhook`'s private Unix socket. It verifies the
 /// original Meta signature again after the gateway forwards the request, then
 /// creates one bounded, memory-only event. It never opens a public listener.
-pub struct WhatsAppWebhookAdapter;
+///
+/// The adapter also records the sender of every accepted message in a
+/// memory-only [`ContactRegistry`]. That registry is what lets the AI address
+/// the person who actually wrote: the inbound envelope carries an opaque
+/// contact reference, and the daemon resolves that reference to the canonical
+/// phone number at send time. The registry is shared with the daemon through
+/// an `Arc` and is never persisted.
+pub struct WhatsAppWebhookAdapter {
+    contacts: Arc<ContactRegistry>,
+}
 
 impl WhatsAppWebhookAdapter {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self)
+        Arc::new(Self {
+            contacts: Arc::new(ContactRegistry::new()),
+        })
+    }
+
+    /// Build an adapter that records inbound contacts into an existing
+    /// registry. The daemon owns the registry so it can resolve a contact
+    /// reference to a destination when the owner confirms a send.
+    pub fn with_contacts(contacts: Arc<ContactRegistry>) -> Arc<Self> {
+        Arc::new(Self { contacts })
+    }
+
+    /// The registry this adapter records inbound contacts into.
+    pub fn contacts(&self) -> &Arc<ContactRegistry> {
+        &self.contacts
     }
 
     fn app_secret(profile: &ConnectionProfile) -> Result<SecretBytes, WebhookReject> {
@@ -88,6 +114,7 @@ impl WhatsAppWebhookAdapter {
     fn verify_event(
         request: &RawWebhookRequest,
         profile: &ConnectionProfile,
+        contacts: &ContactRegistry,
     ) -> Result<VerifiedRequest, WebhookReject> {
         let secret = Self::app_secret(profile)?;
         let signature = request
@@ -198,24 +225,45 @@ impl WhatsAppWebhookAdapter {
                     {
                         return Err(WebhookReject::BadPayload);
                     }
-                    let event =
-                        match parse_text_message(message, event_secret, profile, received_at) {
-                            Ok(event) => event,
-                            // A stale timestamp or a repeated message id is a
-                            // per-item condition: ignoring it keeps the valid
-                            // siblings of the batch. A retry of the same payload
-                            // would not fix it, so rejecting the batch would make
-                            // Meta retry forever and lose those siblings.
-                            Err(WebhookReject::Unauthorized) => {
-                                ignored = count_ignored(events.len(), ignored)?;
-                                continue;
-                            }
-                            Err(error) => return Err(error),
-                        };
+                    let (event, sender) = match parse_text_message(
+                        message,
+                        event_secret,
+                        profile,
+                        phone_number_id,
+                        received_at,
+                    ) {
+                        Ok(parsed) => parsed,
+                        // A stale timestamp or a repeated message id is a
+                        // per-item condition: ignoring it keeps the valid
+                        // siblings of the batch. A retry of the same payload
+                        // would not fix it, so rejecting the batch would make
+                        // Meta retry forever and lose those siblings.
+                        Err(WebhookReject::Unauthorized) => {
+                            ignored = count_ignored(events.len(), ignored)?;
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if !message_ids.insert(event.envelope.event_id.clone()) {
                         ignored = count_ignored(events.len(), ignored)?;
                         continue;
                     }
+                    // Record the sender so the AI can later address this exact
+                    // person. The mapping is memory-only and never persisted.
+                    // A full registry is not a reason to drop a valid message:
+                    // the message is still delivered, only the reply target
+                    // cannot be resolved until the registry has room.
+                    let _ = contacts.remember(
+                        &profile.connection_id,
+                        phone_number_id,
+                        event
+                            .envelope
+                            .conversation_ref
+                            .as_deref()
+                            .unwrap_or_default(),
+                        &format!("phone:{sender}"),
+                        event.envelope.occurred_at,
+                    );
                     events.push(event);
                 }
             }
@@ -273,10 +321,11 @@ fn parse_text_message(
     message: &Value,
     event_secret: &[u8],
     profile: &ConnectionProfile,
+    phone_number_id: &str,
     received_at: i64,
-) -> Result<WebhookEvent, WebhookReject> {
-    let (event, timestamp) =
-        parse_text_message_fields(message, event_secret, profile, received_at)?;
+) -> Result<(WebhookEvent, String), WebhookReject> {
+    let (event, timestamp, sender) =
+        parse_text_message_fields(message, event_secret, profile, phone_number_id, received_at)?;
     // A message outside the replay window is dropped per item rather than
     // rejecting the batch. A retried copy of the same payload would only get
     // staler, so rejecting it would make Meta retry forever and discard the
@@ -284,7 +333,7 @@ fn parse_text_message(
     if verify_timestamp(timestamp, now_unix_ms(), MAX_TIMESTAMP_SKEW_MS).is_err() {
         return Err(WebhookReject::Unauthorized);
     }
-    Ok(event)
+    Ok((event, sender))
 }
 
 /// Structural validation of one text message. Every failure here is malformed
@@ -293,8 +342,9 @@ fn parse_text_message_fields(
     message: &Value,
     event_secret: &[u8],
     profile: &ConnectionProfile,
+    phone_number_id: &str,
     received_at: i64,
-) -> Result<(WebhookEvent, i64), WebhookReject> {
+) -> Result<(WebhookEvent, i64, String), WebhookReject> {
     if message.get("type").and_then(Value::as_str) != Some("text") {
         return Err(WebhookReject::BadPayload);
     }
@@ -335,6 +385,17 @@ fn parse_text_message_fields(
     if text.is_empty() || text.len() > MAX_TEXT_BYTES || text.chars().count() > MAX_TEXT_CHARS {
         return Err(WebhookReject::BadPayload);
     }
+    // The contact reference is derived from the Meta `from` field and scoped
+    // by connection AND phone-number id. Scoping matters: the same WhatsApp
+    // user messaging two connected business accounts must produce two
+    // different references, otherwise one account could route a send to a
+    // contact learned on the other account.
+    let contact_ref = contact_ref(
+        event_secret,
+        &profile.connection_id,
+        phone_number_id,
+        sender,
+    );
     Ok((
         WebhookEvent {
             envelope: WebhookEnvelope {
@@ -344,8 +405,11 @@ fn parse_text_message_fields(
                 event_type: "message.received".into(),
                 occurred_at,
                 received_at,
-                sender_ref: Some(opaque_ref(event_secret, "sender", sender)),
-                conversation_ref: Some(opaque_ref(event_secret, "conversation", sender)),
+                // The conversation ref IS the contact ref: on WhatsApp Cloud a
+                // 1:1 chat with the business number is identified by the user
+                // who wrote. The AI addresses that exact reference.
+                sender_ref: Some(contact_ref.clone()),
+                conversation_ref: Some(contact_ref),
                 message_ref: Some(opaque_ref(event_secret, "message", message_id)),
                 content_scope: ContentScope::MemoryOnly,
                 capabilities: vec![WebhookCapability::InboundEvent],
@@ -353,7 +417,32 @@ fn parse_text_message_fields(
             body: SecretBytes::from_text(text),
         },
         timestamp,
+        sender.to_owned(),
     ))
+}
+
+/// Stable opaque reference for one WhatsApp contact on one connection.
+///
+/// The derivation inputs are the Meta app secret, the connection id, the
+/// connected phone-number id, and the Meta `from` field. Two different people
+/// therefore get two different references, and the same person messaging
+/// again gets the SAME reference for as long as those inputs stay the same.
+pub fn contact_ref(
+    event_secret: &[u8],
+    connection_id: &str,
+    phone_number_id: &str,
+    sender: &str,
+) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(event_secret).expect("HMAC accepts every key length");
+    mac.update(b"emo-whatsapp-contact-ref-v1");
+    mac.update(&[0]);
+    mac.update(connection_id.as_bytes());
+    mac.update(&[0]);
+    mac.update(phone_number_id.as_bytes());
+    mac.update(&[0]);
+    mac.update(sender.as_bytes());
+    format!("opaque_{}", hex::encode(mac.finalize().into_bytes()))
 }
 
 #[async_trait]
@@ -375,7 +464,7 @@ impl WebhookAdapter for WhatsAppWebhookAdapter {
         }
         match request.method.as_str() {
             "GET" => Self::verify_challenge(request),
-            "POST" => Self::verify_event(request, profile),
+            "POST" => Self::verify_event(request, profile, &self.contacts),
             _ => Err(WebhookReject::BadPayload),
         }
     }
@@ -441,7 +530,7 @@ mod tests {
     async fn accepts_official_text_fixture_with_valid_signature() {
         let _lock = ENV_LOCK.lock().await;
         unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
-        let result = WhatsAppWebhookAdapter
+        let result = WhatsAppWebhookAdapter::new()
             .verify(&request(&body(), true), &profile())
             .await
             .unwrap();
@@ -465,7 +554,7 @@ mod tests {
         second["id"] = Value::String("wamid.SYNTHETIC_2".into());
         messages.push(second);
         let batch = serde_json::to_vec(&payload).unwrap();
-        let result = WhatsAppWebhookAdapter
+        let result = WhatsAppWebhookAdapter::new()
             .verify(&request(&batch, true), &profile())
             .await
             .unwrap();
@@ -486,7 +575,7 @@ mod tests {
         }));
         let overflow = serde_json::to_vec(&overflow).unwrap();
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(&request(&overflow, true), &profile())
                 .await,
             Err(WebhookReject::BadPayload)
@@ -532,7 +621,7 @@ mod tests {
             "recipient_id": "8613812345678"
         }]);
         let batch = serde_json::to_vec(&payload).unwrap();
-        let result = WhatsAppWebhookAdapter
+        let result = WhatsAppWebhookAdapter::new()
             .verify(&request(&batch, true), &profile())
             .await
             .unwrap();
@@ -577,7 +666,7 @@ mod tests {
                 }
             }));
         let batch = serde_json::to_vec(&payload).unwrap();
-        let result = WhatsAppWebhookAdapter
+        let result = WhatsAppWebhookAdapter::new()
             .verify(&request(&batch, true), &profile())
             .await
             .unwrap();
@@ -601,7 +690,7 @@ mod tests {
             Value::String("987654321".into());
         let foreign = serde_json::to_vec(&foreign).unwrap();
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(&request(&foreign, true), &profile())
                 .await,
             Err(WebhookReject::BadPayload)
@@ -609,7 +698,7 @@ mod tests {
 
         // A forged signature fails closed before any change is inspected.
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(&request(&batch, false), &profile())
                 .await,
             Err(WebhookReject::Unauthorized)
@@ -621,7 +710,7 @@ mod tests {
     async fn statuses_only_batch_is_acknowledged_without_events_but_stays_bound() {
         let _lock = ENV_LOCK.lock().await;
         unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
-        let result = WhatsAppWebhookAdapter
+        let result = WhatsAppWebhookAdapter::new()
             .verify(&request(&statuses_only_body("123456789"), true), &profile())
             .await
             .unwrap();
@@ -638,13 +727,13 @@ mod tests {
         assert_eq!(ack.status, 200);
         // Phone-number binding and signature verification still fail closed.
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(&request(&statuses_only_body("987654321"), true), &profile())
                 .await,
             Err(WebhookReject::BadPayload)
         );
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(
                     &request(&statuses_only_body("123456789"), false),
                     &profile()
@@ -663,7 +752,7 @@ mod tests {
             malformed["entry"][0]["changes"][0]["value"]["statuses"] = replacement;
             let malformed = serde_json::to_vec(&malformed).unwrap();
             assert_eq!(
-                WhatsAppWebhookAdapter
+                WhatsAppWebhookAdapter::new()
                     .verify(&request(&malformed, true), &profile())
                     .await,
                 Err(WebhookReject::BadPayload)
@@ -679,7 +768,7 @@ mod tests {
         let mut mismatched = profile();
         mismatched.platform_identity = Some("987654321".into());
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(&request(&body(), true), &mismatched)
                 .await,
             Err(WebhookReject::BadPayload)
@@ -687,7 +776,7 @@ mod tests {
         let mut missing = profile();
         missing.platform_identity = None;
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(&request(&body(), true), &missing)
                 .await,
             Err(WebhookReject::BadPayload)
@@ -700,7 +789,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().await;
         unsafe { std::env::set_var("EMO_TEST_WHATSAPP_APP_SECRET", "test-app-secret") };
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(&request(&body(), false), &profile())
                 .await,
             Err(WebhookReject::Unauthorized)
@@ -711,7 +800,7 @@ mod tests {
             .unwrap()
             .replace("\"type\":\"text\"", "\"type\":\"reaction\"")
             .into_bytes();
-        let result = WhatsAppWebhookAdapter
+        let result = WhatsAppWebhookAdapter::new()
             .verify(&request(&reaction, true), &profile())
             .await
             .unwrap();
@@ -732,7 +821,7 @@ mod tests {
             .replace("\"type\":\"text\"", "\"type\":\"Text Message\"")
             .into_bytes();
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(&request(&malformed, true), &profile())
                 .await,
             Err(WebhookReject::BadPayload)
@@ -742,7 +831,7 @@ mod tests {
             .unwrap()
             .replace(&((now_unix_ms() / 1_000).to_string()), "1")
             .into_bytes();
-        let stale_result = WhatsAppWebhookAdapter
+        let stale_result = WhatsAppWebhookAdapter::new()
             .verify(&request(&stale, true), &profile())
             .await
             .unwrap();
@@ -776,7 +865,7 @@ mod tests {
         messages.push(stale);
         messages.push(duplicate);
         let batch = serde_json::to_vec(&payload).unwrap();
-        let result = WhatsAppWebhookAdapter
+        let result = WhatsAppWebhookAdapter::new()
             .verify(&request(&batch, true), &profile())
             .await
             .unwrap();
@@ -804,16 +893,16 @@ mod tests {
             .replace(&"x".repeat(16), &"x".repeat(MAX_TEXT_BYTES + 1))
             .into_bytes();
         assert_eq!(
-            WhatsAppWebhookAdapter
+            WhatsAppWebhookAdapter::new()
                 .verify(&request(&oversized, true), &profile())
                 .await,
             Err(WebhookReject::BadPayload)
         );
-        let first = WhatsAppWebhookAdapter
+        let first = WhatsAppWebhookAdapter::new()
             .verify(&request(&body(), true), &profile())
             .await
             .unwrap();
-        let second = WhatsAppWebhookAdapter
+        let second = WhatsAppWebhookAdapter::new()
             .verify(&request(&body(), true), &profile())
             .await
             .unwrap();
@@ -850,7 +939,7 @@ mod tests {
             headers: HashMap::new(),
             body: SecretBytes::new(Vec::new()),
         };
-        let result = WhatsAppWebhookAdapter
+        let result = WhatsAppWebhookAdapter::new()
             .verify(&request, &profile())
             .await
             .unwrap();

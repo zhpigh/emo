@@ -19,22 +19,28 @@ use emo_plugin_host::PluginManager;
 
 use crate::paths::EmoPaths;
 
-/// The context one host-native loader needs.
+/// Context one host-native loader may need beyond the home path.
 ///
-/// The WeChat Customer Service adapter needs more than the paths: its
-/// callback half and its channel half must share one transport and one
-/// in-memory state, so the loader installs them into the runtime handle the
-/// daemon created before it configured the private ingress.
-pub struct LoadContext<'a> {
-    /// The daemon's paths.
-    pub paths: &'a EmoPaths,
+/// Two channels use it:
+///
+/// * WhatsApp carries the daemon's memory-only contact registry, which the
+///   webhook adapter also writes into, and the webhook connection id that
+///   scopes contact resolution.
+/// * WeChat Customer Service carries the shared runtime handle. Its callback
+///   half and its channel half must share one transport and one in-memory
+///   state, so the loader installs the connection's parts into the runtime
+///   handle the daemon created before it configured the private ingress.
+#[derive(Clone, Default)]
+pub struct LoadContext {
+    pub whatsapp_contacts: Option<Arc<emo_channel_whatsapp::ContactRegistry>>,
+    pub whatsapp_connection_id: String,
     /// The shared WeChat Customer Service runtime, when the channel is
     /// configured.
-    pub wechat_kf: Option<&'a Arc<emo_channel_wechat_kf::WeChatKfRuntime>>,
+    pub wechat_kf: Option<Arc<emo_channel_wechat_kf::WeChatKfRuntime>>,
 }
 
 /// Build one configured adapter, or `None` when it is not configured.
-type LoadChannel = fn(&LoadContext) -> EmoResult<Option<Arc<dyn Channel>>>;
+type LoadChannel = fn(&EmoPaths, &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>>;
 
 /// One channel adapter that the daemon still builds in-process from the
 /// environment.
@@ -65,70 +71,70 @@ where
     result.map(|channel| channel.map(|channel| channel as Arc<dyn Channel>))
 }
 
-fn load_dingtalk(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_dingtalk(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_dingtalk::from_env()
 }
 
-fn load_discord(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_discord(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_discord::from_env()
 }
 
-fn load_email(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_email(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_email::from_env()
 }
 
-fn load_googlechat(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_googlechat(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_googlechat::from_env())
 }
 
-fn load_line(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_line(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_line::from_env())
 }
 
-fn load_mastodon(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_mastodon(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_mastodon::from_env()
 }
 
-fn load_matrix(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_matrix(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_matrix::from_env())
 }
 
-fn load_messenger(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_messenger(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_messenger::from_env()
 }
 
-fn load_qq(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_qq(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_qq::from_env()
 }
 
-fn load_slack(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_slack(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_slack::from_env())
 }
 
-fn load_teams(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_teams(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     boxed(emo_channel_teams::from_env())
 }
 
-fn load_telegram(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_telegram(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_telegram::from_env()
 }
 
-fn load_viber(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_viber(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_viber::from_env()
 }
 
-fn load_wechat(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_wechat(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_wechat_ilink::from_env()
         .map(|channel| channel.map(|channel| channel as Arc<dyn Channel>))
 }
 
-fn load_wechat_kf(context: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+fn load_wechat_kf(_: &EmoPaths, context: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     // The callback half and the channel half share one runtime. The daemon
     // created the runtime before it configured the private ingress, so the
     // callback adapter can already be registered; the loader now installs the
     // connection's parts into it, and both halves then use the same transport
     // and the same per-person state.
-    let Some(runtime) = context.wechat_kf else {
+    let Some(runtime) = context.wechat_kf.as_ref() else {
         return Ok(None);
     };
     let Some(parts) = runtime.parts() else {
@@ -139,12 +145,34 @@ fn load_wechat_kf(context: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> 
     )?))
 }
 
-fn load_whatsapp(_: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
-    boxed(emo_channel_whatsapp::from_env())
+/// Load the WhatsApp channel with the daemon's memory-only contact registry.
+///
+/// The registry is shared with the webhook adapter, so a verified inbound
+/// message teaches the outbound channel which contact a message came from.
+/// The WhatsApp channel is otherwise configured exactly like every other
+/// host-native adapter.
+fn load_whatsapp(_: &EmoPaths, context: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+    let Some(config) = emo_channel_whatsapp::WhatsAppConfig::from_env()? else {
+        return Ok(None);
+    };
+    let Some(contacts) = context.whatsapp_contacts.clone() else {
+        // Without a shared registry the channel cannot resolve a contact
+        // reference, so no WhatsApp send would ever be possible. Fail closed
+        // instead of constructing a channel that can never send.
+        return Err(EmoError::Channel(
+            "WhatsApp requires the daemon's shared contact registry".into(),
+        ));
+    };
+    let channel = emo_channel_whatsapp::WhatsAppChannel::with_shared_contacts(
+        config,
+        contacts,
+        context.whatsapp_connection_id.clone(),
+    )?;
+    Ok(Some(channel as Arc<dyn Channel>))
 }
 
-fn load_x(context: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
-    emo_channel_x::from_env(context.paths.run_dir().join("x-poll-cursor.json"))
+fn load_x(paths: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+    emo_channel_x::from_env(paths.run_dir().join("x-poll-cursor.json"))
 }
 
 /// Every host-native adapter, in one table.
@@ -334,10 +362,10 @@ pub const HOST_NATIVE_ADAPTERS: &[HostNativeAdapter] = &[
 /// configuration is fatal except for adapters that mark themselves optional,
 /// which degrade exactly like the frozen base: warn without leaking values
 /// and leave only that channel disabled.
-pub fn load(context: &LoadContext) -> EmoResult<Vec<Arc<dyn Channel>>> {
+pub fn load(paths: &EmoPaths, context: &LoadContext) -> EmoResult<Vec<Arc<dyn Channel>>> {
     let mut channels = Vec::new();
     for adapter in HOST_NATIVE_ADAPTERS {
-        match (adapter.load)(context) {
+        match (adapter.load)(paths, context) {
             Ok(None) => {}
             Ok(Some(channel)) => {
                 if channel.id() != adapter.id {
@@ -399,7 +427,9 @@ pub fn merge(
 pub fn load_channels(
     plugin_root: PathBuf,
     paths: &EmoPaths,
-    wechat_kf: Option<&Arc<emo_channel_wechat_kf::WeChatKfRuntime>>,
+    whatsapp_contacts: Arc<emo_channel_whatsapp::ContactRegistry>,
+    whatsapp_connection_id: String,
+    wechat_kf: Option<Arc<emo_channel_wechat_kf::WeChatKfRuntime>>,
 ) -> EmoResult<Vec<Arc<dyn Channel>>> {
     let plugins = PluginManager::new(plugin_root, env!("CARGO_PKG_VERSION"));
     let plugin_channels = plugins.enabled_channels().map_err(|error| {
@@ -407,8 +437,12 @@ pub fn load_channels(
             "installed channel plugin validation failed: {error}"
         ))
     })?;
-    let context = LoadContext { paths, wechat_kf };
-    let channels = merge(load(&context)?, plugin_channels)?;
+    let context = LoadContext {
+        whatsapp_contacts: Some(whatsapp_contacts),
+        whatsapp_connection_id,
+        wechat_kf,
+    };
+    let channels = merge(load(paths, &context)?, plugin_channels)?;
     let enabled: Vec<String> = channels
         .iter()
         .map(|channel| channel.id().to_owned())

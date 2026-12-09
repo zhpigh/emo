@@ -1263,8 +1263,10 @@ pub struct MacProbeReport {
     pub locked: bool,
     pub trusted: bool,
     pub app_running: bool,
-    /// PID of the process selected for AX access. This is never a nested
-    /// helper PID: helpers expose no accessibility UI.
+    /// PID of the process selected for AX access. Depending on which
+    /// selection rule fired, this is the main client process or the
+    /// interface host `WeChatAppEx`. It is never a helper PID: helpers
+    /// expose no accessibility UI.
     pub pid: Option<i32>,
     /// Metadata-only description of how the host process was selected. It
     /// names the process kind and pid, never any UI content.

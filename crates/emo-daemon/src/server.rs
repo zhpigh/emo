@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use emo_channel_whatsapp::{ContactRegistry, ContactResolution};
 use emo_core::{
     BudgetTracker, Channel, DesktopConnector, DesktopConversation, DesktopConversationView,
     DesktopFailure, DesktopReasonCode, DesktopStatus, EmoError, EmoResult, InboundMessage,
@@ -36,7 +37,7 @@ use crate::lock::{ExclusiveFileLock, LockError};
 use crate::paths::{EmoPaths, set_file_private_permissions};
 use crate::ring::{BoundedRing, RingConfig, RingStats};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerConfig {
     pub ring: RingConfig,
     pub policy: Policy,
@@ -46,6 +47,14 @@ pub struct ServerConfig {
     pub line_send_confirmation_key: Option<SecretBytes>,
     /// Lifetime of a pending LINE send confirmation.
     pub line_send_confirmation_ttl_ms: i64,
+    /// Memory-only registry of WhatsApp contacts learned from verified inbound
+    /// messages.
+    ///
+    /// The webhook adapter writes into it and the send path reads from it, so
+    /// the AI can address the person who actually wrote using the opaque
+    /// contact reference it saw on the inbound envelope. It is never
+    /// persisted, never serialized, and never logged.
+    pub whatsapp_contacts: Arc<ContactRegistry>,
 }
 
 impl Default for ServerConfig {
@@ -56,6 +65,7 @@ impl Default for ServerConfig {
             webhook: WebhookConfig::default(),
             line_send_confirmation_key: None,
             line_send_confirmation_ttl_ms: 5 * 60 * 1_000,
+            whatsapp_contacts: Arc::new(ContactRegistry::new()),
         }
     }
 }
@@ -181,6 +191,8 @@ struct Shared {
     // Serialize email preflight, budget reservation, and single-use delivery so
     // a denial cannot charge budget and concurrent calls cannot race one draft.
     email_send_lock: tokio::sync::Mutex<()>,
+    /// Memory-only WhatsApp contact registry shared with the webhook adapter.
+    whatsapp_contacts: Arc<ContactRegistry>,
     store: Arc<tokio::sync::Mutex<FactStore>>,
     started_unix_ms: i64,
     shutdown: Mutex<Option<watch::Sender<bool>>>,
@@ -440,6 +452,7 @@ async fn start_with_accept_failure(
             },
         line_send_confirmation_key,
         line_send_confirmation_ttl_ms,
+        whatsapp_contacts,
     } = config;
     if let Some(key) = &line_send_confirmation_key {
         crate::confirmation::validate_confirmation_key(key.as_bytes())?;
@@ -529,6 +542,7 @@ async fn start_with_accept_failure(
         line_sends: LineSendRegistry::default(),
         budget: Mutex::new(BudgetTracker::default()),
         email_send_lock: tokio::sync::Mutex::new(()),
+        whatsapp_contacts,
         store: Arc::new(tokio::sync::Mutex::new(store)),
         started_unix_ms,
         shutdown: Mutex::new(Some(shutdown_tx.clone())),
@@ -650,6 +664,10 @@ async fn start_with_accept_failure(
         }
         while pump_join.join_next().await.is_some() {}
         shutdown_channels(channels).await;
+        // Drop every remembered WhatsApp contact mapping. The registry is
+        // memory-only, so this is the last chance to wipe the one value in
+        // this slice that is not derivable from what the owner already has.
+        shared.whatsapp_contacts.clear();
         // Let connection tasks observe shutdown and abort their own request,
         // subscription, and writer tasks. Abort only the slow clients that do
         // not finish within the bounded grace period.
@@ -1873,9 +1891,21 @@ async fn prepare_send(
         return Err(EmoError::InvalidInput("outbound body is empty".into()));
     }
     shared.policy.check_size(bytes.len())?;
-    if !shared.policy.permits_channel(channel_id)
-        || !shared.policy.permits_conversation(conversation_id)
-    {
+    if !shared.policy.permits_channel(channel_id) {
+        return Err(EmoError::NotPermitted);
+    }
+    // A WhatsApp destination is an opaque contact reference. The daemon
+    // resolves it to the canonical phone target at this moment and applies
+    // the generic conversation policy to the resolved target, not to the
+    // reference. The reference itself is not an allowlist entry.
+    //
+    // The channel receives the *reference*, not the resolved target: the
+    // channel owns the registry, so it resolves the reference itself and
+    // binds its approval to the canonical destination it resolved. Passing
+    // the resolved target here would make the channel treat a phone number
+    // as a reference and fail to resolve it.
+    let destination = resolve_destination(shared, channel_id, conversation_id)?;
+    if !shared.policy.permits_conversation(&destination) {
         return Err(EmoError::NotPermitted);
     }
     let channel = shared
@@ -1896,6 +1926,62 @@ async fn prepare_send(
         .await
 }
 
+/// Resolve one outbound destination for a channel.
+///
+/// For WhatsApp this is an opaque contact reference learned from a verified
+/// inbound message. It is resolved here, in daemon memory, to the canonical
+/// `phone:<digits>` target so the adapter never has to reverse a reference it
+/// cannot. Every other channel passes its destination through unchanged.
+///
+/// An unknown reference is never sendable. A reference whose customer-service
+/// window has closed is also refused, because Meta requires an approved
+/// message template outside that window and templates are not implemented.
+fn resolve_destination(
+    shared: &Shared,
+    channel_id: &str,
+    conversation_id: &str,
+) -> EmoResult<String> {
+    if channel_id != "whatsapp" {
+        return Ok(conversation_id.to_owned());
+    }
+    // The registry is scoped by connection AND phone-number id. The daemon
+    // resolves against the single connected WhatsApp profile, so a reference
+    // learned on another account cannot resolve here.
+    let Some(profile) = shared
+        .webhooks
+        .diagnostics()
+        .into_iter()
+        .find(|diagnostic| diagnostic.profile.channel == "whatsapp")
+    else {
+        return Err(EmoError::Channel(
+            "WhatsApp inbound is not configured; a contact reference cannot be resolved".into(),
+        ));
+    };
+    let Some(phone_number_id) = profile.profile.platform_identity.as_deref() else {
+        return Err(EmoError::Channel(
+            "WhatsApp connection has no bound phone-number id; a contact reference cannot be resolved"
+                .into(),
+        ));
+    };
+    match shared.whatsapp_contacts.resolve_for_send(
+        &profile.profile.connection_id,
+        phone_number_id,
+        conversation_id,
+    ) {
+        ContactResolution::Resolved(destination) => Ok(destination),
+        ContactResolution::WindowClosed => Err(EmoError::Channel(
+            "WhatsApp free-form send is outside the 24-hour customer-service window; \
+             Meta requires an approved message template, which this slice does not implement"
+                .into(),
+        )),
+        ContactResolution::Unknown => Err(EmoError::Channel(
+            "WhatsApp contact reference is unknown for this connection and phone number; \
+             the contact must write before a reply can be addressed to them"
+                .into(),
+        )),
+    }
+}
+
 /// Send a message only after a human copied the one-time confirmation from
 /// the prepare response back to the CLI. The approval implementation checks
 /// the target, body hash, code, and expiry before touching the network.
@@ -1912,9 +1998,18 @@ async fn send_message_confirmed(
         return Err(EmoError::InvalidInput("outbound body is empty".into()));
     }
     shared.policy.check_size(bytes.len())?;
-    if !shared.policy.permits_channel(channel_id)
-        || !shared.policy.permits_conversation(conversation_id)
-    {
+    if !shared.policy.permits_channel(channel_id) {
+        return Err(EmoError::NotPermitted);
+    }
+    // The confirmed send resolves the same destination the preparation
+    // resolved. The approval itself is bound to that canonical destination and
+    // body hash, so a different contact cannot reuse it.
+    //
+    // As in `prepare_send`, the channel receives the *reference* and resolves
+    // it against its own registry. The resolved target is used here only for
+    // the generic conversation policy.
+    let destination = resolve_destination(shared, channel_id, conversation_id)?;
+    if !shared.policy.permits_conversation(&destination) {
         return Err(EmoError::NotPermitted);
     }
     let channel = shared
@@ -1959,7 +2054,10 @@ async fn send_message_confirmed(
         Ok(_) => {
             tracing::info!(
                 channel = %sent.channel,
-                conversation_id = %log_conversation_id(&sent.channel, &sent.conversation_id),
+                conversation_id = %log_conversation_id(
+                    sent.channel.as_str(),
+                    sent.conversation_id.as_str()
+                ),
                 message_id = %sent.message_id,
                 size = sent.size,
                 "sent outbound message after explicit confirmation"
@@ -1969,7 +2067,10 @@ async fn send_message_confirmed(
         Err(_) => {
             tracing::warn!(
                 channel = %sent.channel,
-                conversation_id = %log_conversation_id(&sent.channel, &sent.conversation_id),
+                conversation_id = %log_conversation_id(
+                    sent.channel.as_str(),
+                    sent.conversation_id.as_str()
+                ),
                 message_id = %sent.message_id,
                 size = sent.size,
                 "message sent after explicit confirmation, but task fact recording failed; do not retry"
@@ -2510,12 +2611,26 @@ async fn send_message(
     _desktop_target_label: Option<&str>,
 ) -> EmoResult<SentRef> {
     let body = decode_body(body_base64, &shared.policy)?;
-    // Step 1: policy. Email destinations are governed by the draft binding and
-    // the owner's per-account recipient allowlist. A random draft handle cannot
-    // be meaningfully pre-listed in EMO_ALLOWED_CONVERSATIONS.
-    if !shared.policy.permits_channel(channel_id)
-        || (channel_id != "email" && !shared.policy.permits_conversation(conversation_id))
-    {
+    // Step 1: policy. The channel check comes first, exactly as in
+    // `prepare_send` and `send_message_confirmed`: a channel the owner
+    // disabled must be refused before anything is resolved, so a caller
+    // cannot use the error to probe whether a contact reference is known.
+    //
+    // Email destinations are governed by the draft binding and the owner's
+    // per-account recipient allowlist. A random draft handle cannot be
+    // meaningfully pre-listed in EMO_ALLOWED_CONVERSATIONS.
+    //
+    // A WhatsApp destination is an opaque contact reference, not a canonical
+    // target. The owner's allowlist names canonical targets, so the reference
+    // is resolved first and the allowlist is applied to the resolved target —
+    // the same order `prepare_send` and `send_message_confirmed` use. Without
+    // this, configuring `EMO_ALLOWED_CONVERSATIONS` for any other channel
+    // would silently refuse every WhatsApp send.
+    if !shared.policy.permits_channel(channel_id) {
+        return Err(EmoError::NotPermitted);
+    }
+    let policy_target = resolve_destination(shared, channel_id, conversation_id)?;
+    if channel_id != "email" && !shared.policy.permits_conversation(&policy_target) {
         return Err(EmoError::NotPermitted);
     }
     // Step 2: channel-specific rules.
@@ -3202,6 +3317,8 @@ mod tests {
             webhook: WebhookConfig { registry, .. },
             line_send_confirmation_key,
             line_send_confirmation_ttl_ms,
+            whatsapp_contacts,
+            ..
         } = config;
         paths.prepare().unwrap();
         let channel_map = channels
@@ -3220,6 +3337,7 @@ mod tests {
             channels: RwLock::new(channel_map),
             webhooks: registry,
             webhook_listener_ready: AtomicBool::new(false),
+            whatsapp_contacts,
             policy,
             line_send_confirmation_key,
             line_send_confirmation_ttl_ms,
@@ -4118,6 +4236,135 @@ mod tests {
         assert!(!rendered.contains("fixture-body-canary"));
     }
 
+    /// The WeChat Customer Service outbound log must redact the per-person
+    /// ref, exactly like the inbound log does.
+    ///
+    /// The ref is derived rather than raw, but it still identifies one person
+    /// within the deployment. Both outbound log sites are covered: the `info!`
+    /// line of a recorded send, and the `warn!` line of a send whose task fact
+    /// could not be recorded. They are separate sites with separate
+    /// `conversation_id` fields, so each needs its own assertion.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_outbound_log_redacts_the_wechat_kf_per_person_ref() {
+        let _capture_guard = LOG_CAPTURE_LOCK.lock().await;
+        install_log_capture();
+        LOG_CAPTURE.lock().unwrap().clear();
+
+        let per_person_ref =
+            "opaque_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let channel = FakeApprovalChannel::with_channel("wechat-kf");
+
+        // Case one: the send is recorded, so the `info!` line runs.
+        {
+            let shared =
+                shared_for_store_and_channel(FactStore::open_in_memory().unwrap(), channel.clone());
+            let request = Request {
+                protocol: emo_core::PROTOCOL_VERSION,
+                token: Zeroizing::new("synthetic-token".to_owned()),
+                id: 11,
+                command: Command::SendMessageConfirmed {
+                    channel: "wechat-kf".into(),
+                    conversation_id: per_person_ref.into(),
+                    body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
+                    approval_id: "synthetic-approval".into(),
+                    confirmation_code: "synthetic-code".into(),
+                },
+            };
+
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            drop(shutdown_tx);
+            let (out_tx, _out_rx) = mpsc::channel(1);
+            let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+            assert!(matches!(
+                outcome.response.as_ref().map(|response| &response.body),
+                Some(ResponseBody::Sent { .. })
+            ));
+            assert_eq!(channel.send_calls.load(AtomicOrdering::SeqCst), 1);
+        }
+
+        let captured = String::from_utf8(LOG_CAPTURE.lock().unwrap().clone()).unwrap();
+        let rendered = captured
+            .lines()
+            .filter(|line| line.contains("channel=wechat-kf"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("sent outbound message after explicit confirmation"),
+            "the outbound log line must be captured; captured {captured}"
+        );
+        assert!(
+            rendered.contains("conversation_id=<redacted>"),
+            "the outbound log must redact the per-person ref; captured {rendered}"
+        );
+        assert!(
+            !rendered.contains(per_person_ref),
+            "the outbound log must not carry the per-person ref; captured {rendered}"
+        );
+
+        // Case two: the recording fails, so the `warn!` line runs. It is a
+        // second, separate log site with its own `conversation_id` field, so
+        // it needs its own assertion.
+        LOG_CAPTURE.lock().unwrap().clear();
+        let temp = tempfile::tempdir().unwrap();
+        let database = temp.path().join("facts.sqlite3");
+        FactStore::open(&database).unwrap();
+        let store = FactStore::open_read_only(&database).unwrap();
+        let failing_channel = FakeApprovalChannel::with_channel("wechat-kf");
+        let shared = shared_for_store_and_channel(store, failing_channel.clone());
+        let trigger = rusqlite::Connection::open(&database).unwrap();
+        trigger
+            .execute_batch(
+                "CREATE TRIGGER fail_outbound_sent
+                 BEFORE INSERT ON task_facts
+                 WHEN NEW.direction = 'outbound' AND NEW.status = 'sent'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'fixture fact-store failure');
+                 END;",
+            )
+            .unwrap();
+        drop(trigger);
+
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 12,
+            command: Command::SendMessageConfirmed {
+                channel: "wechat-kf".into(),
+                conversation_id: per_person_ref.into(),
+                body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: "synthetic-code".into(),
+            },
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        assert!(matches!(
+            outcome.response.as_ref().map(|response| &response.body),
+            Some(ResponseBody::SentButRecordingFailed { .. })
+        ));
+
+        let captured = String::from_utf8(LOG_CAPTURE.lock().unwrap().clone()).unwrap();
+        let rendered = captured
+            .lines()
+            .filter(|line| line.contains("channel=wechat-kf"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("task fact recording failed"),
+            "the recording-failure log line must be captured; captured {captured}"
+        );
+        assert!(
+            rendered.contains("conversation_id=<redacted>"),
+            "the recording-failure log must redact the per-person ref; captured {rendered}"
+        );
+        assert!(
+            !rendered.contains(per_person_ref),
+            "the recording-failure log must not carry the per-person ref; captured {rendered}"
+        );
+    }
+
     #[tokio::test]
     async fn line_server_error_is_unknown_and_never_resends_or_writes_a_failed_fact() {
         let temp = tempfile::tempdir().unwrap();
@@ -4430,6 +4677,7 @@ mod tests {
             channels: RwLock::new(HashMap::new()),
             webhooks: WebhookRegistry::default(),
             webhook_listener_ready: AtomicBool::new(false),
+            whatsapp_contacts: Arc::new(emo_channel_whatsapp::ContactRegistry::new()),
             policy: Policy::default(),
             line_send_confirmation_key: None,
             line_send_confirmation_ttl_ms: 0,
@@ -4853,6 +5101,7 @@ mod tests {
             channels: RwLock::new(HashMap::from([(channel_id, channel)])),
             webhooks: WebhookRegistry::default(),
             webhook_listener_ready: AtomicBool::new(false),
+            whatsapp_contacts: Arc::new(emo_channel_whatsapp::ContactRegistry::new()),
             policy,
             // No owner confirmation key: this fixture exercises the shared
             // approval path, never the LINE owner-confirmation path.
@@ -4879,6 +5128,405 @@ mod tests {
                 ..Policy::default()
             },
         )
+    }
+
+    /// A shared fixture whose WhatsApp channel, webhook profile, and
+    /// contact registry are wired together the way the production daemon
+    /// wires them: one memory-only registry, one connection id, one
+    /// phone-number id.
+    fn shared_for_whatsapp(
+        contacts: Arc<emo_channel_whatsapp::ContactRegistry>,
+        transport: Arc<dyn emo_channel_whatsapp::WhatsAppTransport>,
+    ) -> Arc<Shared> {
+        shared_for_whatsapp_with_policy(contacts, transport, Policy::default())
+    }
+
+    /// The same fixture with an explicit policy, so a test can configure the
+    /// owner's conversation allowlist.
+    fn shared_for_whatsapp_with_policy(
+        contacts: Arc<emo_channel_whatsapp::ContactRegistry>,
+        transport: Arc<dyn emo_channel_whatsapp::WhatsAppTransport>,
+        policy: Policy,
+    ) -> Arc<Shared> {
+        const CONNECTION: &str = "wa-main";
+        const NUMBER_ID: &str = "106540352242922";
+        let channel = emo_channel_whatsapp::WhatsAppChannel::with_contacts(
+            emo_channel_whatsapp::WhatsAppConfig::new(
+                "synthetic-token-canary",
+                NUMBER_ID,
+                emo_channel_whatsapp::DEFAULT_GRAPH_VERSION,
+                vec!["phone:8613812345678".to_owned()],
+                true,
+            ),
+            transport,
+            Arc::clone(&contacts),
+            CONNECTION.to_owned(),
+        )
+        .unwrap();
+        let mut profile = emo_webhook::ConnectionProfile::new(
+            CONNECTION,
+            "whatsapp",
+            "business_account",
+            "cloud_api",
+        );
+        profile.enabled = true;
+        profile.ingress.configured = true;
+        profile.capabilities.verified = true;
+        profile.capabilities.challenge = true;
+        profile.capabilities.inbound_event = true;
+        profile.platform_identity = Some(NUMBER_ID.to_owned());
+        let webhooks = WebhookRegistry::from_profiles(vec![profile]).unwrap();
+
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        Arc::new(Shared {
+            token: Zeroizing::new("synthetic-token".into()),
+            ring: Mutex::new(BoundedRing::new(RingConfig::default())),
+            subscribers: Mutex::new(Vec::new()),
+            next_subscriber_id: AtomicU64::new(1),
+            waiters: Arc::new(Mutex::new(WaiterRegistry::default())),
+            cancel_events: watch::channel(0).0,
+            message_events: watch::channel(0).0,
+            channels: RwLock::new(HashMap::from([(
+                "whatsapp".to_owned(),
+                channel as Arc<dyn Channel>,
+            )])),
+            webhooks: webhooks.clone(),
+            webhook_listener_ready: AtomicBool::new(false),
+            whatsapp_contacts: contacts,
+            policy: Policy {
+                allow_send: true,
+                ..policy
+            },
+            line_send_confirmation_key: None,
+            line_send_confirmation_ttl_ms: 5 * 60 * 1_000,
+            line_sends: LineSendRegistry::default(),
+            budget: Mutex::new(BudgetTracker::default()),
+            email_send_lock: tokio::sync::Mutex::new(()),
+            store: Arc::new(tokio::sync::Mutex::new(
+                FactStore::open_in_memory().unwrap(),
+            )),
+            started_unix_ms: 0,
+            shutdown: Mutex::new(Some(shutdown_tx)),
+        })
+    }
+
+    /// A transport stand-in that records the destination the adapter actually
+    /// sent to, without any network I/O.
+    #[derive(Default)]
+    struct RecordingWhatsAppTransport {
+        sends: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl emo_channel_whatsapp::WhatsAppTransport for RecordingWhatsAppTransport {
+        async fn send_text(
+            &self,
+            _phone_number_id: &str,
+            _graph_version: &str,
+            to: &str,
+            _text: &str,
+        ) -> Result<String, emo_channel_whatsapp::TransportError> {
+            self.sends.lock().unwrap().push(to.to_owned());
+            Ok("wamid.SYNTHETIC_CHANNEL_ID".to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_whatsapp_contact_is_addressed_by_reference_and_reaches_the_canonical_number() {
+        const CONTACT_REF: &str = "opaque_contact_canary";
+        let contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+        let transport = Arc::new(RecordingWhatsAppTransport::default());
+        let shared = shared_for_whatsapp(Arc::clone(&contacts), transport.clone());
+        // The contact learned to write. The registry is memory-only, so this
+        // is exactly what the daemon holds.
+        contacts
+            .remember(
+                "wa-main",
+                "106540352242922",
+                CONTACT_REF,
+                "phone:8613812345678",
+                now_unix_ms(),
+            )
+            .unwrap();
+
+        let body = BASE64.encode(b"synthetic fixture body");
+        // The AI addresses the person by the opaque reference it saw on the
+        // inbound envelope. It never handles a phone number.
+        let preview = prepare_send(&shared, "whatsapp", CONTACT_REF, &body)
+            .await
+            .unwrap();
+        assert_eq!(preview.channel, "whatsapp");
+        assert_eq!(preview.conversation_id, CONTACT_REF);
+        assert_eq!(preview.target_display, CONTACT_REF);
+        assert!(!preview.target_display.contains("8613812345678"));
+        assert_eq!(preview.body_size, b"synthetic fixture body".len());
+        let approval_id = preview.approval_id.clone();
+        let confirmation_code = preview.confirmation_code.as_str().to_owned();
+
+        // The confirmed send reaches the canonical phone number that the
+        // reference resolved to, and the transport saw the real destination.
+        let outcome = send_message_confirmed(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            &body,
+            &approval_id,
+            &confirmation_code,
+        )
+        .await
+        .unwrap();
+        let ConfirmedSendOutcome::Recorded(sent) = outcome else {
+            panic!("the confirmed send must be recorded");
+        };
+        assert_eq!(sent.channel, "whatsapp");
+        // The sent reference names the contact by reference, so the phone
+        // number never reaches the task fact or the outbound log.
+        assert_eq!(sent.conversation_id, CONTACT_REF);
+        assert!(!sent.conversation_id.contains("8613812345678"));
+        assert_eq!(
+            transport.sends.lock().unwrap().as_slice(),
+            ["8613812345678".to_owned()]
+        );
+    }
+
+    /// Regression: the three WhatsApp send legs must judge the owner's
+    /// conversation allowlist the same way.
+    ///
+    /// A WhatsApp destination is an opaque contact reference, but the owner's
+    /// allowlist names canonical targets. If one leg judged the raw reference
+    /// and another judged the resolved target, configuring
+    /// `EMO_ALLOWED_CONVERSATIONS` for any other channel would silently
+    /// refuse every WhatsApp send on that leg only.
+    #[tokio::test]
+    async fn every_whatsapp_send_leg_judges_the_resolved_target() {
+        const CONTACT_REF: &str = "opaque_contact_canary";
+        let contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+        let transport = Arc::new(RecordingWhatsAppTransport::default());
+        // The owner allowlists the canonical target, exactly as the
+        // WhatsApp adapter's own recipient allowlist does.
+        let shared = shared_for_whatsapp_with_policy(
+            Arc::clone(&contacts),
+            transport.clone(),
+            Policy {
+                allow_send: true,
+                allowed_conversations: vec!["phone:8613812345678".to_owned()],
+                ..Policy::default()
+            },
+        );
+        contacts
+            .remember(
+                "wa-main",
+                "106540352242922",
+                CONTACT_REF,
+                "phone:8613812345678",
+                now_unix_ms(),
+            )
+            .unwrap();
+        let body = BASE64.encode(b"synthetic fixture body");
+
+        // Leg 1: prepare.
+        let preview = prepare_send(&shared, "whatsapp", CONTACT_REF, &body)
+            .await
+            .expect("an allowlisted resolved target must be preparable");
+        // Leg 2: the confirmed send.
+        let outcome = send_message_confirmed(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            &body,
+            &preview.approval_id,
+            preview.confirmation_code.as_str(),
+        )
+        .await;
+        assert!(
+            matches!(outcome, Ok(ConfirmedSendOutcome::Recorded(_))),
+            "the confirmed send must agree with the preparation"
+        );
+        // Leg 3: the direct send. It refuses at the adapter, because every
+        // WhatsApp send needs an approval — but it must NOT refuse with
+        // `NotPermitted`, which is what a mismatched allowlist judgement
+        // would produce.
+        let direct = send_message(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            Zeroizing::new(body.clone()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            !matches!(direct, EmoError::NotPermitted),
+            "the direct leg judged the raw reference, not the resolved target: {direct:?}"
+        );
+        assert!(matches!(direct, EmoError::SendConfirmationRequired));
+    }
+
+    /// Regression: a WhatsApp send to a target the owner did not allowlist is
+    /// refused on every leg.
+    #[tokio::test]
+    async fn every_whatsapp_send_leg_refuses_an_unlisted_target() {
+        const CONTACT_REF: &str = "opaque_contact_other";
+        let contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+        let transport = Arc::new(RecordingWhatsAppTransport::default());
+        let shared = shared_for_whatsapp_with_policy(
+            Arc::clone(&contacts),
+            transport.clone(),
+            Policy {
+                allow_send: true,
+                allowed_conversations: vec!["phone:8613800000000".to_owned()],
+                ..Policy::default()
+            },
+        );
+        contacts
+            .remember(
+                "wa-main",
+                "106540352242922",
+                CONTACT_REF,
+                "phone:8613812345679",
+                now_unix_ms(),
+            )
+            .unwrap();
+        let body = BASE64.encode(b"synthetic fixture body");
+
+        let error = prepare_send(&shared, "whatsapp", CONTACT_REF, &body)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, EmoError::NotPermitted),
+            "an unlisted target must be refused: {error:?}"
+        );
+        let direct = send_message(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            Zeroizing::new(body.clone()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(direct, EmoError::NotPermitted),
+            "every leg must refuse an unlisted target: {direct:?}"
+        );
+        assert!(transport.sends.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_whatsapp_send_without_a_learned_contact_fails_closed() {
+        const CONTACT_REF: &str = "opaque_contact_unknown";
+        let contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+        let transport = Arc::new(RecordingWhatsAppTransport::default());
+        let shared = shared_for_whatsapp(Arc::clone(&contacts), transport.clone());
+        let body = BASE64.encode(b"synthetic fixture body");
+
+        // An unknown reference is never sendable: it must not even reach the
+        // preparation step.
+        let error = prepare_send(&shared, "whatsapp", CONTACT_REF, &body)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EmoError::Channel(_)));
+        assert!(transport.sends.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_whatsapp_send_outside_the_customer_service_window_fails_closed() {
+        const CONTACT_REF: &str = "opaque_contact_stale";
+        let contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+        let transport = Arc::new(RecordingWhatsAppTransport::default());
+        let shared = shared_for_whatsapp(Arc::clone(&contacts), transport.clone());
+        // The inbound happened longer ago than Meta's 24-hour window.
+        contacts
+            .remember(
+                "wa-main",
+                "106540352242922",
+                CONTACT_REF,
+                "phone:8613812345678",
+                now_unix_ms() - emo_channel_whatsapp::CUSTOMER_SERVICE_WINDOW_MS - 1_000,
+            )
+            .unwrap();
+        let body = BASE64.encode(b"synthetic fixture body");
+
+        let error = prepare_send(&shared, "whatsapp", CONTACT_REF, &body)
+            .await
+            .unwrap_err();
+        let EmoError::Channel(message) = error else {
+            panic!("a closed window must fail closed with a channel error");
+        };
+        assert!(message.contains("customer-service window"), "{message}");
+        assert!(message.contains("template"), "{message}");
+        assert!(transport.sends.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_whatsapp_approval_is_single_use_and_bound_to_its_body_hash() {
+        const CONTACT_REF: &str = "opaque_contact_canary";
+        let contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+        let transport = Arc::new(RecordingWhatsAppTransport::default());
+        let shared = shared_for_whatsapp(Arc::clone(&contacts), transport.clone());
+        contacts
+            .remember(
+                "wa-main",
+                "106540352242922",
+                CONTACT_REF,
+                "phone:8613812345678",
+                now_unix_ms(),
+            )
+            .unwrap();
+        let body = BASE64.encode(b"synthetic fixture body");
+        let preview = prepare_send(&shared, "whatsapp", CONTACT_REF, &body)
+            .await
+            .unwrap();
+        let approval_id = preview.approval_id.clone();
+        let confirmation_code = preview.confirmation_code.as_str().to_owned();
+
+        // A different body under the same approval is refused.
+        let other_body = BASE64.encode(b"a different synthetic body");
+        let error = send_message_confirmed(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            &other_body,
+            &approval_id,
+            &confirmation_code,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, EmoError::InvalidSendConfirmation));
+        assert!(transport.sends.lock().unwrap().is_empty());
+
+        // The approved body sends once.
+        send_message_confirmed(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            &body,
+            &approval_id,
+            &confirmation_code,
+        )
+        .await
+        .unwrap();
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+
+        // A replay of the same approval cannot send again.
+        let replay = send_message_confirmed(
+            &shared,
+            "whatsapp",
+            CONTACT_REF,
+            &body,
+            &approval_id,
+            &confirmation_code,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(replay, EmoError::InvalidSendConfirmation));
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -5110,135 +5758,6 @@ mod tests {
         assert_eq!(sent.channel, "wechat");
         assert_eq!(sent.conversation_id, "wechat:user");
         assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
-    }
-
-    /// The **outbound** log lines must redact the WeChat Customer Service
-    /// per-person ref, exactly like the inbound ones do.
-    ///
-    /// The per-person ref is derived rather than raw, but it still identifies
-    /// one person within the deployment. The inbound path already routed the
-    /// conversation id through `log_conversation_id`; the outbound path wrote
-    /// `%sent.conversation_id` directly, so the same channel redacted the
-    /// identifier on the way in and printed it on the way out.
-    #[tokio::test(flavor = "current_thread")]
-    async fn the_outbound_log_redacts_the_wechat_kf_per_person_ref() {
-        let _capture_guard = LOG_CAPTURE_LOCK.lock().await;
-        install_log_capture();
-        LOG_CAPTURE.lock().unwrap().clear();
-
-        let per_person_ref =
-            "opaque_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let channel = FakeApprovalChannel::with_channel("wechat-kf");
-
-        // Case one: the send is recorded, so the `info!` line runs.
-        {
-            let shared =
-                shared_for_store_and_channel(FactStore::open_in_memory().unwrap(), channel.clone());
-            let request = Request {
-                protocol: emo_core::PROTOCOL_VERSION,
-                token: Zeroizing::new("synthetic-token".to_owned()),
-                id: 11,
-                command: Command::SendMessageConfirmed {
-                    channel: "wechat-kf".into(),
-                    conversation_id: per_person_ref.into(),
-                    body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
-                    approval_id: "synthetic-approval".into(),
-                    confirmation_code: "synthetic-code".into(),
-                },
-            };
-
-            let (shutdown_tx, shutdown_rx) = watch::channel(false);
-            drop(shutdown_tx);
-            let (out_tx, _out_rx) = mpsc::channel(1);
-            let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
-            assert!(matches!(
-                outcome.response.as_ref().map(|response| &response.body),
-                Some(ResponseBody::Sent { .. })
-            ));
-            assert_eq!(channel.send_calls.load(Ordering::SeqCst), 1);
-        }
-
-        let captured = String::from_utf8(LOG_CAPTURE.lock().unwrap().clone()).unwrap();
-        let rendered = captured
-            .lines()
-            .filter(|line| line.contains("channel=wechat-kf"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            rendered.contains("sent outbound message after explicit confirmation"),
-            "the outbound log line must be captured; captured {captured}"
-        );
-        assert!(
-            rendered.contains("conversation_id=<redacted>"),
-            "the outbound log must redact the per-person ref; captured {rendered}"
-        );
-        assert!(
-            !rendered.contains(per_person_ref),
-            "the outbound log must not carry the per-person ref; captured {rendered}"
-        );
-
-        // Case two: the recording fails, so the `warn!` line runs. It is a
-        // second, separate log site with its own `conversation_id` field, so
-        // it needs its own assertion.
-        LOG_CAPTURE.lock().unwrap().clear();
-        let temp = tempfile::tempdir().unwrap();
-        let database = temp.path().join("facts.sqlite3");
-        FactStore::open(&database).unwrap();
-        let store = FactStore::open_read_only(&database).unwrap();
-        let failing_channel = FakeApprovalChannel::with_channel("wechat-kf");
-        let shared = shared_for_store_and_channel(store, failing_channel.clone());
-        let trigger = rusqlite::Connection::open(&database).unwrap();
-        trigger
-            .execute_batch(
-                "CREATE TRIGGER fail_outbound_sent
-                 BEFORE INSERT ON task_facts
-                 WHEN NEW.direction = 'outbound' AND NEW.status = 'sent'
-                 BEGIN
-                     SELECT RAISE(ABORT, 'fixture fact-store failure');
-                 END;",
-            )
-            .unwrap();
-        drop(trigger);
-
-        let request = Request {
-            protocol: emo_core::PROTOCOL_VERSION,
-            token: Zeroizing::new("synthetic-token".to_owned()),
-            id: 12,
-            command: Command::SendMessageConfirmed {
-                channel: "wechat-kf".into(),
-                conversation_id: per_person_ref.into(),
-                body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
-                approval_id: "synthetic-approval".into(),
-                confirmation_code: "synthetic-code".into(),
-            },
-        };
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        drop(shutdown_tx);
-        let (out_tx, _out_rx) = mpsc::channel(1);
-        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
-        assert!(matches!(
-            outcome.response.as_ref().map(|response| &response.body),
-            Some(ResponseBody::SentButRecordingFailed { .. })
-        ));
-
-        let captured = String::from_utf8(LOG_CAPTURE.lock().unwrap().clone()).unwrap();
-        let rendered = captured
-            .lines()
-            .filter(|line| line.contains("channel=wechat-kf"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            rendered.contains("task fact recording failed"),
-            "the recording-failure log line must be captured; captured {captured}"
-        );
-        assert!(
-            rendered.contains("conversation_id=<redacted>"),
-            "the recording-failure log must redact the per-person ref; captured {rendered}"
-        );
-        assert!(
-            !rendered.contains(per_person_ref),
-            "the recording-failure log must not carry the per-person ref; captured {rendered}"
-        );
     }
 
     #[tokio::test]
@@ -5479,12 +5998,20 @@ mod tests {
     }
 
     // --- WhatsApp Cloud unconfirmed-send fixture (PR #38) ---
+    //
+    // The channel id is deliberately neutral. The fixture exercises how the
+    // daemon classifies an unknown delivery outcome, which is a generic
+    // property of every channel. Claiming the real `whatsapp` id would put
+    // the fixture on the WhatsApp contact-reference path, where a destination
+    // is an opaque reference that must be resolved before it can be judged —
+    // a resolution this fixture does not set up, so the send would be refused
+    // before it ever reached the outcome it is meant to test.
     struct UnconfirmedChannel;
 
     #[async_trait]
     impl EventSource for UnconfirmedChannel {
         fn id(&self) -> &str {
-            "whatsapp"
+            "unconfirmed-fixture"
         }
 
         async fn next_event(&self) -> Option<InboundMessage> {
@@ -5560,8 +6087,8 @@ mod tests {
         let client = crate::IpcClient::new(&paths);
         let error = client
             .request(crate::Command::SendMessage {
-                channel: "whatsapp".into(),
-                conversation_id: "phone:8613812345678".into(),
+                channel: "unconfirmed-fixture".into(),
+                conversation_id: "synthetic-conversation".into(),
                 body_base64: Zeroizing::new(BASE64.encode(b"synthetic fixture body")),
                 file_name: None,
                 reply_to: None,
