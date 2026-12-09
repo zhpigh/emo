@@ -423,6 +423,40 @@ pub fn valid_msgid(msgid: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
+/// How far ahead of emo's clock a platform `send_time` may be.
+///
+/// The platform's clock may be slightly ahead of emo's, so the bound is
+/// generous. It exists to stop an implausible value from becoming a
+/// saturating window anchor.
+pub const MAX_SEND_TIME_SKEW_SECONDS: i64 = 24 * 60 * 60;
+
+/// Whether one platform `send_time` is usable as the official window anchor.
+///
+/// The official `send_time` is a Unix timestamp in **seconds**. It is the
+/// instant the official 48-hour window is measured from, so a value that
+/// cannot be a real timestamp must never reach the window check: an
+/// implausibly large value would saturate the seconds-to-milliseconds
+/// conversion and turn "now minus the last write" negative, which reads as
+/// "the window is still open" — a fail-*open* direction on a platform hard
+/// limit.
+///
+/// A value more than a day ahead of emo's clock is not a real timestamp and
+/// is refused. The bound is generous because the platform's clock may be
+/// slightly ahead of emo's.
+///
+/// An **old** timestamp is not refused. A message from last month is a
+/// legitimate message that must still reach the AI; it is only the *reply*
+/// that the 48-hour window refuses, and that check happens in the state, not
+/// here.
+pub fn valid_send_time(send_time: i64) -> bool {
+    if send_time <= 0 {
+        return false;
+    }
+    let now_seconds = emo_core::now_unix_ms() / 1_000;
+    let newest_plausible = now_seconds.saturating_add(MAX_SEND_TIME_SKEW_SECONDS);
+    send_time <= newest_plausible
+}
+
 /// Parse one `msg_list` entry. A malformed entry is a structural error: the
 /// platform's documented shape must be honoured rather than guessed at.
 fn parse_synced_message(value: &Value) -> Result<SyncedMessage, TransportError> {
@@ -447,7 +481,7 @@ fn parse_synced_message(value: &Value) -> Result<SyncedMessage, TransportError> 
     let send_time = value
         .get("send_time")
         .and_then(Value::as_i64)
-        .filter(|value| *value > 0)
+        .filter(|value| *value > 0 && valid_send_time(*value))
         .ok_or(TransportError::Malformed)?;
     let origin = value
         .get("origin")
@@ -626,6 +660,71 @@ mod tests {
         // The platform silently truncates a longer body, so emo must refuse it
         // locally rather than deliver a body the owner did not approve.
         assert_eq!(MAX_TEXT_BYTES, 2048);
+    }
+
+    /// An implausible `send_time` must not become a window anchor.
+    ///
+    /// A value that saturates the seconds-to-milliseconds conversion makes
+    /// "now minus the last write" negative, which reads as "the window is
+    /// still open" — a fail-open direction on the platform's 48-hour limit.
+    /// An implausible `send_time` must be refused at the parse boundary.
+    ///
+    /// The unit test below checks `valid_send_time` directly; this one
+    /// checks that the parsed entry is refused, so a future or saturating
+    /// timestamp can never become a window anchor.
+    #[test]
+    fn an_entry_with_an_implausible_send_time_is_refused_at_the_parse_boundary() {
+        let now_seconds = emo_core::now_unix_ms() / 1_000;
+        for send_time in [
+            now_seconds + MAX_SEND_TIME_SKEW_SECONDS + 1,
+            i64::MAX,
+            u64::MAX as i64,
+        ] {
+            let value = json!({
+                "msgid": "m",
+                "open_kfid": "wk1",
+                "external_userid": "wm1",
+                "send_time": send_time,
+                "origin": 3,
+                "msgtype": "text",
+                "text": {"content": "hello"},
+            });
+            assert!(
+                parse_synced_message(&value).is_err(),
+                "accepted an implausible send_time {send_time}"
+            );
+        }
+        // A timestamp within the skew bound still parses.
+        let ok = json!({
+            "msgid": "m",
+            "open_kfid": "wk1",
+            "external_userid": "wm1",
+            "send_time": now_seconds,
+            "origin": 3,
+            "msgtype": "text",
+            "text": {"content": "hello"},
+        });
+        assert!(parse_synced_message(&ok).is_ok());
+    }
+
+    #[test]
+    fn an_implausible_send_time_is_refused() {
+        let now_seconds = emo_core::now_unix_ms() / 1_000;
+        // A normal timestamp is usable.
+        assert!(valid_send_time(now_seconds));
+        // A timestamp from last month is usable: the message must still reach
+        // the AI, and only the *reply* is window-gated.
+        assert!(valid_send_time(now_seconds - 30 * 24 * 60 * 60));
+        // Zero and negatives are not timestamps.
+        assert!(!valid_send_time(0));
+        assert!(!valid_send_time(-1));
+        // A value more than a day ahead of emo's clock is not a real
+        // timestamp.
+        assert!(!valid_send_time(
+            now_seconds + MAX_SEND_TIME_SKEW_SECONDS + 1
+        ));
+        // The saturating value that used to defeat the window check.
+        assert!(!valid_send_time(i64::MAX));
     }
 
     #[test]

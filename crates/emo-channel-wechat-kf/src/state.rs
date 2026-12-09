@@ -107,7 +107,16 @@ impl KfState {
             return None;
         }
         let now_ms = emo_core::now_unix_ms();
-        let write_ms = message.send_time.saturating_mul(1_000);
+        // The official `send_time` is the anchor of the 48-hour window. An
+        // unusable timestamp is passed on as zero, which opens no window
+        // rather than substituting the processing instant — substituting it
+        // would treat a possibly very old message as a fresh one and fail
+        // open on a platform hard limit.
+        let write_ms = if message.send_time > 0 {
+            message.send_time.saturating_mul(1_000)
+        } else {
+            0
+        };
         let person_ref = self.people.lock().unwrap().record_customer_write(
             &message.open_kfid,
             &message.external_userid,

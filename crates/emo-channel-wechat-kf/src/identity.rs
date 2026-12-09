@@ -186,9 +186,20 @@ impl PersonRegistry {
                 touched_ms: now_ms,
             });
         // A message whose official timestamp is unusable cannot be trusted to
-        // open a window, so the processing instant is used instead. The
-        // allowance is still reset, because the customer demonstrably wrote.
-        entry.last_customer_write_ms = Some(if write_ms > 0 { write_ms } else { now_ms });
+        // open a window. The two fallbacks are mutually exclusive:
+        //
+        // - a usable platform timestamp opens the window, measured from that
+        //   timestamp;
+        // - an unusable one opens **no** window.
+        //
+        // Substituting the processing instant for an unusable timestamp would
+        // treat a possibly very old message as a fresh one, which is a
+        // fail-*open* direction on a platform hard limit. Closing the window
+        // is the fail-closed direction.
+        //
+        // The allowance is still reset either way: the customer demonstrably
+        // wrote, which is a fact independent of the timestamp.
+        entry.last_customer_write_ms = (write_ms > 0).then_some(write_ms);
         entry.sent = 0;
         entry.touched_ms = now_ms;
         if !self.refs.contains_key(&ref_value) {
@@ -235,6 +246,15 @@ impl PersonRegistry {
         let Some(last_write) = state.last_customer_write_ms else {
             return Err(SendRefusal::WindowClosed);
         };
+        // A last write in the future is not a usable anchor: the platform
+        // timestamp is untrustworthy, so the window is treated as closed.
+        // Computing `now - last_write` first would yield a negative number,
+        // and a negative number is *not* greater than the window — it would
+        // read as "the window is still open". That is a fail-open direction on
+        // a platform hard limit, so the direction is checked explicitly.
+        if last_write > now_ms {
+            return Err(SendRefusal::WindowClosed);
+        }
         if now_ms.saturating_sub(last_write) > CUSTOMER_WINDOW_MS {
             return Err(SendRefusal::WindowClosed);
         }
@@ -272,12 +292,19 @@ impl PersonRegistry {
     ///
     /// The official window bounds how long emo keeps the mapping, and the
     /// eviction keeps the registry bounded without a timer task.
+    ///
+    /// A person whose window has closed is dropped, and so is a person whose
+    /// anchor is untrustworthy — a timestamp in the future. The direction is
+    /// the same as the window check: `now - write` is negative for a future
+    /// anchor, and a negative value is *not* greater than the window, so it
+    /// would otherwise read as "not expired" and keep an untrusted mapping
+    /// alive. Such a mapping is dropped instead.
     pub fn expire(&mut self, now_ms: i64) {
         let expired: Vec<(String, String)> = self
             .states
             .iter()
             .filter(|(_, state)| match state.last_customer_write_ms {
-                Some(write) => now_ms.saturating_sub(write) > CUSTOMER_WINDOW_MS,
+                Some(write) => write > now_ms || now_ms.saturating_sub(write) > CUSTOMER_WINDOW_MS,
                 None => true,
             })
             .map(|(key, _)| key.clone())
@@ -424,6 +451,75 @@ mod tests {
         registry.record_customer_write("wk1", "wm1", later, later);
         assert!(registry.check_send(&person, later).is_ok());
         assert_eq!(registry.sent_count(&person), Some(0));
+    }
+
+    /// A last write in the future must close the window, not open it.
+    ///
+    /// Computing `now - last_write` first would yield a negative number, and a
+    /// negative number is not greater than the window — so the naive check
+    /// would read it as "the window is still open".
+    #[test]
+    fn a_last_write_in_the_future_closes_the_window_instead_of_opening_it() {
+        let mut registry = registry();
+        let person = registry.record_customer_write("wk1", "wm1", NOW, NOW);
+        assert!(registry.check_send(&person, NOW).is_ok());
+        // The anchor is moved past "now".
+        registry.record_customer_write("wk1", "wm1", NOW, NOW + 60_000);
+        assert_eq!(
+            registry.check_send(&person, NOW),
+            Err(SendRefusal::WindowClosed),
+            "a future anchor must not read as an open window"
+        );
+    }
+
+    /// An unusable platform timestamp must open no window at all.
+    ///
+    /// Substituting the processing instant for an unusable timestamp would
+    /// treat a possibly very old message as a fresh one, which fails open on
+    /// the platform's 48-hour hard limit.
+    #[test]
+    fn an_unusable_timestamp_opens_no_window() {
+        let mut registry = registry();
+        let person = registry.record_customer_write("wk1", "wm1", NOW, 0);
+        assert_eq!(
+            registry.check_send(&person, NOW),
+            Err(SendRefusal::WindowClosed)
+        );
+        // The allowance is still reset: the customer demonstrably wrote.
+        assert_eq!(registry.sent_count(&person), Some(0));
+    }
+
+    /// The window anchor must never overflow into a saturating value.
+    ///
+    /// `send_time` is in seconds and is multiplied by 1000. A value that
+    /// saturates would make `now - last_write` negative and fail open.
+    #[test]
+    fn a_saturating_timestamp_cannot_open_the_window() {
+        let mut registry = registry();
+        let saturated = i64::MAX;
+        let person = registry.record_customer_write("wk1", "wm1", NOW, saturated);
+        assert_eq!(
+            registry.check_send(&person, NOW),
+            Err(SendRefusal::WindowClosed),
+            "a saturated anchor must not read as an open window"
+        );
+    }
+
+    /// A person whose anchor is untrustworthy must be forgotten.
+    ///
+    /// `expire` used the same saturating-subtraction expression as the window
+    /// check, so a future anchor read as "not expired" and kept an untrusted
+    /// mapping alive past the window it belongs to.
+    #[test]
+    fn a_person_with_a_future_anchor_is_expired() {
+        let mut registry = registry();
+        let person = registry.record_customer_write("wk1", "wm1", NOW, NOW + 60_000);
+        assert!(registry.resolve(&person).is_some());
+        registry.expire(NOW);
+        assert!(
+            registry.resolve(&person).is_none(),
+            "a person whose anchor is in the future must be dropped"
+        );
     }
 
     #[test]
