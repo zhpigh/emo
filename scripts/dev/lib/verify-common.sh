@@ -116,8 +116,12 @@ sha256_hex() {
 # empty array as an unbound variable, so the grep call is short-circuited on
 # the pattern count instead of being guarded with the `${arr[@]+...}` form
 # that run_constructed uses: here the array holds grep's arguments, and an
-# empty expansion would move `--` out of its option-terminator position into
-# the pattern slot, leaving grep with no pattern and no file to read.
+# empty expansion changes what grep matches rather than what it reads.
+# In scan_tree and scan_file the path is the only operand left, so grep would
+# take that path as its pattern, open no file, and search stdin instead; on the
+# scan_tree path stdin is the find pipe, which grep consumes. scan_text has no
+# path operand, so grep would be left with no pattern at all and fail with a
+# usage error instead of matching.
 scan_tree() {
     local root="$1"
     shift
