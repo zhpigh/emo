@@ -51,7 +51,7 @@ direct text、只向精确 allowlist 目标发送 text，出站必须逐次 appr
 AX、桌面自动化、注入、hook、OCR、缓存提取、公开 relay 或非官方个人号协议。官方插件
 仍是 beta，接口变更、账号资格、地区灰度和真实投递语义需真实账号 A/B 验证；合成 fake
 transport 不是真实收发证据。企业微信（`wecom`，显示名“企业微信”）是独立的官方收发渠道。
-历史 AX detection-only crate 不再作为 daemon `wechat` provider。详见
+历史 AX crate 不再作为 daemon `wechat` provider。详见
 [微信 iLink 子系统](docs/subsystems/emo-channel-wechat-ilink.md)。
 
 ## 承诺边界
@@ -103,7 +103,7 @@ Claude Code / Codex / other Harness
      Google Chat REST polling / Matrix Client-Server sync / Mastodon API polling (outbound only)
      Messenger Page Send API text replies (outbound only; receive blocked)
      Viber Bot API send_message (outbound only; public webhook receive blocked)
-     WeChat desktop AX (detection-only, fail-closed by default)
+     WeChat desktop AX (historical connector; not loaded by the daemon)
    Optional owner-approved Webhook ingress:
      platform -> user-owned gateway -> private Unix socket
 ```
@@ -545,7 +545,8 @@ stdin 读取，不进入 argv。
 完整字段、身份与回复规则、环境变量见
 [邮件子系统文档](docs/subsystems/emo-channel-email.md)。
 个人微信官方 iLink（`wechat`）用 `emo wechat login` 扫码授权、`emo wechat logout`
-撤销并 zeroize；`emo desktop-status --connector wechat` 仍只返回桌面端脱敏检测状态。
+撤销并 zeroize；桌面 AX 连接器不再由 daemon 加载，`emo desktop-status --connector
+wechat` 当前报告该连接器未配置。
 列/读命令及 MCP 工具保留兼容名称和字段；被拒绝时 CLI 非零退出、MCP 返回
 `isError: true`，不会把空结果当成功。`desktop_target_label` 不会启用个人微信发送。
 
