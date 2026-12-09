@@ -922,8 +922,10 @@ dependencies = [
 name = "emo-daemon"
 version = "0.2.0"
 dependencies = [
+ "aes",
  "async-trait",
  "base64 0.22.1",
+ "cbc",
  "clap",
  "dirs",
  "emo-channel-dingtalk",
@@ -955,6 +957,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "subtle",
  "tempfile",
@@ -963,6 +966,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "walkdir",
  "zeroize",
 ]
 

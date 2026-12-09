@@ -27,9 +27,7 @@ use emo_channel_wechat_kf::transport::{SendResult, SyncedMessage, SyncedPage, Tr
 use emo_channel_wechat_kf::{WeChatKfConfig, WeChatKfRuntime, WeChatKfTransport};
 use emo_core::SecretBytes;
 use emo_daemon::{ChannelSource, EmoPaths, ServerConfig, start_with_channels};
-use emo_webhook::{
-    ConnectionProfile, WebhookConfig, WebhookListenerConfig, WebhookRegistry,
-};
+use emo_webhook::{ConnectionProfile, WebhookConfig, WebhookListenerConfig, WebhookRegistry};
 use zeroize::Zeroizing;
 
 /// The body that must never reach the disk.
@@ -48,6 +46,9 @@ const CORP_ID: &str = "ww-synthetic-corp";
 const OPEN_KFID: &str = "wkSYNTHETIC";
 /// The gateway token the owner-operated gateway presents.
 const GATEWAY_TOKEN: &str = "synthetic-gateway-token";
+/// The environment variable the connection profile names as its signing
+/// secret. The ingress only requires that it is present and non-empty.
+const SIGNING_SECRET_ENV: &str = "EMO_WECHAT_KF_CALLBACK_TOKEN";
 
 /// A transport that serves one customer message and records the pulls.
 struct FixtureTransport {
@@ -167,39 +168,40 @@ fn encrypted_callback_body() -> Vec<u8> {
         emo_core::now_unix_ms() / 1_000
     );
     let encrypted = encrypt_for_callback(xml.as_bytes(), CORP_ID.as_bytes());
-    format!("<xml><Encrypt><![CDATA[{encrypted}]]></Encrypt></xml>")
-        .into_bytes()
+    format!("<xml><Encrypt><![CDATA[{encrypted}]]></Encrypt></xml>").into_bytes()
 }
 
 /// Encrypt a payload exactly as the official WeCom callback does.
+///
+/// The official layout is `random(16B) || msg_len(4B, big endian) || msg
+/// || appid`, padded with the WeCom PKCS#7 variant to a multiple of **32**
+/// bytes, encrypted with AES-256-CBC under the `EncodingAESKey` with the
+/// first 16 bytes of that key as the IV, and base64 encoded.
 fn encrypt_for_callback(plaintext: &[u8], appid: &[u8]) -> String {
-    use aes::cipher::block_padding::Pkcs7;
     use aes::cipher::{BlockEncryptMut, KeyIvInit};
     use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 
-    let padded = Pkcs7::<aes::Aes256>::new().pad(plaintext);
+    let mut full = Vec::with_capacity(16 + 4 + plaintext.len() + appid.len());
+    full.extend_from_slice(&[0x5a_u8; 16]);
+    full.extend_from_slice(&(plaintext.len() as u32).to_be_bytes());
+    full.extend_from_slice(plaintext);
+    full.extend_from_slice(appid);
     // The official scheme pads to a multiple of 32 bytes, not 16.
     let block = 32;
-    let mut buffer = padded.to_vec();
-    let padding = block - buffer.len() % block;
-    buffer.extend(std::iter::repeat_n(padding as u8, padding));
+    let amount = block - (full.len() % block);
+    full.extend(std::iter::repeat_n(amount as u8, amount));
+    assert_eq!(full.len() % 16, 0);
 
-    let mut body = vec![0_u8; 16];
-    body.extend_from_slice(&(plaintext.len() as u32).to_be_bytes());
-    body.extend_from_slice(plaintext);
-    body.extend_from_slice(appid);
-
-    let padded = Pkcs7::<aes::Aes256>::new().pad(&body);
-    let mut buffer = padded.to_vec();
-    let padding = block - buffer.len() % block;
-    buffer.extend(std::iter::repeat_n(padding as u8, padding));
-
-    let key = base64_decode_key(ENCODING_AES_KEY);
-    let iv = key[..16].to_vec();
+    let mut key = [0_u8; 32];
+    key.copy_from_slice(&base64_decode_key(ENCODING_AES_KEY));
+    let mut iv = [0_u8; 16];
+    iv.copy_from_slice(&key[..16]);
     let encryptor = cbc::Encryptor::<aes::Aes256>::new(&key.into(), &iv.into());
+    let full_len = full.len();
     let ciphertext = encryptor
-        .encrypt_padded_mut::<aes::cipher::block_padding::NoPadding>(&mut buffer, buffer.len())
-        .expect("the padded length is a whole number of blocks");
+        .encrypt_padded_mut::<aes::cipher::block_padding::NoPadding>(&mut full, full_len)
+        .expect("the padded length is a whole number of blocks")
+        .to_vec();
     BASE64.encode(ciphertext)
 }
 
@@ -235,19 +237,24 @@ async fn post_callback(socket: &std::path::Path, body: &[u8]) -> Vec<u8> {
     let timestamp = (emo_core::now_unix_ms() / 1_000).to_string();
     let nonce = "syntheticnonce".to_owned();
     let text = String::from_utf8_lossy(body);
-    let start = text.find("<Encrypt><![CDATA[").expect("the encrypted field");
+    let start = text
+        .find("<Encrypt><![CDATA[")
+        .expect("the encrypted field");
     let encrypted = &text[start + "<Encrypt><![CDATA[".len()..];
     let encrypted = &encrypted[..encrypted.find("]]>").expect("the encrypted field")];
     let signature = signature(&timestamp, &nonce, encrypted);
 
-    let mut stream = UnixStream::connect(socket).await.expect("the ingress socket");
+    let mut stream = UnixStream::connect(socket)
+        .await
+        .expect("the ingress socket");
+    // The official callback carries its values in the query string.
     let request = format!(
-        "POST /v1/webhooks/wechat-kf/kf-main HTTP/1.1\r\nHost: local\r\nContent-Length: {}\r\nX-Emo-Gateway-Token: {}\r\nmsg_signature={}\r\ntimestamp={}\r\nnonce={}\r\n\r\n",
-        body.len(),
-        GATEWAY_TOKEN,
+        "POST /v1/webhooks/wechat-kf/kf-main?msg_signature={}&timestamp={}&nonce={} HTTP/1.1\r\nHost: local\r\nContent-Length: {}\r\nX-Emo-Gateway-Token: {}\r\n\r\n",
         signature,
         timestamp,
         nonce,
+        body.len(),
+        GATEWAY_TOKEN,
     );
     stream.write_all(request.as_bytes()).await.expect("write");
     stream.write_all(body).await.expect("write");
@@ -278,6 +285,14 @@ async fn the_real_receive_leaves_no_canary_on_the_disk() {
     let paths = EmoPaths::from_home(temp.path().join("emo"));
     paths.prepare().expect("the home");
 
+    // The connection's signing secret must be *present* for the ingress to
+    // consider the connection ready. The value is synthetic and lives only in
+    // the test process's environment.
+    //
+    // SAFETY: this test binary is the only thread that touches the
+    // environment while this variable is set.
+    unsafe { std::env::set_var(SIGNING_SECRET_ENV, CALLBACK_TOKEN) };
+
     // The transport serves one customer message with the body canary.
     let transport = FixtureTransport::new();
     transport.pages.lock().unwrap().push(SyncedPage {
@@ -301,7 +316,7 @@ async fn the_real_receive_leaves_no_canary_on_the_disk() {
     profile.capabilities.verified = true;
     profile.capabilities.challenge = true;
     profile.capabilities.inbound_event = true;
-    profile.signing_secret_env = Some("EMO_WECHAT_KF_CALLBACK_TOKEN".into());
+    profile.signing_secret_env = Some(SIGNING_SECRET_ENV.into());
     profile.platform_identity = Some(CORP_ID.into());
     let mut registry = WebhookRegistry::from_profiles(vec![profile]).expect("a valid profile");
     registry
@@ -364,6 +379,19 @@ async fn the_real_receive_leaves_no_canary_on_the_disk() {
         database.exists(),
         "the daemon must have created its store in the scanned home"
     );
+
+    // The negative control, run on this same code and in this same home: a
+    // real leak of the body into the scanned tree must be *found*. A scanner
+    // that cannot find a known leak proves nothing, so the guard fails
+    // loudly if it cannot.
+    let leaked = paths.root.join("leaked-body.txt");
+    std::fs::write(&leaked, BODY_CANARY).expect("the simulated leak is written");
+    let found = scan_for_canaries(&paths.root);
+    assert!(
+        !found.is_empty(),
+        "the guard must detect a real leak in the scanned home"
+    );
+    std::fs::remove_file(&leaked).expect("the simulated leak is removed");
 
     // The positive control: the canaries must be absent from every file.
     let found = scan_for_canaries(&paths.root);

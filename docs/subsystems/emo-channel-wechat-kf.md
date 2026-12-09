@@ -62,7 +62,8 @@ The official contract is split in two, so the callback adapter and the channel a
 ### Privacy
 
 - Message bodies exist only in daemon memory and the authorized outbound request. Nothing is written to `emo-store` (no body column exists and none is added), no body is logged, and no body reaches a test artifact.
-- A negative-control test scans the whole `EMO_HOME` after a real receive and asserts the body string is absent.
+- The disk guard runs the **real daemon** on a temporary home, drives a real signed and encrypted callback through the private Unix ingress, lets the daemon pull the messages and record the inbound fact, and then scans that whole home for the message body, the raw platform identifier, and the configured secrets. The scan targets the home the daemon actually used — `EmoPaths::from_home(...)` — so the store, the run directory, and the socket are all inside the scanned tree.
+- The guard carries its own negative control on the same code: a file containing a canary is planted in the scanned tree, and the scanner must **report** it. A scanner that cannot find a known canary proves nothing, so the guard fails loudly in that case.
 - Contact identifiers such as `external_userid` are **not** message bodies, but they are personal identifiers, and emo treats them the same way a body is treated: in-memory only, never on disk, never in a log, never in an envelope, never in an IPC or MCP response. The opaque per-person ref is what leaves the process; the mapping is cleared when the 48-hour window closes or the bounded registry evicts the entry.
 
 ### The public edge stays the owner's
