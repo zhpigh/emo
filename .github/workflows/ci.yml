@@ -164,7 +164,14 @@ jobs:
             merge_tree=${merge_output%%$'\n'*}
           else
             merge_rc=$?
-            if [ "$merge_rc" -eq 1 ] && printf '%s\n' "$merge_output" | grep -q 'CONFLICT'; then
+            # `grep -q` must not read the merge output through a pipe: with
+            # `set -o pipefail` the 64 KB pipe buffer makes `printf` take
+            # SIGPIPE (status 141) as soon as `grep` exits on its first
+            # match, so a conflict output larger than that buffer took the
+            # "could not compute the merge" branch instead of the rebase
+            # message below. A here-string is a temporary file, not a pipe,
+            # so the branch is chosen from the whole output at any size.
+            if [ "$merge_rc" -eq 1 ] && grep -q 'CONFLICT' <<< "$merge_output"; then
               printf '::error::the PR head does not merge cleanly into the current base %s; rebase the PR onto the base branch\n' "$base_tip"
             else
               printf '::error::git merge-tree --write-tree could not compute the merge of %s and %s (status %s)\n' "$base_tip" "$HEAD_SHA" "$merge_rc"
@@ -354,7 +361,14 @@ jobs:
             merge_tree=${merge_output%%$'\n'*}
           else
             merge_rc=$?
-            if [ "$merge_rc" -eq 1 ] && printf '%s\n' "$merge_output" | grep -q 'CONFLICT'; then
+            # `grep -q` must not read the merge output through a pipe: with
+            # `set -o pipefail` the 64 KB pipe buffer makes `printf` take
+            # SIGPIPE (status 141) as soon as `grep` exits on its first
+            # match, so a conflict output larger than that buffer took the
+            # "could not compute the merge" branch instead of the rebase
+            # message below. A here-string is a temporary file, not a pipe,
+            # so the branch is chosen from the whole output at any size.
+            if [ "$merge_rc" -eq 1 ] && grep -q 'CONFLICT' <<< "$merge_output"; then
               printf '::error::the PR head does not merge cleanly into the current base %s; rebase the PR onto the base branch\n' "$base_tip"
             else
               printf '::error::git merge-tree --write-tree could not compute the merge of %s and %s (status %s)\n' "$base_tip" "$HEAD_SHA" "$merge_rc"
