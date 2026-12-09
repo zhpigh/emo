@@ -157,7 +157,7 @@ Harness、版本、手工回退和卸载步骤见
 插件是独立可执行文件，不是 daemon 内的动态库。构建本地插件包并安装：
 
 ```sh
-just plugin-packages                    # 输出到 target/plugin-packages
+just plugin-packages                      # 输出到 target/plugin-packages
 emo plugin install ./target/plugin-packages/feishu
 emo plugin install ./target/plugin-packages/wecom
 emo plugin install ./target/plugin-packages/codex
@@ -166,6 +166,10 @@ emo plugin enable feishu                # 按需启用；默认发送仍关闭
 emo plugin enable codex
 emo setup
 ```
+
+`just plugin-packages` 在 `target/plugin-packages` 已存在时会拒绝覆盖（避免替换已复核安装的包）；
+重新打包用 `just plugin-packages-rebuild`，它只重建「除插件包外不含其它内容」的目录，
+遇到别的内容一律拒绝并保持原样。
 
 `emo plugin list/info/install/remove/enable/disable` 只接受显式本地包。安装后默认禁用；
 启用、禁用和卸载都要求先停止 daemon，完成后再启动 daemon。默认配置文件

@@ -807,7 +807,7 @@ fn the_packaging_descriptor_matches_the_connector_contract() {
     assert_eq!(
         descriptor["core_compatibility"],
         json!({
-            "min_core_version": "0.2.0",
+            "min_core_version": "0.1.0",
             "max_core_version": "0.2.0"
         })
     );
