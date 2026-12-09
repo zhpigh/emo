@@ -6,7 +6,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | Crate | Responsibility |
 | --- | --- |
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
-| [emo-api](emo-api.md) | Shared typed application layer and stable CLI envelope |
+| [emo-api](emo-api.md) | Shared typed application layer, stable CLI envelope, and Stage 2 collaboration contract |
 | [emo-plugin-host](emo-plugin-host.md) | Local package validation, lifecycle, bounded subprocess protocol |
 | [emo-plugin-feishu](emo-plugin-feishu.md) | Independent Feishu channel executable |
 | [emo-plugin-wecom](emo-plugin-wecom.md) | Independent WeCom channel executable |
