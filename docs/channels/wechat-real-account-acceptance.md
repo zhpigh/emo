@@ -48,7 +48,7 @@ emo-daemon check-stopped --home "$EMO_HOME"
 > 这两种情况下**直接跳过这两条，继续第 1 步**。真正要确认的是「**没有 daemon 在跑**」：第一次用的时候天然就没有；后面再用时，如果 `check-stopped` 报上面那串 `home lock is free...` 才说明旧 daemon 已经退出、锁已释放。
 > 反过来，`check-stopped` 报 `Error: Contended`（退出码 `1`）说明**旧 daemon 还活着、锁还被占着** —— 这时候别往下走，先把旧 daemon 停掉（再跑一次 `stop`）再继续。
 
-> **这一步是整份清单里唯一一次重启 daemon 的机会。** 第 2 步扫码之后，**不要再执行 `emo-daemon stop`**，也不要 kill daemon 进程 —— 那会让登录失效，你得从头重新扫码。第 6 步 6b 只做「确认发送开关已生效」，不重启。
+> **这一步是整份清单里唯一一次重启 daemon 的机会。** 第 2 步扫码之后，**不要再执行 `emo-daemon stop`**，也不要 kill daemon 进程 —— 那会让登录失效，你得从头重新扫码。第 6 步 6b 只做「确认登录仍然有效」，不重启。
 
 ---
 
@@ -215,11 +215,13 @@ emo-daemon check-stopped --home "$EMO_HOME"
 
 > 注意：`EMO_WECHAT_ILINK_ALLOWED_TARGETS` 里必须是精确的 id（不能是前缀/通配符），最多 256 个，每个不超过 512 字节。
 
-### 6b. 确认发送开关已经生效
+### 6b. 确认登录仍然有效（发送开关无法只读确认）
 
 发送需要显式授权。**这一步不需要任何操作** —— `EMO_ALLOW_SEND=1` 已经在第 0 步随其它环境变量一起 export，并且那之后 daemon 已经用这组环境变量重启过了。
 
-要确认它确实生效了（**不要重启 daemon**，只读状态）：
+> **doctor 显示不了发送开关。** 通道状态里只有「这个通道**能不能**发」这个能力位（`send_text`），没有「**这次运行允不允许**发」这个开关位；而且 `wechat` 的 `send_text` 恒为 `true`，和开关开不开没关系。所以 6b **不能**、也不打算用 doctor 来证明发送开关是开的 —— doctor 能证明的只有一件事：**登录还在**。
+
+先确认登录还在（**不要重启 daemon**，只读状态）：
 
 ```sh
 emo --home "$EMO_HOME" doctor
@@ -227,10 +229,18 @@ emo --home "$EMO_HOME" doctor
 
 **应该看到**：`doctor` 里 `wechat` 那行是 `connected=true`、`readiness=live_verified`。
 
-> **为什么不重启**：`EMO_ALLOW_SEND` 必须在 daemon 启动那一刻就在环境里，而**每次重启 daemon 都会让第 2 步的登录失效**（token 只在内存里；自动加入允许列表的登录者 id 和对话上下文也一起清掉）。所以开关只能在**扫码之前**设置，扫码之后靠 `doctor` 的只读输出确认，**不要用 `stop` + `check-stopped` 去「让它生效」**。
+> **这一行只说明登录还在，不能说明发送开关是开的。** doctor 里那行的 `send_text=true` 只表示「这个通道具备发文本的能力」，不表示「本次运行被允许发送」。
+
+> **为什么不重启**：`EMO_ALLOW_SEND` 必须在 daemon 启动那一刻就在环境里，而**每次重启 daemon 都会让第 2 步的登录失效**（token 只在内存里；自动加入允许列表的登录者 id 和对话上下文也一起清掉）。所以开关只能在**扫码之前**设置，**不要用 `stop` + `check-stopped` 去「让它生效」**。
 > 如果 `doctor` 显示 `wechat` 那行不是 `connected=true`，那说明登录已经失效了 —— 回第 2 步重新扫码，并且**不要再重启 daemon**。
 
 **关于环境变量**：`emo` 拉起 daemon 时**继承你当前 shell 的环境**（它不会清空环境）。所以第 0 步的 `export` 必须在**执行 `emo` 的那个终端**里、并且**在第 0 步那两条 `stop` / `check-stopped` 之前**；换终端执行就无效。
+
+> **发送开关生效与否，只能在 6c 里通过实际结果看出来。**
+> 如果 6c 报 `policy_denied`（`channel or conversation is not permitted by policy`），**先怀疑发送开关，而不是先怀疑登录**。
+> 发送开关没开时，报错和「目标不在允许列表」**完全一样**（同一条消息、同一个退出码 `3`），从错误文案上分不出来。
+> 区分办法：**先不要重启 daemon**，用第 0 步那段 `export` 之后**没有再换过终端**这一条来判断；
+> 如果你确认 export 是在执行 `emo` 的那个终端里做的、且是在第 2 步扫码**之前**做的，那开关就是开的，问题在允许列表或对话上下文；只有在**确认 export 没问题**之后，才按 6c 开头的说法去考虑重新扫码。
 
 ### 6c. 发第一次，拿一次性确认
 
@@ -245,9 +255,9 @@ printf '%s' "$BODY" | emo --home "$EMO_HOME" send --channel wechat --to '<目标
 **此刻还没有发出去**，这是设计如此：发送必须逐次、显式确认。
 （这一步的退出码是 `3`，表示「只创建了 approval，没发出去」，不是失败。）
 
-> **如果 6c 直接报 `policy_denied`（`channel or conversation is not permitted by policy`），先确认你有没有重启过 daemon。**
-> 这一步的检查顺序是：目标在不在允许列表 → 目标有没有给 bot 发过消息（没有就是 `requested item was not found`）→ 登录还有效吗。**「登录失效」排在最后，但它最常见** —— 因为扫码之后任何一次 `emo-daemon stop` 都会清掉内存里的 token、自动加入的登录者 id 和对话上下文，于是这里报「不在允许列表」。
-> **修法不是「再重启一次 daemon」** —— 那只会再作废一次登录。正确做法是：**不要重启**，直接回第 2 步**重新扫码**，然后让 A 再发一条消息（重建上下文），再回到 6c。
+> **如果 6c 直接报 `policy_denied`（`channel or conversation is not permitted by policy`），按 6b 末尾那段判断：先怀疑发送开关，再怀疑登录。**
+> 这一步的检查顺序是：**发送开关有没有开** → 目标在不在允许列表 → 目标有没有给 bot 发过消息（没有就是 `requested item was not found`）→ 登录还有效吗。开关没开和「登录失效」这两种情况的报错文案完全一样，从文案上分不出来，只能按上面这个顺序排查。
+> **修法不是「再重启一次 daemon」** —— 那只会再作废一次登录。正确做法是：**不要重启**，按 6b 末尾那段先确认 export 没问题；确认没问题之后，再回第 2 步**重新扫码**，然后让 A 再发一条消息（重建上下文），再回到 6c。
 
 ### 6d. 带确认码重发（同一条命令，加上两个值）
 
@@ -279,7 +289,7 @@ printf '%s' "$BODY" | emo --home "$EMO_HOME" send --channel wechat --to '<目标
 | `emo: invalid_send_confirmation: send confirmation is invalid, expired, or already used` | approval 过期，或重发时正文和第一次不完全一样（approval 绑定了目标、正文长度和 SHA-256） | 重做 6c / 6d |
 | `emo: internal_error: channel operation failed: delivery outcome is unknown; do not retry or reapprove automatically` | **已经发出去了**，但官方没给确定结果 | **不要重发**。先问对方有没有收到，再决定 |
 | `emo: internal_error: channel operation failed: channel authorization was revoked or is unavailable; do not retry or reapprove automatically` | 官方撤销了这次授权（返回码 `-14` / `401` / `403`），emo 已经把 token 清零 | 停下报告，**不要重试** |
-| `emo: internal_error: channel operation failed: channel or conversation is not permitted by policy` | 目标不在允许列表，**或者**登录已失效（扫码之后重启过 daemon） | 回 6c 开头那段「先确认你有没有重启过 daemon」；不要靠再重启一次来修 |
+| `emo: internal_error: channel operation failed: channel or conversation is not permitted by policy` | **也可能是发送开关没开**（报错和「目标不在允许列表」完全一样），目标不在允许列表，**或者**登录已失效（扫码之后重启过 daemon） | 回 6c 开头那段「先怀疑发送开关，再怀疑登录」；不要靠再重启一次来修 |
 | `emo: internal_error: channel operation failed: requested item was not found` | 该目标还没给 bot 发过消息（出站要用对方那条消息带来的上下文），或者刚才重新登录过 | 让对方再发一条 |
 | 其余 `emo: internal_error: channel operation failed: ...` | 其他通道失败 | **按「结果未知」处理**：先问对方有没有收到，再决定要不要重发，**不要直接重跑 6d** |
 | `emo: invalid_input: invalid input: --text-stdin requires a non-empty body on stdin` | 撞上了上面说的已知 CLI 缺陷（重复读 stdin），**不是**配置问题 | 别改配置、别重新扫码；换一个含该修复的版本 |
@@ -356,7 +366,7 @@ grep -rIl 'emo 微信验收测试' "$EMO_HOME" 2>/dev/null || echo 'not persiste
 | `too many wrong numbers` | 手机上显示的数字输错多次，等官方恢复 |
 | `this bot is already bound elsewhere` | 这个 bot 绑在别处，emo 拿不到凭据 |
 | `login confirmed for a non-official host` / `unrecognized login status` | 官方返回了非官方 baseurl，或 beta 协议变了；停下报告 |
-| `channel or conversation is not permitted by policy` | **最常见的原因是登录已经失效**（扫码之后重启过 daemon）：内存里的 token、自动加入允许列表的登录者 id、对话上下文一起被清掉了，于是目标「看起来」不在允许列表里。**正确处置：不要重启 daemon**，回第 2 步**重新扫码**，再让 A 发一条消息，然后重做 6c/6d。其次才是目标 id 真的不对（见第 5 步的两个 id）。在 **6c** 上你看到的是独立错误码 `emo: policy_denied: ...`（退出码 `3`）；在 **6d** 上，同一个原因会以 `emo: internal_error: channel operation failed: channel or conversation is not permitted by policy` 的形式出现 |
+| `channel or conversation is not permitted by policy` | **也可能是发送开关没开**（`EMO_ALLOW_SEND` 没在执行 `emo` 的那个终端里、或者在扫码之后才 export）—— 这一种和「登录失效」的报错完全相同，**先按 6b 末尾那段判断开关，再考虑重新扫码**。其次才是登录已经失效（扫码之后重启过 daemon）：内存里的 token、自动加入允许列表的登录者 id、对话上下文一起被清掉了，于是目标「看起来」不在允许列表里。**正确处置：不要重启 daemon**，回第 2 步**重新扫码**，再让 A 发一条消息，然后重做 6c/6d。最后才是目标 id 真的不对（见第 5 步的两个 id）。在 **6c** 上你看到的是独立错误码 `emo: policy_denied: ...`（退出码 `3`）；在 **6d** 上，同一个原因会以 `emo: internal_error: channel operation failed: channel or conversation is not permitted by policy` 的形式出现 |
 | 6d 报 `--text-stdin requires a non-empty body on stdin` | 已知 CLI 缺陷：确认发送分支重复读取 stdin。不含该修复的版本上 6d 一定失败，**不是配置问题**；换一个含该修复的版本 |
 | 出站 `requested item was not found` | 目标没先给 bot 发过消息，或重新登录后上下文被清了 |
 | `send confirmation is invalid, expired, or already used` | approval 过期，或重发时正文和第一次不完全一样 → 重做 6c/6d |
