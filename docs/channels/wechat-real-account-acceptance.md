@@ -37,8 +37,16 @@ emo-daemon stop --home "$EMO_HOME"
 emo-daemon check-stopped --home "$EMO_HOME"
 ```
 
-**应该看到**：`home lock is free at the time of this check; verify the old process has also exited`。
+**应该看到**：`stop` 打印 `emo-daemon stopping (request acknowledged; exit not verified)`，然后 `check-stopped` 打印 `home lock is free at the time of this check; verify the old process has also exited`。
+
 （`stop` 只是**请求** daemon 退出、不等它退出；`check-stopped` 确认锁已释放，才说明下一个 daemon 会是新环境起来的。详见第 6 步 6a 的说明。）
+
+> **如果这是你第一次用 emo、daemon 从来没跑过**，上面两条都会报错 —— 这是**正常的**，不是故障：
+> - `stop` 报 `Error: Custom { kind: Other, error: "daemon is unavailable" }`（退出码 `1`）—— 因为压根没有 daemon 在跑可停。
+> - `check-stopped` 报 `Error: Os { code: 2, kind: NotFound, message: "No such file or directory" }`（退出码 `1`）—— 因为 daemon 从没启动过，锁文件还没被创建过。
+>
+> 这两种情况下**直接跳过这两条，继续第 1 步**。真正要确认的是「**没有 daemon 在跑**」：第一次用的时候天然就没有；后面再用时，如果 `check-stopped` 报上面那串 `home lock is free...` 才说明旧 daemon 已经退出、锁已释放。
+> 反过来，`check-stopped` 报 `Error: Contended`（退出码 `1`）说明**旧 daemon 还活着、锁还被占着** —— 这时候别往下走，先把旧 daemon 停掉（再跑一次 `stop`）再继续。
 
 > **这一步是整份清单里唯一一次重启 daemon 的机会。** 第 2 步扫码之后，**不要再执行 `emo-daemon stop`**，也不要 kill daemon 进程 —— 那会让登录失效，你得从头重新扫码。第 6 步 6b 只做「确认发送开关已生效」，不重启。
 
@@ -193,6 +201,7 @@ emo-daemon check-stopped --home "$EMO_HOME"
 
 > `stop` 只是**请求** daemon 退出、不等它退出（它自己打印 `request acknowledged; exit not verified`），所以紧跟一条 `check-stopped` 确认锁已释放；否则旧 daemon 可能还活着、带着**没有**新允许列表的环境继续跑。环境变量必须在**执行 `emo` 的那个终端**里 export。
 > **这条 `stop` 之所以能放在扫码之前，正是因为扫码还没发生。** 扫码之后再执行同样的两条，就会把刚建立的登录作废（见第 2 步那条硬约束）。
+> 如果 daemon 从来没跑过，`stop` 会报 `daemon is unavailable`、`check-stopped` 会报 `No such file or directory` —— 两种都是正常的，直接往下走（说明第 0 步）。
 
 然后**扫码登录**（第 2 步），并**让 A 和 B 各再发一条消息**（第 4 步，再收一次并记下 id，应该和之前一样）。重新登录会清空对话上下文，所以这一步之后必须让对方重新发一条，否则出站会报 `requested item was not found`。
 
