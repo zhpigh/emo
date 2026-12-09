@@ -4,12 +4,6 @@ use std::process::Command;
 use emo_cli::setup::{self, SetupOptions};
 use serde_json::Value;
 
-/// `EXDEV`, the errno `link(2)` reports when the two paths are on different
-/// filesystems. Spelled out here so the test does not need a `libc`
-/// dependency.
-#[cfg(unix)]
-const EXDEV: i32 = 18;
-
 /// Write `body` to `path` and make it executable, so a test can execute it.
 ///
 /// The bytes are published by a child process that is reaped before this
@@ -133,7 +127,7 @@ fn install_executable(source: &Path, target: &Path) {
     match std::fs::hard_link(source, target) {
         Ok(()) => return,
         // `EXDEV`: the two paths are on different filesystems.
-        Err(error) if error.raw_os_error() == Some(EXDEV) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {}
         Err(error) => panic!("linking {} failed: {error}", target.display()),
     }
     // Cross-device: publish the bytes through a child process and wait for it.
