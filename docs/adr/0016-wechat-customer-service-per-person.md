@@ -123,6 +123,14 @@ that produces and consumes the single-use approval.
   platform would technically allow. That is the safe direction.
 - Inbound depends on an owner-operated public HTTPS gateway. The private
   ingress has no public listener of its own.
+- **The pull cursor and the ingress dedup are in memory only.** A daemon
+  restart loses both, so the next callback re-pulls from the platform and a
+  batch of messages may be processed a second time. This is a deliberate
+  trade-off: persisting the cursor would add a durable state surface, and the
+  cursor is not message content, so persisting it would have to be weighed
+  against the no-persistence boundary rather than assumed free. Within one
+  process the `event_id` is derived from the platform `msgid`, so a repeated
+  delivery is de-duplicated there; across a restart it is not.
 - Offline tests use synthetic fixtures. They prove the callback
   verification, the `sync_msg` parsing, the per-person ref stability, the
   fail-closed quota and window, the single-use approval, and the

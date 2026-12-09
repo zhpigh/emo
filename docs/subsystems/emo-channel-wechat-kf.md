@@ -116,9 +116,18 @@ emo send --channel wechat-kf --to opaque_<hex> --text "hello" \
 
 ## Tests
 
-Hermetic tests use synthetic fixtures only. They cover the callback signature verification and decryption, the URL-verification handshake, the `sync_msg` parsing for customer, human-agent, and non-text entries, the per-person ref stability and separation, the fail-closed quota and window behaviour, the single-use approval and its binding to body and destination, and the absence of message bodies from the whole `EMO_HOME` after a receive. Negative controls exist for each: a forged signature, a tampered ciphertext, a callback signed for another tenant, a callback for another customer-service account, an approval replay, an approval transferred to another body or destination, an exhausted allowance, and a body that must not appear on disk.
+Hermetic tests use synthetic fixtures only. They are an **offline self-check of properties against synthetic fixtures**, not a proof about the live platform. They cover the callback signature verification and decryption, the URL-verification handshake, the `sync_msg` parsing for customer, human-agent, and non-text entries, the per-person ref stability and separation, the fail-closed quota and window behaviour, the single-use approval and its binding to body and destination, and the absence of message bodies from the whole `EMO_HOME` after a real daemon receive. Negative controls exist for each: a forged signature, a tampered ciphertext, a callback signed for another tenant, a callback for another customer-service account, an approval replay, an approval transferred to another body or destination, an exhausted allowance, and a body that must not appear on disk.
 
-**No real WeChat Customer Service tenant has been used.** The live round trip, the exact console configuration, the platform's own error behaviour, and delivery are **not verified** by this implementation. The channel's readiness is `ImplementedButUnverified`.
+**No real WeChat Customer Service tenant has been used.** The following are **未实测** — not tested against the live platform:
+
+1. A real account round trip.
+2. A real inbound message.
+3. A real outbound closed loop.
+4. The platform's own `95001` / `95002` / `95024` error behaviour.
+5. The access-token caching and renewal against the real `gettoken`.
+6. The callback crypto handshake against the real platform.
+
+The exact console configuration, the platform's own error behaviour, and delivery are **not verified** by this implementation. The channel's readiness is `ImplementedButUnverified`.
 
 ## Official references
 
