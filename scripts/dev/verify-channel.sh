@@ -644,14 +644,76 @@ SHIM
     # proves the idiom works; this proves the script still uses it, so a later
     # edit cannot reintroduce the unguarded expansion unnoticed. Linux CI runs
     # bash 5, where the unguarded form would not fail at all.
-    local unguarded_site
-    # The guarded form contains the unguarded substring, so exclude the guarded
-    # sites explicitly rather than matching the bare expansion.
-    unguarded_site=$(grep -n '"${COLLECTED_ENV\[@\]}"' "$SCRIPT_PATH" |
-        grep -v 'COLLECTED_ENV\[@\]+' || true)
-    if [ -n "$unguarded_site" ]; then
+    #
+    # The guarded form adds a "+" to the element subscript and wraps the
+    # expansion in quotes, so it contains the plain form as a substring:
+    # searching for the plain form alone cannot tell the two apart. The check
+    # therefore removes every occurrence of the whole guarded construct and
+    # then looks for a surviving plain expansion. What is left over is exactly
+    # the unguarded sites, even when one line carries both forms.
+    #
+    # The two search strings are assembled at runtime from a separate dollar
+    # variable, so this guard's own source lines cannot match them. Comments
+    # are stripped first, so prose that mentions the array is not mistaken for
+    # a call site.
+    local dollar plain_ref guard_ref guarded_construct unguarded_sites
+    dollar='$'
+    plain_ref="${dollar}{COLLECTED_ENV[@]}"
+    guard_ref="${dollar}{COLLECTED_ENV[@]+"
+    guarded_construct="${guard_ref}\"${plain_ref}\"}"
+    unguarded_sites=$(awk -v plain="$plain_ref" -v construct="$guarded_construct" '
+        function strip_comment(s,   i, c, out, n, in_sq, in_dq, prev) {
+            n = length(s)
+            out = ""
+            in_sq = 0
+            in_dq = 0
+            prev = ""
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (in_sq) {
+                    if (c == "\047") in_sq = 0
+                } else if (in_dq) {
+                    if (c == "\\") {
+                        out = out c
+                        i++
+                        out = out substr(s, i, 1)
+                        prev = ""
+                        continue
+                    }
+                    if (c == "\"") in_dq = 0
+                } else {
+                    if (c == "\047") {
+                        in_sq = 1
+                    } else if (c == "\"") {
+                        in_dq = 1
+                    } else if (c == "#" && (prev == "" || prev == " " || prev == "\t")) {
+                        break
+                    }
+                }
+                out = out c
+                prev = c
+            }
+            return out
+        }
+        {
+            body = strip_comment($0)
+            if (body ~ /^[ \t]*$/) next
+            residual = body
+            while ((p = index(residual, construct)) > 0) {
+                residual = substr(residual, 1, p - 1) \
+                    substr(residual, p + length(construct))
+            }
+            if (index(residual, plain) > 0) print NR ": " $0
+        }
+    ' "$SCRIPT_PATH" || true)
+    if [ -n "$unguarded_sites" ]; then
         printf '[%s] FAIL self-test found an unguarded COLLECTED_ENV expansion: %s\n' \
-            "$(timestamp_utc)" "$unguarded_site" >&2
+            "$(timestamp_utc)" "$unguarded_sites" >&2
+        exit "$EXIT_DRIFT"
+    fi
+    if ! grep -qF "$guard_ref" "$SCRIPT_PATH"; then
+        printf '[%s] FAIL self-test found no guarded COLLECTED_ENV expansion\n' \
+            "$(timestamp_utc)" >&2
         exit "$EXIT_DRIFT"
     fi
     evidence "suite=selftest" "case=empty-array-expansion-static" "result=PASS" \
