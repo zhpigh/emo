@@ -26,6 +26,20 @@ use crate::config::{API_HOST, SEND_MSG_PATH, SYNC_MSG_PATH, TOKEN_PATH, WeChatKf
 
 /// Upper bound on a platform response body.
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// The official limit on one outbound `msgid`, in bytes.
+///
+/// The official parameter documentation for `kf/send_msg` states: 「不多于 32
+/// 字节 字符串取值范围（正则表达式）：`[0-9a-zA-Z_-]*`」 — at most 32 bytes,
+/// and the charset `[0-9a-zA-Z_-]`. A longer value is refused by the platform
+/// with `errcode 40058`, `errmsg "msgid exceed max length"`.
+///
+/// The limit is a **byte** length, and the charset is ASCII-only, so the byte
+/// length and the character length are the same number here.
+///
+/// `msgid` is optional in the official request: when it is omitted the
+/// platform generates one and returns it. This adapter supplies its own so it
+/// can correlate the request, and it stays inside the official bound.
+pub const MAX_MSGID_BYTES: usize = 32;
 /// Upper bound on one outbound text message.
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// The official access token is valid for 7200 seconds. emo renews it early so
@@ -51,6 +65,8 @@ pub mod errcode {
     pub const MESSAGE_TIME_LIMIT: i64 = 95002;
     /// The official "no customer message in the last 48 hours" code.
     pub const NO_CUSTOMER_MESSAGE_IN_WINDOW: i64 = 95024;
+    /// The official "the msgid is longer than 32 bytes" code.
+    pub const MSGID_TOO_LONG: i64 = 40058;
 }
 
 /// A sanitized transport failure.
@@ -332,6 +348,14 @@ impl WeChatKfTransport for HttpTransport {
         msgid: &str,
         text: &str,
     ) -> Result<SendResult, TransportError> {
+        // The official `msgid` bound is enforced locally, before the request.
+        // The platform refuses a longer value with `errcode 40058`, so an
+        // over-long identifier would fail every single outbound message.
+        if !valid_msgid(msgid) {
+            return Err(TransportError::Api {
+                code: errcode::MSGID_TOO_LONG,
+            });
+        }
         let payload = json!({
             "touser": external_userid,
             "open_kfid": open_kfid,
@@ -349,6 +373,19 @@ impl WeChatKfTransport for HttpTransport {
                 .to_owned(),
         })
     }
+}
+
+/// Whether one `msgid` satisfies the official bound.
+///
+/// The official limit is 32 bytes with the charset `[0-9a-zA-Z_-]`. A value
+/// that breaks either rule would be refused by the platform with
+/// `errcode 40058`.
+pub fn valid_msgid(msgid: &str) -> bool {
+    !msgid.is_empty()
+        && msgid.len() <= MAX_MSGID_BYTES
+        && msgid
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 /// Parse one `msg_list` entry. A malformed entry is a structural error: the
@@ -547,5 +584,24 @@ mod tests {
             assert!(!rendered.contains("wm"));
             assert!(!rendered.contains("access_token="));
         }
+    }
+
+    #[test]
+    fn the_official_msgid_bound_is_enforced() {
+        // The platform refuses a longer msgid with `errcode 40058`.
+        assert_eq!(MAX_MSGID_BYTES, 32);
+        assert!(valid_msgid("kf_0123456789abcdef0123456789ab"));
+        // 32 bytes exactly is still valid.
+        let exact = "k".repeat(MAX_MSGID_BYTES);
+        assert!(valid_msgid(&exact));
+        // 33 bytes is not.
+        let too_long = "k".repeat(MAX_MSGID_BYTES + 1);
+        assert!(!valid_msgid(&too_long));
+        // The official charset is `[0-9a-zA-Z_-]`.
+        assert!(valid_msgid("abc-DEF_123"));
+        assert!(!valid_msgid("abc.def"));
+        assert!(!valid_msgid("abc def"));
+        assert!(!valid_msgid("abc/def"));
+        assert!(!valid_msgid(""));
     }
 }

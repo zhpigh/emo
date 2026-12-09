@@ -380,7 +380,7 @@ impl WeChatKfChannel {
             .resolve_person(&person_ref)
             .ok_or(EmoError::NotFound)?;
         let token = self.transport.access_token().await?;
-        let msgid = format!("kf_{}", opaque_id("msg"));
+        let msgid = outbound_msgid();
         let result: SendResult = self
             .transport
             .send_msg(token.as_str(), &open_kfid, &external_userid, &msgid, value)
@@ -455,6 +455,30 @@ fn opaque_id(prefix: &str) -> String {
     let mut bytes = [0_u8; 16];
     rand::rng().fill(&mut bytes);
     format!("{prefix}_{}", hex::encode(bytes))
+}
+
+/// Build one official outbound `msgid`.
+///
+/// The official limit is **32 bytes** with the charset `[0-9a-zA-Z_-]`; a
+/// longer value is refused by the platform with `errcode 40058`
+/// (`msgid exceed max length`), which would fail every single outbound
+/// message.
+///
+/// The previous value was `format!("kf_{}", opaque_id("msg"))` — `kf_` plus
+/// `msg_` plus 32 hexadecimal characters — **39 bytes**, seven over the
+/// official limit. This builds `kf_` plus 24 hexadecimal characters — 27
+/// bytes — so it satisfies the limit with room to spare, and the assertions
+/// below keep it that way if the format is ever changed.
+///
+/// The identifier is unique per send: it carries 96 random bits, and the
+/// official `msgid` only has to be unique within one customer-service account.
+fn outbound_msgid() -> String {
+    let mut bytes = [0_u8; 12];
+    rand::rng().fill(&mut bytes);
+    let msgid = format!("kf_{}", hex::encode(bytes));
+    debug_assert!(crate::transport::valid_msgid(&msgid));
+    debug_assert!(msgid.len() <= crate::transport::MAX_MSGID_BYTES);
+    msgid
 }
 
 #[cfg(test)]
@@ -559,6 +583,73 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, EmoError::SendConfirmationRequired));
+    }
+
+    /// Every msgid that reaches the platform must satisfy the official bound.
+    ///
+    /// The platform refuses a longer value with `errcode 40058`, which would
+    /// fail every single outbound message. The previous generator produced a
+    /// 39-byte value — seven over the official limit.
+    #[tokio::test]
+    async fn every_outbound_msgid_satisfies_the_official_bound() {
+        let transport = FakeTransport::new();
+        let channel = channel(transport.clone());
+        transport.sync_pages.lock().unwrap().push(SyncedPage {
+            messages: vec![customer_message("wm1", 3)],
+            next_cursor: None,
+            has_more: false,
+        });
+        let events = channel
+            .pull_once(None, "synthetic-callback-token")
+            .await
+            .unwrap();
+        let person = events[0].envelope.sender_ref.clone().unwrap();
+        for _ in 0..3 {
+            let preview = approve(&channel, &person).await;
+            channel
+                .send_text_confirmed(
+                    &person,
+                    &SecretBytes::from_text("hello"),
+                    &preview.approval_id,
+                    preview.confirmation_code.as_str(),
+                )
+                .await
+                .expect("the send must succeed");
+        }
+        assert_eq!(transport.sends.lock().unwrap().len(), 3);
+        for (_, _, msgid) in transport.sends.lock().unwrap().iter() {
+            assert!(
+                msgid.len() <= crate::transport::MAX_MSGID_BYTES,
+                "the msgid {msgid} is longer than the official 32-byte limit"
+            );
+            assert!(
+                crate::transport::valid_msgid(msgid),
+                "the msgid {msgid} breaks the official charset"
+            );
+        }
+    }
+
+    /// The previous generator was 39 bytes — seven over the official limit.
+    ///
+    /// This is the regression guard for that specific defect: the length is
+    /// asserted against the raw format the code used to build.
+    #[test]
+    fn the_previous_msgid_format_would_have_been_refused_by_the_platform() {
+        // `format!("kf_{}", opaque_id("msg"))` — the removed generator.
+        let mut bytes = [0_u8; 16];
+        rand::rng().fill(&mut bytes);
+        let removed = format!("kf_msg_{}", hex::encode(bytes));
+        assert_eq!(removed.len(), 39, "the removed generator was 39 bytes");
+        assert!(
+            !crate::transport::valid_msgid(&removed),
+            "the removed generator must be refused by the local gate"
+        );
+        // The current generator fits.
+        let current = outbound_msgid();
+        assert!(
+            current.len() <= crate::transport::MAX_MSGID_BYTES,
+            "the current msgid {current} is longer than the official limit"
+        );
     }
 
     #[tokio::test]

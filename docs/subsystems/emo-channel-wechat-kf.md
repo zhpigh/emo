@@ -28,7 +28,7 @@ Until those exist, the channel reports an unavailable or unverified state. It ne
 - **Inbound trigger.** WeChat Customer Service POSTs a signed, encrypted event callback to the owner's public HTTPS gateway, which forwards the untouched request to emo's private local Unix ingress. The callback body carries **no message text**. The official WeCom callback crypto is implemented exactly: the signature is `SHA1(sort(token, timestamp, nonce, encrypt))` over the *encrypted* payload, compared in constant time; the body is `AES-256-CBC(random(16B) || msg_len(4B) || msg || appid)` base64 encoded, with the WeCom 32-byte PKCS#7 padding and the first 16 bytes of the AES key as the IV; the `EncodingAESKey` is base64-decoded to the 32-byte key.
 - The URL-verification handshake answers the **decrypted** `echostr`, not the ciphertext. Echoing the ciphertext fails the official handshake.
 - **Inbound fetch.** `POST https://qyapi.weixin.qq.com/cgi-bin/kf/sync_msg` returns the messages of one customer-service account. The adapter performs this pull itself after a verified callback, so no second ingress is built. The pull is incremental: the cursor lives in memory only and advances to the platform's `next_cursor`.
-- **Outbound.** `POST https://qyapi.weixin.qq.com/cgi-bin/kf/send_msg` sends a text message to one chosen customer, addressed by `open_kfid` plus `external_userid`. Text only in this slice; file sends and attachment downloads return explicit unsupported errors.
+- **Outbound.** `POST https://qyapi.weixin.qq.com/cgi-bin/kf/send_msg` sends a text message to one chosen customer, addressed by `open_kfid` plus `external_userid`. Text only in this slice; file sends and attachment downloads return explicit unsupported errors. The outbound `msgid` is bounded by the official rule — at most **32 bytes** with the charset `[0-9a-zA-Z_-]` — and it is checked locally before the request: the platform refuses a longer value with `errcode 40058`, so an over-long identifier would fail every single outbound message.
 - The API host is pinned to `https://qyapi.weixin.qq.com`. There is no endpoint override, no proxy, and no redirect following. Transport diagnostics carry only a stable class and, where the platform supplies one, a numeric error code — never a response body, a customer identifier, a message body, or an access token.
 
 ### The two official hard limits, enforced fail-closed
@@ -120,5 +120,6 @@ Hermetic tests use synthetic fixtures only. They cover the callback signature ve
 
 - WeCom customer-service callback contract and `kf/sync_msg`: <https://developer.work.weixin.qq.com/document/path/94670>
 - WeCom customer-service message send (`kf/send_msg`): <https://developer.work.weixin.qq.com/document/path/94677>
+- WeChat Customer Service API index (the `kf/send_msg` parameter table states the `msgid` bound quoted above): <https://kf.weixin.qq.com/api/doc/path/94744>
 - WeCom access token (`gettoken`): <https://developer.work.weixin.qq.com/document/path/91039>
 - WeCom callback signature and AES decryption: <https://developer.work.weixin.qq.com/document/path/90968>
