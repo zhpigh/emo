@@ -188,7 +188,7 @@ fn adr_relative_paths(directory: &Path) -> Vec<String> {
                 walk(base, &path, paths);
                 continue;
             }
-            if !path.extension().is_some_and(|extension| extension == "md") {
+            if path.extension().is_none_or(|extension| extension != "md") {
                 continue;
             }
             let relative = path.strip_prefix(base).unwrap_or_else(|error| {
