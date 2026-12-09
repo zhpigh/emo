@@ -56,9 +56,11 @@ event`.
   `repos/zhpigh/emo/actions/runs/<run_id>/attempts/<n>/jobs?per_page=100`.
   Run 48209187459 has two attempts: the plain endpoint returns attempt 2's
   five jobs, whose one failure (job 147986064377) is **not** an `ETXTBSY`
-  case -- its log contains zero `ExecutableFileBusy`, and the only match for
-  a case-insensitive grep of "etxtbsy" is the `git clone` output listing the
-  branch name `fix/setup-binary-etxtbsy`. That job failed in the checkout
+  case -- its log contains zero `ExecutableFileBusy`, and a case-insensitive
+  grep of "busy" hits **zero** times in it, so the words "Text file busy" and
+  "file busy" never appear there. What does appear is the spelling "etxtbsy",
+  twice, both times in the `git clone` output listing the branch name
+  `fix/setup-binary-etxtbsy`. That job failed in the checkout
   identity check (`actual_checkout_sha` did not match `EXPECTED_SHA`) and ran
   no test step at all. The real `ETXTBSY` failure in that run is
   attempt 1's job 147980754408. Match on the panic signature
