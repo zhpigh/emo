@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use emo_channel_whatsapp::WhatsAppWebhookAdapter;
 use emo_core::SecretBytes;
 use emo_webhook::{
@@ -195,7 +193,7 @@ async fn wrong_gateway_token_is_rejected_before_platform_verification() {
     let socket = directory.path().join("webhook.sock");
     let mut registry = WebhookRegistry::from_profiles(vec![profile()]).unwrap();
     registry
-        .register_adapter("wa-main", Arc::new(WhatsAppWebhookAdapter))
+        .register_adapter("wa-main", WhatsAppWebhookAdapter::new())
         .unwrap();
     let listener = WebhookListenerConfig {
         gateway_token: SecretBytes::from_text("gateway-token"),

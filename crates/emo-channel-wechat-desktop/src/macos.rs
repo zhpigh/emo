@@ -12,6 +12,10 @@ use std::ptr;
 use emo_core::{DesktopConnectorState, DesktopFailure, DesktopReasonCode, SecretBytes};
 
 use crate::config::WeChatDesktopConfig;
+use crate::host::{
+    HostProbes, HostProcessCandidate, SelectedHost, WeChatBundle, resolve_client_bundle,
+    select_host_process,
+};
 use crate::model::{DesktopUi, UiObservation};
 #[cfg(test)]
 use crate::model::{VisibleConversation, VisibleTarget, sanitize_ui_text, target_id_for};
@@ -551,30 +555,55 @@ fn pid_path(pid: c_int) -> Option<PathBuf> {
     path.to_str().ok().map(PathBuf::from)
 }
 
-fn main_process_command(app_path: &Path) -> Option<&'static str> {
-    let name = app_path.file_stem()?.to_str()?;
-    if name.eq_ignore_ascii_case("WeChatAppEx") {
-        Some("WeChatAppEx")
-    } else if name.eq_ignore_ascii_case("WeChat") {
-        Some("WeChat")
-    } else {
-        None
+/// Bundle identifier of the bundle that owns an executable, if it can be read.
+///
+/// This reads only the bundle identifier, never any UI content.
+fn bundle_identifier(executable: &Path) -> Option<String> {
+    // Walk up from the executable to the nearest `.app` bundle.
+    let mut current = executable.parent();
+    while let Some(directory) = current {
+        if directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".app"))
+        {
+            return bundle_info_string(directory, "CFBundleIdentifier");
+        }
+        current = directory.parent();
     }
+    None
 }
 
-/// Return only the principal app executable. WeChat also launches nested
-/// helpers under `Contents/MacOS`; they must never be confused with the main
-/// app because only the main process owns the AX conversation window.
-fn running_pid(app_path: &Path) -> Option<c_int> {
-    let canonical = app_path.canonicalize().ok()?;
-    let executable_root = canonical.join("Contents/MacOS");
-    let main_command = main_process_command(app_path)?;
+fn bundle_info_string(bundle_path: &Path, key: &str) -> Option<String> {
+    let c_string = CString::new(bundle_path.as_os_str().as_bytes()).ok()?;
+    let url = CfOwned::owned(unsafe {
+        CFURLCreateFromFileSystemRepresentation(
+            ptr::null(),
+            c_string.as_ptr().cast::<u8>(),
+            c_string.as_bytes().len() as c_long,
+            0,
+        )
+    })?;
+    let bundle = CfOwned::owned(unsafe { CFBundleCreate(ptr::null(), url.as_ref()) })?;
+    let key = CfString::new(key)?;
+    let value = unsafe { CFBundleGetValueForInfoDictionaryKey(bundle.as_ref(), key.as_ref()) };
+    cf_string(value)
+}
+
+/// Collect the running WeChat-family processes that belong to the configured
+/// client bundle.
+///
+/// The main executable, the nested `WeChatAppEx` interface bundle, and every
+/// helper are all reported; the decision about which one owns the
+/// accessibility tree is made by [`select_host_process`].
+fn wechat_family_candidates(bundle: &WeChatBundle) -> Vec<HostProcessCandidate> {
     let count = unsafe { proc_listallpids(ptr::null_mut(), 0) };
     if count <= 0 {
-        return None;
+        return Vec::new();
     }
     let mut pids = vec![0_i32; count as usize * 2];
     let used = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as c_int) };
+    let mut candidates = Vec::new();
     for pid in pids.into_iter().take(used.max(0) as usize) {
         if pid <= 0 {
             continue;
@@ -582,16 +611,64 @@ fn running_pid(app_path: &Path) -> Option<c_int> {
         let Some(path) = pid_path(pid) else {
             continue;
         };
-        if path.parent() == Some(executable_root.as_path())
-            && path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(main_command))
-        {
-            return Some(pid);
+        if !path.starts_with(&bundle.root) {
+            continue;
         }
+        let bundle_id = bundle_identifier(&path);
+        candidates.push(HostProcessCandidate {
+            pid,
+            executable: path,
+            bundle_id,
+        });
     }
-    None
+    candidates
+}
+
+/// Whether a process exposes at least one live accessibility window.
+///
+/// This is the evidence the host selection is based on. Which process of the
+/// client owns the window was measured differently on the same machine in
+/// different observations, so the choice cannot be made from the bundle name.
+fn exposes_accessibility_window(pid: c_int) -> bool {
+    let Some(application) = CfOwned::owned(unsafe { AXUIElementCreateApplication(pid) }) else {
+        return false;
+    };
+    let Ok(windows) = ax_array(application.as_ref(), "AXWindows") else {
+        return false;
+    };
+    windows.iter().any(|window| {
+        ax_string(window.as_ref(), "AXRole").as_deref() == Some("AXWindow")
+            && !ax_boolean(window.as_ref(), "AXMinimized").unwrap_or(false)
+    })
+}
+
+/// Collect the observations for every candidate process.
+fn probe_candidates(candidates: &[HostProcessCandidate]) -> HostProbes {
+    let mut probes = HostProbes::new();
+    for candidate in candidates {
+        probes.insert(
+            candidate.pid,
+            crate::host::HostProbe {
+                exposes_window: exposes_accessibility_window(candidate.pid),
+            },
+        );
+    }
+    probes
+}
+
+/// Resolve the accessibility host for a client bundle.
+///
+/// The WeChat 4.x client is not one process: `WeChat.app` ships a main
+/// executable, a nested `WeChatAppEx.app` interface bundle, and several
+/// helpers. Selecting "the principal executable" therefore never reaches a
+/// tree, and neither does selecting a helper. The host is the eligible
+/// process that actually exposes an accessibility window.
+fn resolve_host(bundle: &WeChatBundle) -> Option<SelectedHost> {
+    let candidates = wechat_family_candidates(bundle);
+    let probes = probe_candidates(&candidates);
+    // No eligible process, or an ambiguous choice, is reported as "no
+    // client" rather than guessed.
+    select_host_process(bundle, &candidates, &probes).ok()
 }
 
 fn bundle_version(app_path: &Path) -> Option<String> {
@@ -935,6 +1012,8 @@ fn analyze(window: &Node) -> Result<UiObservation, DesktopFailure> {
 struct Evaluated {
     observation: UiObservation,
     pid: Option<c_int>,
+    /// Metadata-only description of how the accessibility host was selected.
+    selection: Option<String>,
 }
 
 pub struct MacDesktopUi {
@@ -994,6 +1073,7 @@ impl MacDesktopUi {
                     AxTraversalStatus::NotAttempted,
                 ),
                 pid: None,
+                selection: None,
             };
         }
         let trust = ax_trust_status();
@@ -1015,9 +1095,10 @@ impl MacDesktopUi {
                     AxTraversalStatus::NotAttempted,
                 ),
                 pid: None,
+                selection: None,
             };
         }
-        let Some(pid) = running_pid(&self.app_path) else {
+        let Some(bundle) = resolve_client_bundle(&self.app_path) else {
             return Evaluated {
                 observation: UiObservation::blocked_with_context(
                     DesktopConnectorState::AppNotRunning,
@@ -1030,9 +1111,30 @@ impl MacDesktopUi {
                     AxTraversalStatus::NotAttempted,
                 ),
                 pid: None,
+                selection: None,
             };
         };
-        let version = bundle_version(&self.app_path);
+        let Some(host) = resolve_host(&bundle) else {
+            return Evaluated {
+                observation: UiObservation::blocked_with_context(
+                    DesktopConnectorState::AppNotRunning,
+                    DesktopReasonCode::AppNotRunning,
+                    None,
+                    false,
+                    true,
+                    false,
+                    0,
+                    AxTraversalStatus::NotAttempted,
+                ),
+                pid: None,
+                selection: None,
+            };
+        };
+        let pid = host.pid;
+        // The version always describes the client bundle the owner is
+        // running. Reading the nested interface bundle's version would report
+        // the helper framework release and wrongly fail the version gate.
+        let version = bundle_version(bundle.client_version_bundle());
         let Some(version) = version else {
             return Evaluated {
                 observation: UiObservation::blocked_with_context(
@@ -1046,6 +1148,7 @@ impl MacDesktopUi {
                     AxTraversalStatus::NotAttempted,
                 ),
                 pid: Some(pid),
+                selection: Some(host.selection.clone()),
             };
         };
         if !version.starts_with(&self.supported_version_prefix) {
@@ -1061,6 +1164,7 @@ impl MacDesktopUi {
                     AxTraversalStatus::NotAttempted,
                 ),
                 pid: Some(pid),
+                selection: Some(host.selection.clone()),
             };
         }
 
@@ -1087,6 +1191,7 @@ impl MacDesktopUi {
         Evaluated {
             observation,
             pid: Some(pid),
+            selection: Some(host.selection),
         }
     }
 }
@@ -1158,9 +1263,13 @@ pub struct MacProbeReport {
     pub locked: bool,
     pub trusted: bool,
     pub app_running: bool,
-    /// PID of the principal app process selected for AX access. This is not a
-    /// nested helper PID.
+    /// PID of the process selected for AX access. Depending on which
+    /// selection rule fired, this is the main client process or the
+    /// interface host `WeChatAppEx`. It is never a helper PID: helpers
+    /// expose no accessibility UI.
     pub pid: Option<i32>,
+    /// Metadata-only description of how the host process was selected. It
+    /// names the process kind and pid, never any UI content.
     pub process_selection: String,
     pub app_version: Option<String>,
     pub traversal: AxTraversalStatus,
@@ -1197,10 +1306,17 @@ pub fn probe(config: &WeChatDesktopConfig) -> MacProbeReport {
         trusted: observation.trusted,
         app_running: observation.app_running,
         pid: evaluated.pid,
-        process_selection: format!(
-            "principal_executable:{}",
-            main_process_command(config.app_path()).unwrap_or("unknown")
-        ),
+        process_selection: evaluated.selection.unwrap_or_else(|| {
+            // No host was selected. Report the configured bundle rather than
+            // guessing, and never imply that a helper was used.
+            match resolve_client_bundle(config.app_path()) {
+                Some(bundle) if bundle.is_interface_bundle => {
+                    "interface_bundle_configured:no_ui_host".to_owned()
+                }
+                Some(_) => "client_bundle_configured:no_ui_host".to_owned(),
+                None => "client_bundle_unresolved".to_owned(),
+            }
+        }),
         app_version: observation.app_version,
         traversal: observation.traversal,
         node_count: observation.node_count,
@@ -1459,6 +1575,24 @@ mod tests {
         .unwrap();
         // Check the receive policy without connecting or observing the host.
         assert!(!MacDesktopUi::new(&config).polls_for_messages());
+    }
+
+    #[test]
+    fn an_unresolvable_client_bundle_is_not_reported_as_running() {
+        // A configured path that does not exist cannot own a process. The
+        // connector must report `app_not_running` rather than guessing.
+        let bundle = resolve_client_bundle(Path::new("/nonexistent/WeChat.app"));
+        assert!(bundle.is_none());
+        assert!(resolve_host(&WeChatBundle::new("/nonexistent/WeChat.app")).is_none());
+    }
+
+    #[test]
+    fn a_bundle_with_no_ui_host_is_never_reported_as_running() {
+        // The bundle resolves, but no process in it owns the accessibility
+        // tree. The connector must fail closed instead of claiming a client
+        // is running.
+        let bundle = WeChatBundle::new("/nonexistent/WeChat.app");
+        assert!(resolve_host(&bundle).is_none());
     }
 
     #[test]

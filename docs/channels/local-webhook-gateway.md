@@ -1,6 +1,6 @@
 # 公网 Webhook 边界：本地合成 fixture 与 WhatsApp 用户网关
 
-本文是 [三渠道设计索引](README.md) 的公共架构切片。**emo 当前不提供、不推荐也不部署公网 Webhook 入口。** WhatsApp 第一阶段的例外是：用户自行运营 Meta 所需的公网 HTTPS gateway，完成 challenge/验签/ACK 后，经本机私有 Unix socket 转发；该公网服务、TLS、域名、VPS/主机和 Meta 控制台配置均不属于 emo。抖音、快手、小红书仍不提供公网路径，第三方隧道、云函数、托管转发或云中继仍禁止。
+本文是 [三渠道设计索引](README.md) 的公共架构切片。**emo 当前不提供、不推荐也不部署公网 Webhook 入口。** WhatsApp 第一阶段的例外是：用户自行运营 Meta 所需的公网 HTTPS gateway，完成 challenge/验签/ACK 后，经本机私有 Unix socket 转发；该公网服务、TLS、域名、VPS/主机和 Meta 控制台配置均不属于 emo。仓库现在提供 `emo whatsapp gateway` 这个**独立进程**作为 loopback 端点，让主人不必自己写转发器：它只绑定 127.0.0.1，把未经改写的原始 method/query/body/签名头转发到 daemon 私有 socket，从不启动隧道、从不注册 Meta webhook、从不拥有公网设施。抖音、快手、小红书仍不提供公网路径，第三方隧道、云函数、托管转发或云中继仍禁止。
 
 ## 0. 当前决策与仓库状态（必须先读）
 
@@ -46,7 +46,7 @@ emo 私有本地 ingress（run/webhook.sock，0600）→ 常驻 emo-daemon
 | 抖音 | 公网 HTTPS Webhook URL | **blocked**：没有不构成云端转发的公网入口方案 |
 | 快手 | 公网 HTTPS Webhook URL | **blocked**：同上；通用会话事件另未验证 |
 | 小红书小程序客服 | 公网 HTTPS Webhook URL | **blocked**：同上；三方客服/生产发送权限另需控制台核验 |
-| WhatsApp Cloud | 用户自建公网 HTTPS gateway → 本机私有 Unix socket | **接缝已实现**：公网 gateway、TLS、Meta subscription 与真实账号仍由用户提供并验证 |
+| WhatsApp Cloud | 用户自建公网 HTTPS gateway → 本机私有 Unix socket | **接缝已实现**：仓库提供 loopback-only 的 `emo whatsapp gateway` 独立进程；公网边缘、TLS、Meta subscription 与真实账号仍由用户提供并验证 |
 
 ## 2. WhatsApp 用户自建入口配置
 
@@ -60,6 +60,20 @@ export EMO_WEBHOOK_CONNECTIONS_JSON='[{"connection_id":"wa-main","channel":"what
 ```
 
 入口必须将 Meta 的原始 method、完整 query、未经改写的 body、`X-Hub-Signature-256` 头以及 `X-Emo-Gateway-Token` 转发到 `/v1/webhooks/whatsapp/wa-main`；不得解析后重新序列化 JSON，不得写 access log/body、query、phone number、token 或 cookie。GET challenge 应转发并返回 emo 的精确 challenge response；POST 只有在私有 socket 返回 `2xx` 后才向 Meta ACK，`401`/`400` 不重试为成功，`429`/`503` 保留 Meta 重试。用户负责 CA-issued TLS、域名、WABA `messages` subscription、进程权限和 gateway 的本地 Unix client；仓库不索要或接收真实 Meta 凭据。
+
+仓库提供的 `emo whatsapp gateway` 正是这个入口的 loopback 端点，作为**独立进程**运行：
+
+```sh
+export EMO_WEBHOOK_GATEWAY_TOKEN='与 daemon 相同的本地转发令牌'
+export EMO_WHATSAPP_APP_SECRET='Meta app secret'
+emo whatsapp gateway \
+  --certificate /path/to/fullchain.pem \
+  --private-key /path/to/privkey.pem \
+  --public-path /whatsapp --port 8443 \
+  --connection-id wa-main
+```
+
+它只绑定 loopback，转发前先按未改写 body 验 Meta 签名，诊断只输出 method/status/字节数。`--connection-id` 是必填参数且**没有默认值**：上面的 `wa-main` 必须与主人自己 `EMO_WEBHOOK_CONNECTIONS_JSON` 里 `whatsapp` profile 的 `connection_id` 一致；两者都省略（既不给 `--connection-id` 也不设 `EMO_WHATSAPP_GATEWAY_CONNECTION_ID`）时 gateway 会在绑定前以 `MissingRequiredArgument` 退出。公网边缘（反代、端口转发、`cloudflared` 隧道）始终由主人自己运行：仓库**只写文档，绝不自动启动隧道**，也不提供 `--tunnel` 之类开关。详见 [emo-whatsapp-gateway 子系统](../subsystems/emo-whatsapp-gateway.md) 与 [ADR 0016](../adr/0016-whatsapp-per-contact-opaque-reference.md)。
 
 ## 3. 同机合成 fixture 的执行边界
 
