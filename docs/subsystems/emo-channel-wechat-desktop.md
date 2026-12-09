@@ -53,7 +53,7 @@ intentional pause.
 | --- | --- | --- |
 | `locked` | `screen_locked`, `lock_state_unknown` | Locked or unverifiable console; no AX tree inspection |
 | `needs_permission` | `accessibility_permission_denied`, `accessibility_permission_unknown` | AX permission denied or unverifiable for the observing process |
-| `app_not_running` | `app_not_running` | The configured app’s principal process was not found |
+| `app_not_running` | `app_not_running` | No running process in the client bundle owns the accessibility UI |
 | `unsupported_version` | `version_unknown`, `unsupported_app_version` | Bundle version unavailable or does not match the detection prefix; no AX tree inspection |
 | `error` | `accessibility_tree_unavailable` | Missing conversation tree or incomplete AX traversal |
 | `error` | `ui_structure_unrecognized` | Ambiguous window or row geometry |
@@ -84,6 +84,50 @@ fixtures still exercise the full structural contract, privacy boundary, and
 [explicit send safeguards](../design/wechat-send-contract.md) without enabling
 that send path for the native adapter. The #57 safeguards, including no auto-retry
 after an unconfirmed press, remain unchanged.
+
+## Which process the connector observes
+
+The installed WeChat 4.x client is **not** one process, and the process that
+owns the window is not the one named by the app bundle.
+
+| Process | Path | Bundle id | Accessibility UI observed on 4.2.1 |
+| --- | --- | --- | --- |
+| Main client | `WeChat.app/Contents/MacOS/WeChat` | `com.tencent.xinWeChat` | varied by session state: nothing, then a self-referential node, then one real `AXWindow` (a login panel) |
+| Interface host | `WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/MacOS/WeChatAppEx` | `com.tencent.flue.WeChatAppEx` | a menu bar only; `AXWindows` count 0 |
+| Helpers | `.../WeChatAppEx Framework.framework/.../Helpers/WeChatAppEx Helper[ (GPU)]` | `com.tencent.flue.helper` | none |
+| Crash reporter | `WeChat.app/Contents/Frameworks/crashpad_handler` | — | none |
+
+Because the same client exposed its window from different processes in
+different observations on the same machine, **the host is chosen from
+evidence, not from a bundle name**. The connector enumerates every running
+process whose executable lives under the configured client bundle, excludes
+the ones that cannot own the tree, and then picks the eligible process that
+actually exposes an accessibility window:
+
+- **Helpers and unknown executables are never eligible.** They expose no
+  accessibility UI, so selecting one would report an empty tree as if the
+  client had no window.
+- **The eligible process that exposes an accessibility window is the host.**
+- **Exactly one eligible process, exposing no window**, is still used; the
+  tree lookup then fails closed with `accessibility_tree_unavailable` instead
+  of claiming the client is not running.
+- **Two eligible processes exposing a window, or several eligible processes
+  exposing none, are ambiguous.** The selection fails closed rather than
+  guessing which one owns the conversation.
+
+The reported client **version always comes from the client bundle**
+(`WeChat.app`, `4.2.1`), never from the nested interface or helper bundle.
+The nested framework carries its own release (`2.5.9.26333` on a `4.2.1`
+client), so comparing it against the supported prefix would reject a client
+the owner is actually running. Pointing `EMO_WECHAT_DESKTOP_APP_PATH` at the
+nested `WeChatAppEx.app` bundle therefore still resolves to the enclosing
+client bundle for the version check.
+
+The probe's `process_selection` field records which rule fired
+(`main_client:window_observed:<pid>`, `interface_host:window_observed:<pid>`,
+`main_client:single_eligible_process:<pid>`, or
+`client_bundle_configured:no_ui_host`). It is metadata only: a process kind,
+a basis, and a pid — never any UI content.
 
 ## Owner setup
 
@@ -192,6 +236,43 @@ conversation tree or verify AX trust; it was not evidence of an empty inbox or
 that all 4.2.1 installations expose identical AX structure. No new live GUI
 observation, trusted-host validation, or real WeChat receive/send is claimed.
 The findings ledger [tracks that distinction](../isolation/findings.md).
+
+### Host selection is verified; conversation rows are not
+
+The host-selection rule above was checked against a real 4.2.1 installation
+on the owner's machine, across several read-only observations. Which process
+exposed the window varied between observations, which is exactly why the rule
+follows the observed window instead of the bundle name. The connector now
+selects that host and reads the version from the client bundle.
+
+Three findings, at the confidence they were actually reached:
+
+1. **Verified.** In the WeChat 4.2.1 family processes, the accessibility
+   surface exposed no `AXRow`, `AXOutlineRow`, `AXCell`, `AXList`,
+   `AXTable`, `AXTextArea`, or `AXTextField` at all. The only window that was
+   exposed was a login panel (5 buttons and 2 static texts, frame 280x280).
+   No conversation row and no message row was observed. No conversation
+   label, contact name, message body, or draft was read at any point.
+2. **未验证.** Whether an **already open** conversation can be read is still
+   unverified. It could not be confirmed, without activating or focusing a
+   window, that a chat window was open at the time of the observation, so
+   this must not be written up as "AX provably cannot read chat". It is an
+   open question, not a negative result.
+3. **Version-scoped.** This is a 4.2.1 observation. It does not generalise to
+   other WeChat versions, and the client's version was deliberately left
+   untouched.
+
+A separate observation showed the client was signed in (the menu bar offered
+`退出登录"…"`) and that the chat features exist (the `窗口` menu offered
+`聊天`, `通讯录`, `收藏`, `朋友圈`), while `AXWindows` exposed none of those
+windows. That is consistent with the 4.x interface being drawn outside the
+accessibility surface, but it is not proof: the same absence would look
+identical if the window simply had not been open.
+
+Treat "the connector reaches the right process" as a necessary condition,
+never as evidence that a conversation can be read. If the conversation list is
+not exposed on the accessibility surface, the connector keeps reporting
+`accessibility_tree_unavailable`, which is the honest outcome.
 
 Synthetic fixtures cover ready and blocked structural evidence, missing and
 incomplete trees, and pause even when rows exist. `RecoveryTracker` is a
