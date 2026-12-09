@@ -1,11 +1,31 @@
 name: check
 
 on:
+  # Only a master push needs its own push-event run. A PR branch push is
+  # already covered by the pull_request event below, so an unfiltered push
+  # trigger ran this whole macOS completion gate twice for every PR head.
   push:
+    branches:
+      - master
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  # Key by PR and exact head SHA, never by refs/pull/N/merge.
+  # For a pull_request event github.ref is refs/pull/N/merge, which is the same
+  # value for every head of one PR, so cancel-in-progress made a newer head
+  # cancel the older head's run. A cancelled job reports
+  # conclusion=cancelled with an empty runner_name and no steps, which reads
+  # exactly like a failure. Keying by the head SHA keeps every head's run
+  # independent and truthful, so cancel-in-progress now only drops a redundant
+  # duplicate of the very same head. The PR number keeps two PRs that share one
+  # head commit in separate groups. A push event falls back to the branch ref,
+  # so a newer master push still cancels the master push it supersedes.
+  # A superseded head keeps its own honest conclusion instead of vanishing.
+  group: check-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_BUILD_JOBS: 2
