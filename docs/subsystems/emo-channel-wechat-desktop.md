@@ -126,11 +126,18 @@ the owner is actually running. Pointing `EMO_WECHAT_DESKTOP_APP_PATH` at the
 nested `WeChatAppEx.app` bundle therefore still resolves to the enclosing
 client bundle for the version check.
 
-The probe's `process_selection` field records which rule fired
-(`main_client:window_observed:<pid>`, `interface_host:window_observed:<pid>`,
+The probe's `process_selection` field records which rule fired. When a host
+process was selected, the value is `<kind>:<basis>:<pid>`, where the kind is
+`main_client` or `interface_host` and the basis is `window_observed` or
+`single_eligible_process`: `main_client:window_observed:<pid>`,
+`interface_host:window_observed:<pid>`,
 `main_client:single_eligible_process:<pid>`, or
-`client_bundle_configured:no_ui_host`). It is metadata only: a process kind,
-a basis, and a pid — never any UI content.
+`interface_host:single_eligible_process:<pid>`. When no host was selected,
+the value carries no pid and names the configured bundle instead:
+`client_bundle_configured:no_ui_host` or
+`interface_bundle_configured:no_ui_host`, and `client_bundle_unresolved` when
+the configured bundle could not be resolved at all. It is metadata only: a
+process kind, a basis, and a pid — never any UI content.
 
 ## Owner setup
 

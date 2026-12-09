@@ -4,14 +4,79 @@ use std::process::Command;
 use emo_cli::setup::{self, SetupOptions};
 use serde_json::Value;
 
+/// Write `body` to `path` and make it executable, so a test can execute it.
+///
+/// The bytes are published by a child process that is reaped before this
+/// function returns. That ordering is what makes the result safe to execute:
+/// the child's write descriptor is closed and the kernel has run the child's
+/// deferred `__fput` by the time `wait` reports the exit, so the inode this
+/// publishes carries no outstanding writer.
+///
+/// Writing the file in-process is not enough. `std::fs::write` opens the
+/// destination `O_WRONLY`, and the kernel keeps the destination inode's
+/// per-inode write count above zero until the write descriptor is released.
+/// Linux refuses to `exec` an inode whose write count is still above zero
+/// (`ETXTBSY`), and `close()` does not release the count synchronously: it
+/// goes through `fput()`, which defers `__fput()` -- the function that calls
+/// `put_write_access()` -- to task work that is not ordered against the
+/// following spawn. So a file written in-process can be exec'd while its own
+/// writer is still counted, and the exec fails with "Text file busy".
 fn write_executable(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, body).unwrap();
+    publish_file(path, body.as_bytes());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+}
+
+/// Publish `bytes` at `path` from a child process, and wait for that child.
+///
+/// The child writes the bytes and exits; the parent only returns once `wait`
+/// has reaped it. The child's write descriptor is closed while it exits, and
+/// the kernel runs the child's deferred `__fput` before the child becomes a
+/// zombie, so by the time `wait` returns the published inode has no
+/// outstanding writer. Unlike a retry or a sleep, this is an ordering
+/// guarantee rather than a probability.
+///
+/// The bytes travel over the child's stdin, so arbitrary content -- including
+/// content with newlines and quotes -- is copied verbatim rather than being
+/// spliced into a shell script.
+///
+/// The callers are two kinds. Most of them publish the shell fixtures, which
+/// do have a `#!/bin/sh` shebang and are spawned by the CLI; the rest publish
+/// the `emo` binary itself, which has no shebang but still needs `/bin/sh`
+/// here purely as a tool that writes the bytes out verbatim. `/bin/sh` is
+/// used either way, and the test already requires a POSIX shell.
+fn publish_file(path: &Path, bytes: &[u8]) {
+    let staging = staging_path(path);
+    let mut child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("cat > \"$1\"")
+        .arg("sh")
+        .arg(&staging)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(bytes).unwrap();
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success(), "writing {} failed", staging.display());
+    std::fs::rename(&staging, path).unwrap();
+}
+
+/// A sibling path to publish through, so the rename stays inside one
+/// directory and one filesystem.
+fn staging_path(path: &Path) -> PathBuf {
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".staged");
+    PathBuf::from(staging)
 }
 
 fn find_in_path(name: &str) -> Option<PathBuf> {
@@ -44,22 +109,51 @@ fn initialize_store(emo_home: &Path) {
 
 /// Put the built `emo` binary at `target` so a test can execute it.
 ///
-/// `std::fs::copy` opens the destination for writing, and the kernel keeps the
-/// destination inode's write count above zero until that write descriptor is
-/// released. Linux refuses to `exec` a file whose inode still has a writer
-/// (`ETXTBSY`), and the release is not ordered against the following spawn, so
-/// copying straight onto the final path can fail the exec with
-/// "Text file busy".
+/// The binary has to live at its own path, not be executed from the build
+/// directory: the second test resolves `emo-mcp` as a sibling of the running
+/// binary (`setup::resolve_command` prefers `EMO_MCP_BIN`, then a sibling of
+/// `current_exe()`, then `PATH`), so the test only means something if the
+/// binary really runs from the install directory.
 ///
-/// Copying to a sibling temporary file and then renaming it into place
-/// removes the race: the rename publishes a fully written inode, and by the
-/// time the caller executes `target` the write descriptor is already closed.
+/// A hard link is preferred because it publishes the built binary without
+/// writing anything: the link shares the source inode, so there is no writer
+/// on it at all and `exec` cannot fail with `ETXTBSY`. It also keeps
+/// `current_exe()` equal to the path that was executed, which a symlink would
+/// not: on Linux `current_exe()` resolves a symlink to its target, which would
+/// move the sibling lookup to the build directory and silently change what the
+/// second test verifies.
+///
+/// A hard link needs both paths on one filesystem. When they are not -- the
+/// usual reason being `EXDEV` -- the fallback copies the bytes in a child
+/// process and waits for it, so the published inode has no outstanding writer
+/// either. Any other link failure falls back the same way rather than
+/// aborting the test: the fallback is race-free too, so there is nothing to
+/// gain by failing here. The reason for the failure is not distinguished
+/// (`link()` also reports `EEXIST` when the target already exists, and fails
+/// on a read-only filesystem or without permission); today every `target`
+/// here is freshly created, so those cases are not expected to be hit.
+/// Copying in-process instead would leave the destination inode's write
+/// count above zero until the kernel's deferred `__fput` runs, and the
+/// following `exec` can lose that race with `ETXTBSY`.
+///
+/// On the hard-link path `target` and `CARGO_BIN_EXE_emo` are the *same
+/// inode*. That is why the link needs no `chmod`: cargo already produced the
+/// artifact executable. It also means a caller must only ever read `target`
+/// -- writing to it would write into cargo's build output. The fallback path
+/// publishes a separate inode and has no such constraint.
 fn install_executable(source: &Path, target: &Path) {
-    let mut staging = target.as_os_str().to_owned();
-    staging.push(".staged");
-    let staging = PathBuf::from(staging);
-    std::fs::copy(source, &staging).unwrap();
-    std::fs::rename(&staging, target).unwrap();
+    if std::fs::hard_link(source, target).is_ok() {
+        return;
+    }
+    // Cross-device, or the link was refused: publish the bytes through a
+    // child process and wait for it.
+    let bytes = std::fs::read(source).unwrap();
+    publish_file(target, &bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 #[test]
