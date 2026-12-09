@@ -131,6 +131,27 @@ impl WeChatKfWebhookAdapter {
         })
     }
 
+    /// Perform the official pull for one customer-service account.
+    ///
+    /// This is the callback half's own pull, exposed so a test can drive the
+    /// **daemon path** — the adapter resolving the runtime handle the channel
+    /// factory installed into — and then check that the channel half, built
+    /// from the same parts, resolves the very same person.
+    ///
+    /// The daemon never calls this: it goes through `verify`, which
+    /// authenticates the callback first.
+    #[doc(hidden)]
+    pub async fn pull_for_test(
+        &self,
+        open_kfid: &str,
+        callback_token: &str,
+        connection_id: &str,
+    ) -> Result<Vec<emo_webhook::WebhookEvent>, WebhookReject> {
+        let parts = self.parts().ok_or(WebhookReject::Unavailable)?;
+        self.pull(&parts, open_kfid, callback_token, connection_id)
+            .await
+    }
+
     /// The connection's parts, if the connection has been built.
     pub fn parts(&self) -> Option<WeChatKfRuntimeParts> {
         if let Some(parts) = self.parts.as_ref() {

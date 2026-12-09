@@ -4033,8 +4033,9 @@ mod tests {
     /// The lock that serialises the tests that share the log capture.
     ///
     /// The capture is one process-wide buffer, so two tests that clear and
-    /// read it must not overlap.
-    static LOG_CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+    /// read it must not overlap. It is an **async** mutex because the tests
+    /// that hold it await inside the test body.
+    static LOG_CAPTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Install the process-wide log capture, once.
     ///
@@ -4056,7 +4057,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn post_success_recording_failure_redacts_mastodon_message_id() {
-        let _capture_guard = LOG_CAPTURE_LOCK.lock().unwrap();
+        let _capture_guard = LOG_CAPTURE_LOCK.lock().await;
         install_log_capture();
         LOG_CAPTURE.lock().unwrap().clear();
 
@@ -5121,7 +5122,7 @@ mod tests {
     /// identifier on the way in and printed it on the way out.
     #[tokio::test(flavor = "current_thread")]
     async fn the_outbound_log_redacts_the_wechat_kf_per_person_ref() {
-        let _capture_guard = LOG_CAPTURE_LOCK.lock().unwrap();
+        let _capture_guard = LOG_CAPTURE_LOCK.lock().await;
         install_log_capture();
         LOG_CAPTURE.lock().unwrap().clear();
 
