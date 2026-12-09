@@ -158,7 +158,7 @@ jobs:
       - name: Check out and prove the exact PR head SHA
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: 0000000000000000000000000000000000000000
       - name: Record and verify checkout identity
         env:
           EVENT_NAME: ${{ github.event_name }}
