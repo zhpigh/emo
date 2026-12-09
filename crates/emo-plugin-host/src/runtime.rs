@@ -1318,14 +1318,39 @@ mod tests {
         .unwrap()
     }
 
-    async fn wait_for_file(path: &Path) {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !path.exists() {
+    /// Wait until `path` holds at least one complete line.
+    ///
+    /// A fixture script opens its output redirection before it writes any
+    /// bytes, so the file appears a moment before its content lands. Waiting
+    /// for mere existence can therefore observe a freshly created, still
+    /// empty file and read it as zero lines, or as an empty pid. Waiting for
+    /// a complete line closes that window without trading it for a
+    /// fixed-delay race.
+    async fn wait_for_file_content(path: &Path) {
+        let mut observed = "the file never appeared";
+        let ready = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match fs::read_to_string(path) {
+                    Ok(text) => {
+                        if text.contains('\n') {
+                            return;
+                        }
+                        observed = "the file exists but holds no complete line yet";
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        observed = "the file never appeared";
+                    }
+                    Err(_) => observed = "the file could not be read",
+                }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await
-        .unwrap();
+        .await;
+        assert!(
+            ready.is_ok(),
+            "timed out waiting for {} to hold a complete line: {observed}",
+            path.display()
+        );
     }
 
     #[tokio::test]
@@ -1374,9 +1399,11 @@ mod tests {
         let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
         let pump_channel = channel.clone();
         let pump = tokio::spawn(async move { pump_channel.next_event().await });
-        // The child spawns lazily on the first poll. Wait for the marker rather
-        // than racing a fixed delay on a loaded machine.
-        wait_for_file(&directory.join("starts")).await;
+        // The child spawns lazily on the first poll. Wait for the marker to
+        // hold a complete line rather than racing a fixed delay on a loaded
+        // machine, and rather than reading a file the shell has created but
+        // not written into yet.
+        wait_for_file_content(&directory.join("starts")).await;
         assert_eq!(
             fs::read_to_string(directory.join("starts"))
                 .unwrap()
@@ -2223,7 +2250,10 @@ mod tests {
         let channel = PluginChannel::new(installed, directory.clone(), manager).unwrap();
         let request_channel = channel.clone();
         let request = tokio::spawn(async move { request_channel.request("noop", json!({})).await });
-        wait_for_file(&directory.join("pid")).await;
+        // The fixture writes its pid with a `>` redirection, so the file appears
+        // before the pid lands. Waiting for a complete line keeps the reaping
+        // assertion from passing vacuously against an empty pid.
+        wait_for_file_content(&directory.join("pid")).await;
         let started = Instant::now();
         channel.shutdown().await;
         assert!(started.elapsed() < Duration::from_secs(2));

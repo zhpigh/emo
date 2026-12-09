@@ -358,14 +358,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "send_message",
-            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only; file_path is unsupported for all eight. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Personal WeChat (wechat) uses the official iLink beta direct-text path and requires daemon prepare_send plus one-time approval; desktop_target_label is ignored. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. WhatsApp Cloud (whatsapp) receives through the owner-operated callback gateway and addresses each contact by an opaque contact reference learned from that person's inbound message; it has no reply reference and no template sending. WhatsApp Cloud sends fail closed here and require the human-confirmed `emo send --channel whatsapp` flow; MCP cannot mint a per-send confirmation. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. WeCom (wecom, 企业微信) is a separate official send/receive channel, not an alternative route to reach personal WeChat. Use slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, whatsapp for WhatsApp Cloud, mastodon for Mastodon, viber for Viber, x for X, and email for email; these are separate channels.",
+            "description": "Send a text message or a local file through a connected channel, including the unified email channel. Ask the user to confirm the channel, destination, and body first; the send cannot be undone. X sends fail closed here and require the human-confirmed emo CLI flow. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), X (x), and WeChat Customer Service (wechat-kf) are text-only; file_path is unsupported for all nine. Microsoft Teams rejects reply_to; Matrix replies are also unsupported. Personal WeChat (wechat) uses the official iLink beta direct-text path and requires daemon prepare_send plus one-time approval; desktop_target_label is ignored. WeChat Customer Service (wechat-kf) is the official per-person WeChat channel: it addresses each customer by an opaque per-person ref, is text-only, and every send requires a single-use owner approval through the emo CLI; MCP can neither mint nor satisfy that approval, so a wechat-kf send fails closed here. LINE supports explicit push only; receive and reply are unavailable pending an owner-approved inbound path. LINE sends are prepared by the daemon but not executed until the owner approves the exact pending operation with `emo approve-line-send`; MCP cannot approve it. WhatsApp Cloud (whatsapp) receives through the owner-operated callback gateway and addresses each contact by an opaque contact reference learned from that person's inbound message; it has no reply reference and no template sending. WhatsApp Cloud sends fail closed here and require the human-confirmed `emo send --channel whatsapp` flow; MCP cannot mint a per-send confirmation. Mastodon sends are replies only and require reply_to. Viber receive is blocked pending owner-approved public webhook ingress. WeCom (wecom, 企业微信) is a separate official send/receive channel, not an alternative route to reach personal WeChat. Use slack for Slack, googlechat for Google Chat, teams for Microsoft Teams, line for LINE, matrix for Matrix, whatsapp for WhatsApp Cloud, mastodon for Mastodon, viber for Viber, x for X, wechat-kf for WeChat Customer Service, and email for email; these are separate channels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), line (official LINE Messaging API push only), matrix (official Matrix Client-Server API), whatsapp (official WhatsApp Cloud API, owner-operated callback gateway), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (official Tencent iLink beta direct text, per-send approval) or wecom (official Enterprise WeChat, separate channel), x (X official API v2 DMs), or email. X requires the human CLI confirmation flow and is rejected here." },
-                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Matrix raw room id such as !room:example.org; WhatsApp Cloud opaque contact reference learned from that contact's inbound message; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>; opaque email:draft:<random> handle returned by email preparation." },
+                    "channel": { "type": "string", "description": "Channel id, for example feishu, dingtalk, qq, discord, slack, telegram, googlechat (official Google Chat API), teams (Microsoft Teams ACS Socket Mode), line (official LINE Messaging API push only), matrix (official Matrix Client-Server API), whatsapp (official WhatsApp Cloud API, owner-operated callback gateway), mastodon (official Mastodon API), viber (official Viber Bot API, outbound-only), wechat (official Tencent iLink beta direct text, per-send approval), wechat-kf (official WeChat Customer Service, per-person, per-send approval), or wecom (official Enterprise WeChat, separate channel), x (X official API v2 DMs), or email. X requires the human CLI confirmation flow and is rejected here." },
+                    "conversation_id": { "type": "string", "description": "Feishu chat id; DingTalk, QQ, or WeCom user:<id> / group:<id>; Discord channel:<channel_id>; Slack channel:<channel_id> / dm:<app_dm_id>; Telegram chat:<numeric_chat_id> or chat:<numeric_chat_id>:topic:<topic_id>; Google Chat spaces/{space_id}; Teams <official-service-url>|conversation:<conversation-id>; LINE user:U<userId>, group:C<groupId>, or room:R<roomId>; Matrix raw room id such as !room:example.org; WhatsApp Cloud opaque contact reference learned from that contact's inbound message; Mastodon mention:<account_id>; Viber user:<viber_user_id>; X user:<participant_id> / conversation:<dm_conversation_id>; opaque email:draft:<random> handle returned by email preparation. WeChat Customer Service uses the opaque_<hex> per-person ref carried by the inbound message, never a raw platform identifier." },
                     "text": { "type": "string" },
-                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path." },
+                    "file_path": { "type": "string", "description": "Path inside EMO_SEND_ROOT for channels that support file sends; arbitrary local paths are rejected. Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), X (x), and WeChat Customer Service (wechat-kf) are text-only and reject file_path." },
                     "reply_to": { "type": "string", "description": "Reply reference for channels that support replies; Microsoft Teams rejects it, LINE reply is unavailable pending an owner-approved inbound path, Matrix replies are unsupported, and WhatsApp Cloud replies are unsupported. Mastodon requires the inbound envelope message_id as reply_to: mention:<account_id>:<status_id> for a status observed in an authenticated mention notification." },
                     "desktop_target_label": { "type": "string", "description": "Retained for compatibility; does not enable native personal WeChat (wechat) sends. Omit it for other channels." },
                     "email": {
@@ -781,6 +781,7 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
                         "whatsapp" => Some("WhatsApp Cloud"),
                         "mastodon" => Some("Mastodon"),
                         "viber" => Some("Viber"),
+                        "wechat-kf" => Some("WeChat Customer Service"),
                         _ => None,
                     };
                     if let Some(display_name) = text_only_channel {
@@ -1287,14 +1288,14 @@ mod tests {
     }
 
     #[test]
-    fn googlechat_teams_line_whatsapp_mastodon_and_viber_are_advertised_as_text_only() {
+    fn googlechat_teams_line_whatsapp_mastodon_viber_and_wechat_kf_are_advertised_as_text_only() {
         let send = tool_definitions()
             .into_iter()
             .find(|tool| tool["name"] == "send_message")
             .unwrap();
         let description = send["description"].as_str().unwrap();
         assert!(description.contains(
-            "Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only"
+            "Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), X (x), and WeChat Customer Service (wechat-kf) are text-only"
         ));
         assert!(description.contains("Viber receive is blocked"));
         assert!(description.contains("Microsoft Teams rejects reply_to"));
@@ -1311,7 +1312,7 @@ mod tests {
             schema["file_path"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), and X (x) are text-only and reject file_path")
+                .contains("Google Chat (googlechat), Microsoft Teams (teams), LINE (line), Matrix (matrix), WhatsApp Cloud (whatsapp), Mastodon (mastodon), Viber (viber), X (x), and WeChat Customer Service (wechat-kf) are text-only and reject file_path")
         );
         assert!(
             schema["conversation_id"]["description"]
@@ -1549,6 +1550,88 @@ mod tests {
                 .unwrap()
                 .contains("untrusted")
         );
+    }
+
+    #[tokio::test]
+    async fn wechat_kf_file_send_is_rejected_before_file_or_ipc_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let client = IpcClient::from_paths(
+            directory.path().join("missing.sock"),
+            directory.path().join("missing.token"),
+        );
+        let error = call_tool(
+            &client,
+            Some(&json!({
+                "name": "send_message",
+                "arguments": {
+                    "channel": "wechat-kf",
+                    "conversation_id": "opaque_0000000000000000000000000000000000000000000000000000000000000000",
+                    "file_path": directory.path().join("missing.txt")
+                }
+            })),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.text.contains(
+            "WeChat Customer Service supports text sends only; file_path is unsupported"
+        ));
+        assert!(!directory.path().join("missing.sock").exists());
+        assert!(!directory.path().join("missing.token").exists());
+    }
+
+    /// The hard boundary: MCP exposes start and status only. It must never
+    /// offer a way to mint, read, or satisfy an owner approval, and it must
+    /// never carry a channel credential.
+    #[test]
+    fn mcp_exposes_no_approval_or_credential_surface_for_wechat_customer_service() {
+        let tools = tool_definitions();
+        let rendered = serde_json::to_string(&tools).unwrap();
+        for tool in &tools {
+            let name = tool["name"].as_str().unwrap();
+            let schema = &tool["inputSchema"]["properties"];
+            for forbidden in [
+                "approval_id",
+                "confirmation_code",
+                "confirm_code",
+                "approval",
+                "secret",
+                "token",
+                "corp_secret",
+                "encoding_aes_key",
+                "open_kfid",
+                "external_userid",
+            ] {
+                assert!(
+                    schema.get(forbidden).is_none(),
+                    "tool {name} must not expose {forbidden}"
+                );
+            }
+        }
+        // The channel is described as a per-person, approval-gated channel
+        // and never as a direct-send channel.
+        let send = tools
+            .iter()
+            .find(|tool| tool["name"] == "send_message")
+            .unwrap();
+        let description = send["description"].as_str().unwrap();
+        assert!(description.contains(
+            "WeChat Customer Service (wechat-kf) is the official per-person WeChat channel"
+        ));
+        assert!(description.contains("MCP can neither mint nor satisfy that approval"));
+        // The description must not carry a credential or a platform
+        // identifier.
+        for forbidden in [
+            "corp_secret",
+            "encoding_aes_key",
+            "EMO_WECHAT_KF_CORP_SECRET",
+            "EMO_WECHAT_KF_ENCODING_AES_KEY",
+            "external_userid",
+        ] {
+            assert!(
+                !rendered.contains(forbidden),
+                "the MCP surface must not mention {forbidden}"
+            );
+        }
     }
 
     #[test]

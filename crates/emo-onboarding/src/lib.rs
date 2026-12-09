@@ -17,7 +17,7 @@ use std::path::Path;
 use emo_core::SecretBytes;
 use emo_core::config::{
     DINGTALK_ENDPOINT, FEISHU_ENDPOINT, OfficialEndpoint, QQ_API_ENDPOINT, QQ_TOKEN_ENDPOINT,
-    WECOM_ENDPOINT, WHATSAPP_GRAPH_ENDPOINT, parse_whatsapp_allowed_recipients,
+    WECHAT_KF_ENDPOINT, WECOM_ENDPOINT, WHATSAPP_GRAPH_ENDPOINT, parse_whatsapp_allowed_recipients,
     valid_whatsapp_account_id, valid_whatsapp_graph_version,
 };
 use serde::Serialize;
@@ -87,6 +87,10 @@ pub enum FieldValidation {
     MessengerSendAuthorization,
     ViberSenderName,
     ViberReceivers,
+    WeChatKfCorpId,
+    WeChatKfCallbackToken,
+    WeChatKfEncodingAesKey,
+    WeChatKfOpenKfId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -809,6 +813,44 @@ const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     policy: Some(FEISHU_ENDPOINT),
 }];
 
+/// The official WeChat Customer Service fields.
+///
+/// Every value is read from the daemon's environment. The CorpSecret, the
+/// callback `Token`, and the `EncodingAESKey` are credentials: they are never
+/// logged, never written to disk, and never sent to a chat, an issue, or a
+/// pull request.
+const WECHAT_KF_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_WECHAT_KF_CORP_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::WeChatKfCorpId),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_KF_CORP_SECRET",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECHAT_KF_CALLBACK_TOKEN",
+        required: true,
+        secret: true,
+        validation: Some(FieldValidation::WeChatKfCallbackToken),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_KF_ENCODING_AES_KEY",
+        required: true,
+        secret: true,
+        validation: Some(FieldValidation::WeChatKfEncodingAesKey),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_KF_OPEN_KF_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::WeChatKfOpenKfId),
+    },
+];
 const DINGTALK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "dingtalk",
     official_endpoint: DINGTALK_ENDPOINT.default,
@@ -993,6 +1035,17 @@ const WHATSAPP_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     official_endpoint: WHATSAPP_GRAPH_ENDPOINT.default,
     override_var: None,
     policy: Some(WHATSAPP_GRAPH_ENDPOINT),
+}];
+
+/// The official WeChat Customer Service API host.
+///
+/// The host is not overridable: the official contract is the Tencent API, and
+/// an operator-selected host would let a credential be sent somewhere else.
+const WECHAT_KF_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "wechat-kf-qyapi",
+    official_endpoint: WECHAT_KF_ENDPOINT.default,
+    override_var: None,
+    policy: Some(WECHAT_KF_ENDPOINT),
 }];
 
 pub const CHANNELS: &[ChannelDescriptor] = &[
@@ -1422,6 +1475,39 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         docs_path: "docs/subsystems/emo-channel-whatsapp.md",
         reasons: REASON_METADATA,
     },
+    ChannelDescriptor {
+        id: "wechat-kf",
+        display_name: "微信客服",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: WECHAT_KF_FIELDS,
+        credential_pairs: &[
+            ("EMO_WECHAT_KF_CORP_ID", "EMO_WECHAT_KF_CORP_SECRET"),
+            (
+                "EMO_WECHAT_KF_CALLBACK_TOKEN",
+                "EMO_WECHAT_KF_ENCODING_AES_KEY",
+            ),
+        ],
+        endpoints: WECHAT_KF_ENDPOINTS,
+        authorizations: &[
+            "A registered Enterprise WeChat account with a verified enterprise entity",
+            "A WeChat Customer Service account (open_kfid) created by the enterprise",
+            "The official callback URL, Token, and EncodingAESKey configured on that account",
+            "An owner-operated public HTTPS gateway that forwards the untouched callback to emo's private Unix ingress",
+            "Official qyapi.weixin.qq.com access for gettoken, kf/sync_msg, and kf/send_msg",
+            "At most 5 outbound messages per customer within 48 hours of that customer's last message",
+            "An explicit single-use owner approval for every outbound message, bound to the channel, the destination, and the body",
+        ],
+        default_mode: "receive_only",
+        target_format: "opaque_<hex> per-person ref from the inbound message",
+        docs_path: "docs/subsystems/emo-channel-wechat-kf.md",
+        reasons: REASON_METADATA,
+    },
 ];
 
 pub fn channel(id: &str) -> Option<&'static ChannelDescriptor> {
@@ -1694,6 +1780,14 @@ fn validate_field(
         FieldValidation::WhatsAppSendAuthorization => {
             emo_core::config::parse_config_bool(value) == Some(true)
         }
+        FieldValidation::WeChatKfCorpId => emo_channel_wechat_kf::config::valid_open_kfid(value),
+        FieldValidation::WeChatKfCallbackToken => {
+            emo_channel_wechat_kf::config::valid_callback_token(value)
+        }
+        FieldValidation::WeChatKfEncodingAesKey => {
+            emo_channel_wechat_kf::config::valid_encoding_aes_key(value)
+        }
+        FieldValidation::WeChatKfOpenKfId => emo_channel_wechat_kf::config::valid_open_kfid(value),
         FieldValidation::EmailConfirmationTtl => value
             .parse::<u64>()
             .is_ok_and(|seconds| (1..=300).contains(&seconds)),
@@ -2856,7 +2950,8 @@ mod tests {
                 "teams",
                 "x",
                 "line",
-                "whatsapp"
+                "whatsapp",
+                "wechat-kf"
             ]
         );
         assert!(channel("email").is_some());
@@ -4088,7 +4183,10 @@ mod tests {
     #[test]
     fn partial_credential_pairs_cover_all_multi_field_channels() {
         for descriptor in CHANNELS.iter().filter(|item| {
-            !item.credential_pairs.is_empty() && item.id != "teams" && item.id != "wechat"
+            !item.credential_pairs.is_empty()
+                && item.id != "teams"
+                && item.id != "wechat"
+                && item.id != "wechat-kf"
         }) {
             for (identifier, secret) in descriptor.credential_pairs {
                 let identifier_only = FakeEnvironment::new(&[(identifier, "synthetic-id")]);
@@ -4909,6 +5007,132 @@ mod tests {
                 );
                 assert_eq!(report.reasons[0].fields, [field]);
             }
+        }
+    }
+
+    #[test]
+    fn wechat_customer_service_registry_is_the_official_per_person_channel() {
+        let descriptor = channel("wechat-kf").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "receive_only");
+        assert!(descriptor.target_format.contains("opaque_"));
+        // The endpoint is the official Tencent API and is not overridable: an
+        // operator-selected host would send the CorpSecret somewhere else.
+        assert_eq!(descriptor.endpoints.len(), 1);
+        assert_eq!(descriptor.endpoints[0].override_var, None);
+        assert_eq!(
+            descriptor.endpoints[0].official_endpoint,
+            "https://qyapi.weixin.qq.com"
+        );
+        // Every official field is declared, and the three secrets are marked
+        // secret so the doctor never reads their values.
+        for (name, secret) in [
+            ("EMO_WECHAT_KF_CORP_ID", false),
+            ("EMO_WECHAT_KF_CORP_SECRET", true),
+            ("EMO_WECHAT_KF_CALLBACK_TOKEN", true),
+            ("EMO_WECHAT_KF_ENCODING_AES_KEY", true),
+            ("EMO_WECHAT_KF_OPEN_KF_ID", false),
+        ] {
+            let field = descriptor
+                .fields
+                .iter()
+                .find(|field| field.name == name)
+                .unwrap_or_else(|| panic!("field missing for {name}"));
+            assert!(field.required, "{name} must be required");
+            assert_eq!(field.secret, secret, "{name} must have the right secrecy");
+        }
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item.contains("owner-operated public HTTPS gateway"))
+        );
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item
+                    .contains("At most 5 outbound messages per customer within 48 hours"))
+        );
+    }
+
+    #[test]
+    fn wechat_customer_service_offline_validates_metadata_without_reading_a_secret() {
+        /// An environment that reports the secrets as present but refuses to
+        /// hand out their values.
+        struct SecretPresenceOnly {
+            values: BTreeMap<&'static str, OsString>,
+        }
+
+        const SECRETS: &[&str] = &[
+            "EMO_WECHAT_KF_CORP_SECRET",
+            "EMO_WECHAT_KF_CALLBACK_TOKEN",
+            "EMO_WECHAT_KF_ENCODING_AES_KEY",
+        ];
+
+        impl Environment for SecretPresenceOnly {
+            fn present(&self, name: &str) -> bool {
+                SECRETS.contains(&name) || self.values.contains_key(name)
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                assert!(
+                    !SECRETS.contains(&name),
+                    "the secret value {name} must never be read"
+                );
+                self.values.get(name).cloned()
+            }
+        }
+
+        let descriptor = channel("wechat-kf").unwrap();
+        let report = diagnose_channel(
+            descriptor,
+            &SecretPresenceOnly {
+                values: BTreeMap::from([
+                    ("EMO_WECHAT_KF_CORP_ID", OsString::from("ww-synthetic-corp")),
+                    ("EMO_WECHAT_KF_OPEN_KF_ID", OsString::from("wkSYNTHETIC")),
+                ]),
+            },
+        );
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(
+            report
+                .credential_refs
+                .iter()
+                .all(|item| !item.value_inspected)
+        );
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("EMO_WECHAT_KF_CORP_SECRET=")
+        );
+
+        // A malformed metadata value fails closed without reading a secret.
+        for (field, invalid) in [
+            ("EMO_WECHAT_KF_CORP_ID", "  "),
+            ("EMO_WECHAT_KF_OPEN_KF_ID", ""),
+        ] {
+            let mut values = BTreeMap::from([
+                ("EMO_WECHAT_KF_CORP_ID", OsString::from("ww-synthetic-corp")),
+                ("EMO_WECHAT_KF_OPEN_KF_ID", OsString::from("wkSYNTHETIC")),
+            ]);
+            values.insert(field, OsString::from(invalid));
+            let report = diagnose_channel(descriptor, &SecretPresenceOnly { values });
+            assert_eq!(
+                report.configured,
+                ConfiguredState::Invalid,
+                "{field}={invalid:?}"
+            );
         }
     }
 }
