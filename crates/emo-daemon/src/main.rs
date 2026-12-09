@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use emo_core::Policy;
@@ -90,6 +91,20 @@ fn policy_from_env() -> Result<Policy, Box<dyn std::error::Error>> {
     })
 }
 
+/// The webhook connection id of the single configured WhatsApp profile.
+///
+/// The contact registry is scoped by connection id and phone-number id, so
+/// the outbound channel needs to know which connection its inbound arrives on.
+/// A daemon with no WhatsApp profile has no WhatsApp contact identity at all.
+fn whatsapp_connection_id(registry: &emo_webhook::WebhookRegistry) -> String {
+    registry
+        .diagnostics()
+        .into_iter()
+        .find(|diagnostic| diagnostic.profile.channel == "whatsapp")
+        .map(|diagnostic| diagnostic.profile.connection_id)
+        .unwrap_or_default()
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -114,7 +129,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // keep their host-native load path until wrappers exist.
             let mut webhook = WebhookConfig::from_env()?;
             emo_channel_xiaohongshu::register(&mut webhook.registry)?;
-            let whatsapp_adapter = emo_channel_whatsapp::WhatsAppWebhookAdapter::new();
+            // The contact registry is memory-only and shared between the
+            // inbound adapter and the outbound channel. The adapter records
+            // the sender of every verified inbound message; the channel
+            // resolves that opaque contact reference to the canonical phone
+            // target when the owner confirms a send. It is never persisted.
+            let whatsapp_contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+            let whatsapp_connection_id = whatsapp_connection_id(&webhook.registry);
+            let whatsapp_adapter = emo_channel_whatsapp::WhatsAppWebhookAdapter::with_contacts(
+                Arc::clone(&whatsapp_contacts),
+            );
             for diagnostic in webhook.registry.diagnostics() {
                 if diagnostic.profile.channel == "whatsapp" {
                     webhook.registry.register_adapter(
@@ -127,6 +151,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 policy: policy_from_env()?,
                 webhook,
                 line_send_confirmation_key: confirmation_key_from_env()?,
+                whatsapp_contacts: Arc::clone(&whatsapp_contacts),
                 ..ServerConfig::default()
             };
             let plugin_root = paths.root.join("plugins");
@@ -138,7 +163,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // observes a half-applied plugin state. A channel id supplied by
             // both paths fails closed instead of loading twice.
             let source = ChannelSource::Factory(Box::new(move || {
-                emo_daemon::host_channels::load_channels(plugin_root, &factory_paths)
+                emo_daemon::host_channels::load_channels(
+                    plugin_root,
+                    &factory_paths,
+                    Arc::clone(&whatsapp_contacts),
+                    whatsapp_connection_id.clone(),
+                )
             }));
             let handle = start_with_channels(paths, config, source)
                 .await

@@ -12,6 +12,7 @@ use emo_core::OutboundMessage;
 pub mod plugin;
 pub mod setup;
 pub mod wechat;
+pub mod whatsapp;
 
 /// Prepare a send request before the CLI starts or contacts the daemon.
 ///
