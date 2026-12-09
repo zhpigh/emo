@@ -365,7 +365,7 @@ grep -rIl 'emo 微信验收测试' "$EMO_HOME" 2>/dev/null || echo 'not persiste
 
 两次扫码登录是**两次独立的会话**，但**同一条对话**（`conversation_id` 相同）。第一次会话入站 2 条，第二次会话入站 1 条、出站 1 条；合计入站 3 条、出站 1 条，但**分属两次独立会话**。
 
-**只涉及一个账号的证据**：这四行 `task_facts` 的 `sender_hash` 全部相同，值是 `8aa73cd7cefad4fba64ddd9003123ac5850566d8f0a8df4f6b313a21222fc296`，即 `sha256("o9cq80w6HNheOfeGCHM2arsl5Izk@im.wechat")` —— 也就是 `conversation_id` 本身的哈希。入站消息的 `sender_hash` 是 `from_user_id` 的哈希，而入站时 `from_user_id` 与 `conversation_id` 取的是同一个值（`crates/emo-channel-wechat-ilink/src/channel.rs:922` 两者都传 `&sender`），所以**同一个 `sender_hash` 只能说明同一个 `from_user_id`**。清单第 4 步要求的「A 和 B 各发一条」因此**没有执行过** —— 没有第二个账号参与。
+**只涉及一个账号的证据**：这四行 `task_facts` 的 `sender_hash` 全部相同，值是 `8aa73cd7cefad4fba64ddd9003123ac5850566d8f0a8df4f6b313a21222fc296`，恰好等于 `sha256("o9cq80w6HNheOfeGCHM2arsl5Izk@im.wechat")`。`sender_hash` 是 **per-sender** 的 `sha256(from_user_id)`（`crates/emo-core/src/lib.rs:390`）—— 它不是按会话算的哈希；只是入站时 `from_user_id` 与 `conversation_id` 恰好取的是同一个值（`crates/emo-channel-wechat-ilink/src/channel.rs:922` 两者都传 `&sender`），所以两者的哈希才相同。因此**同一个 `sender_hash` 只能说明同一个 `from_user_id`**。清单第 4 步要求的「A 和 B 各发一条」**没有执行过** —— 没有第二个账号参与。
 
 **第一次会话**（扫码后确实建立了可用会话 —— 随后的两条真实入站即为佐证；本次扫码是否走到官方 `need_verifycode` 路径未留存原始响应）：
 
@@ -394,7 +394,7 @@ sent outbound message after explicit confirmation channel=wechat conversation_id
 - 完整往返闭环 —— 那条出站**没有**对方的回执。官方接口返回 `ret=0` 并给出官方 `message_id`，emo 将其记为 `sent`；`sent` 不等于对方已收到。
 - 按人收发 —— 官方 iLink 绑定的是**一个 bot 身份**；它读不到主人的其它个人聊天，也不能以主人身份给任意联系人发消息。官方唯一能「按人」的路线是微信客服（kf），需要企业主体，本版未实现。
 - 单次会话内的完整进出互换 —— 上面的入站与出站来自两次不同的扫码登录。
-- 双账号往返 —— 四行记录的 `sender_hash` 全同（= `sha256(conversation_id)`），**只有一个账号参与**；清单第 4 步的「A 和 B 各发一条」没有执行过。
+- 双账号往返 —— 四行记录的 `sender_hash` 全同（per-sender 的 `sha256(from_user_id)`，而入站时它与 `conversation_id` 取的是同一个值），**只有一个账号参与**；清单第 4 步的「A 和 B 各发一条」没有执行过。
 
 **这份记录也没有证明**第 7 步（logout）与第 8 步（不落盘 grep）在同一次会话里跑完过。
 

@@ -184,7 +184,7 @@ emo setup
 `EMO_WECHAT_ILINK_ALLOWED_TARGETS` 时，登录者本人是唯一目标，登录不会扩大可见范围；
 已配置的 allowlist 也不会被登录扩大。direct text 之外的事件、群聊和媒体均 fail closed，
 出站走 `prepare_send` + 单次 approval。token、context token 和正文不落盘、不进日志或 argv；
-停机、过期、撤销和未知 delivery 均不自动重试。扫码登录本身是 beta，真实账号扫码与 A/B
+停机、过期、撤销和未知 delivery 均不自动重试。扫码登录本身是 beta，真实账号双账号
 收发验证仍待执行，详见
 [微信 iLink 子系统](docs/subsystems/emo-channel-wechat-ilink.md)。企业微信 `wecom`
 仍通过其独立官方插件收发。

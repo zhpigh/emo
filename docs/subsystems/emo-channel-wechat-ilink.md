@@ -137,7 +137,8 @@ payload 中。这些都不是微信真实收发证据，也不证明真实扫码
 1 条（官方接口返回 `ret=0` 并给出官方 `message_id` 7536260470308028168，22 字节；emo 将其
 记为 `sent`）。合计入站 3 条、出站 1 条，但**分属两次独立扫码登录会话**。**往返闭环仍未验证**
 —— 那次出站没有拿到对方的回执，且没有任何单次会话覆盖过完整的进出互换。四行记录的
-`sender_hash` 全同（= `sha256(conversation_id)`），**只有一个账号参与**，不是双账号往返。完整记录见
+`sender_hash` 全同（per-sender 的 `sha256(from_user_id)`，而入站时它与 `conversation_id` 取的是
+同一个值），**只有一个账号参与**，不是双账号往返。完整记录见
 [微信真实收发验收清单](../channels/wechat-real-account-acceptance.md)。
 beta 接口变更、账号资格、地区/灰度、速率限制和真实 delivery 语义仍是显式风险。
 
