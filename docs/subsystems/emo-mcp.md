@@ -111,7 +111,7 @@ of the exact channel, destination, and body before `send_message`.
 All shared tools execute through `emo-api`, so their normalization and error
 codes match the CLI. `wait_messages` and `cancel_wait` use the same bounded
 daemon-side waiter registry described in
-[ADR 0011](../adr/0011-shared-access-layer.md); the MCP server does not poll.
+[ADR 0018](../adr/0018-shared-access-layer.md); the MCP server does not poll.
 
 No tool accepts credentials or exposes the capability token. No tool writes
 message bodies to disk.
