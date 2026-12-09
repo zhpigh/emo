@@ -227,8 +227,9 @@ fn adr_files_by_number(
     let mut files_by_number: BTreeMap<u64, Vec<String>> = BTreeMap::new();
     let mut unnumbered = Vec::new();
     for relative in relative_paths {
-        let Some(name) = relative.rsplit('/').next() else {
-            continue;
+        let name = match relative.rsplit_once('/') {
+            Some((_, name)) => name,
+            None => relative.as_str(),
         };
         let Some(number) = adr_number_of(name) else {
             unnumbered.push(relative);
@@ -239,22 +240,42 @@ fn adr_files_by_number(
     (files_by_number, unnumbered)
 }
 
-/// The ADR number collisions in `files_by_number`.
+/// Every ADR-number violation under `directory`.
 ///
-/// A number shared by more than one file is a collision. There is no
-/// exemption list: every ADR number must be unique.
-fn adr_number_collisions(files_by_number: &BTreeMap<u64, Vec<String>>) -> Vec<String> {
-    files_by_number
-        .iter()
-        .filter(|(_, files)| files.len() > 1)
-        .map(|(number, files)| {
-            format!(
-                "ADR number {number:04} is shared by {} files: {}",
-                files.len(),
-                files.join(", ")
-            )
-        })
-        .collect()
+/// `label` prefixes the paths in the messages so a reader can open the file
+/// the message names. The rules are:
+///
+/// - a number shared by more than one file is a collision. There is no
+///   allow-list of duplicated numbers, so every ADR number must be unique;
+/// - a markdown file whose name carries no ADR number is a violation, not a
+///   silently skipped file.
+///
+/// This is the single judgment used by the guard test and by its negative
+/// control, so a change that relaxes either rule is caught by the control.
+fn adr_violations(directory: &Path, label: &str) -> Vec<String> {
+    let (files_by_number, unnumbered) = adr_files_by_number(adr_relative_paths(directory));
+
+    let mut violations = Vec::new();
+    for relative in &unnumbered {
+        violations.push(format!(
+            "{label}/{relative} is not named after an ADR number; rename it to <number>-<slug>.md"
+        ));
+    }
+    for (number, files) in &files_by_number {
+        if files.len() < 2 {
+            continue;
+        }
+        let named = files
+            .iter()
+            .map(|relative| format!("{label}/{relative}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        violations.push(format!(
+            "ADR number {number:04} is shared by {} files: {named}",
+            files.len()
+        ));
+    }
+    violations
 }
 
 #[test]
@@ -265,19 +286,11 @@ fn adr_numbers_are_unique() {
     // The contract is uniqueness only: the numbers need not be contiguous and
     // no particular number needs to exist. There is no allow-list of
     // duplicated numbers, so every ADR number must be unique.
-    let (files_by_number, unnumbered) = adr_files_by_number(adr_relative_paths(&directory));
-
-    let mut violations = Vec::new();
-    for relative in &unnumbered {
-        violations.push(format!(
-            "{relative} is not named after an ADR number; rename it to <number>-<slug>.md"
-        ));
-    }
-    violations.extend(adr_number_collisions(&files_by_number));
+    let violations = adr_violations(&directory, "docs/adr");
 
     assert!(
         violations.is_empty(),
-        "duplicate ADR numbers in docs/adr:\n  {}\n\
+        "ADR number contract violations under docs/adr:\n  {}\n\
          Fix the collision by renumbering one of the files, then update every \
          reference to its old path.",
         violations.join("\n  ")
@@ -285,69 +298,76 @@ fn adr_numbers_are_unique() {
 }
 
 #[test]
-fn adr_number_collisions_negative_control() {
-    // These controls exercise the same decision logic as
-    // `adr_numbers_are_unique` on a synthetic file set. The real tree is
-    // clean, so without these controls a guard that stops detecting
-    // collisions would still pass.
-    //
-    // Two files sharing a number are a collision.
-    let (grouped, unnumbered) = adr_files_by_number([
-        "0020-alpha.md".to_owned(),
-        "0020-beta.md".to_owned(),
-    ]);
-    assert!(unnumbered.is_empty(), "unnumbered: {unnumbered:?}");
-    let collisions = adr_number_collisions(&grouped);
+fn adr_number_uniqueness_negative_control() {
+    // This control drives the same `adr_violations` judgment that
+    // `adr_numbers_are_unique` drives, on a synthetic directory. The real tree
+    // is clean, so without this control a guard that stops detecting
+    // collisions — or one that hides them behind an allow-list — would still
+    // pass.
+    let directory = tempfile::tempdir().unwrap();
+    let label = directory.path().display().to_string();
+
+    // A tree that only breaks uniqueness: two files share a number, and every
+    // other file is well numbered.
+    fs::write(directory.path().join("0020-alpha.md"), "# alpha\n").unwrap();
+    fs::write(directory.path().join("0020-beta.md"), "# beta\n").unwrap();
+    fs::write(directory.path().join("0021-gamma.md"), "# gamma\n").unwrap();
+
+    let violations = adr_violations(directory.path(), &label);
     assert_eq!(
-        collisions.len(),
+        violations.len(),
         1,
-        "two files sharing a number must be reported: {collisions:?}"
+        "exactly one violation must be reported: {violations:?}"
     );
+    let violation = &violations[0];
     assert!(
-        collisions[0].contains("0020-alpha.md") && collisions[0].contains("0020-beta.md"),
-        "the collision must name both files: {collisions:?}"
+        violation.contains("0020"),
+        "the violation must name the duplicated number: {violations:?}"
+    );
+    for expected in ["0020-alpha.md", "0020-beta.md"] {
+        assert!(
+            violation.contains(expected),
+            "the violation must name {expected}: {violations:?}"
+        );
+    }
+    assert!(
+        !violation.contains("0021-gamma.md"),
+        "a uniquely numbered file must not be reported: {violations:?}"
+    );
+    // The message carries the file path, so a reader can open the file.
+    assert!(
+        violation.contains(&label),
+        "the violation must carry the file path: {violations:?}"
     );
 
-    // Different numbers are not a collision.
-    let (grouped, _) = adr_files_by_number(["0020-alpha.md".to_owned(), "0021-beta.md".to_owned()]);
+    // The same tree without the duplicate is clean, so the control above
+    // fails for the duplicate alone and the judgment is not vacuously red.
+    fs::remove_file(directory.path().join("0020-beta.md")).unwrap();
+    let violations = adr_violations(directory.path(), &label);
     assert!(
-        adr_number_collisions(&grouped).is_empty(),
-        "different numbers must not be reported: {grouped:?}"
+        violations.is_empty(),
+        "a tree without a duplicate must be clean: {violations:?}"
     );
+}
 
-    // A single file is never a collision.
-    let (grouped, _) = adr_files_by_number(["0020-alpha.md".to_owned()]);
-    assert!(
-        adr_number_collisions(&grouped).is_empty(),
-        "a single file must not be reported: {grouped:?}"
-    );
+#[test]
+fn adr_unnumbered_file_is_a_violation() {
+    // A markdown file under docs/adr that carries no ADR number is reported
+    // rather than skipped: an ADR cannot escape the uniqueness contract by
+    // being renamed out of the numeric form.
+    let directory = tempfile::tempdir().unwrap();
+    let label = directory.path().display().to_string();
+    fs::write(directory.path().join("readme.md"), "# readme\n").unwrap();
 
-    // The number is compared by value, so an unpadded spelling collides with
-    // the padded one.
-    let (grouped, _) = adr_files_by_number(["0017-unified.md".to_owned(), "17-unified.md".to_owned()]);
+    let violations = adr_violations(directory.path(), &label);
     assert_eq!(
-        grouped.get(&17).map(Vec::len),
-        Some(2),
-        "0017 and 17 are the same number: {grouped:?}"
-    );
-    assert_eq!(
-        adr_number_collisions(&grouped).len(),
+        violations.len(),
         1,
-        "0017 and 17 must be reported as a collision: {grouped:?}"
+        "the unnumbered file must be reported: {violations:?}"
     );
-
-    // A file that carries no numeric prefix is a violation, not a silently
-    // skipped file: an ADR cannot escape the contract by being renamed out of
-    // the numeric form.
-    let (grouped, unnumbered) = adr_files_by_number(["readme.md".to_owned()]);
     assert!(
-        grouped.is_empty(),
-        "an unnumbered file is not an ADR group: {grouped:?}"
-    );
-    assert_eq!(
-        unnumbered,
-        vec!["readme.md".to_owned()],
-        "an unnumbered file must be reported: {unnumbered:?}"
+        violations[0].contains("readme.md") && violations[0].contains(&label),
+        "the violation must carry the file path: {violations:?}"
     );
 }
 
@@ -361,11 +381,7 @@ fn adr_directory_walk_sees_subdirectories_and_unpadded_numbers() {
 
     // An ADR in a subdirectory of docs/adr must be seen by the walk.
     fs::create_dir(directory.path().join("nested")).unwrap();
-    fs::write(
-        directory.path().join("nested/0018-nested.md"),
-        "# nested\n",
-    )
-    .unwrap();
+    fs::write(directory.path().join("nested/0018-nested.md"), "# nested\n").unwrap();
     // A top-level ADR with an unpadded number must share the group of the
     // padded spelling of the same number.
     fs::write(directory.path().join("0018-top.md"), "# top\n").unwrap();
@@ -396,15 +412,20 @@ fn adr_directory_walk_sees_subdirectories_and_unpadded_numbers() {
         "the unnumbered file must be reported: {unnumbered:?}"
     );
 
-    let collisions = adr_number_collisions(&grouped);
+    let label = directory.path().display().to_string();
+    let violations = adr_violations(directory.path(), &label);
     assert_eq!(
-        collisions.len(),
-        1,
-        "the nested collision must be reported: {collisions:?}"
+        violations.len(),
+        2,
+        "the nested collision and the unnumbered file must be reported: {violations:?}"
     );
+    let collision = violations
+        .iter()
+        .find(|violation| violation.contains("0018"))
+        .unwrap_or_else(|| panic!("the nested collision must be reported: {violations:?}"));
     assert!(
-        collisions[0].contains("nested/0018-nested.md"),
-        "the collision must name the nested file: {collisions:?}"
+        collision.contains("nested/0018-nested.md") && collision.contains("0018-top.md"),
+        "the collision must name the nested file: {violations:?}"
     );
 }
 
