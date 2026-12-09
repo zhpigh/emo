@@ -77,6 +77,31 @@ struct DeliveryRecord {
     payload_id: PayloadId,
     /// Id of the owner approval that authorizes exactly this delivery.
     approval_id: Option<ApprovalId>,
+    /// True while the one send this delivery's approval authorizes is on its
+    /// way to the platform.
+    ///
+    /// A consumed approval authorizes exactly one send. The reservation is
+    /// taken at the gate, before the adapter is called, because the check
+    /// that records the outcome runs after the side effect and cannot undo
+    /// it.
+    send_in_flight: bool,
+}
+
+/// The proof that one delivery may be handed to a channel adapter now.
+///
+/// This is the whole authorization for a send, and it is deliberately a
+/// single value rather than a set of fields the caller has to re-derive: the
+/// caller must not be able to check "approved" and forget "consumed".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendAuthorization {
+    /// The channel the delivery must be sent to.
+    pub channel: String,
+    /// The conversation the delivery must be sent to.
+    pub conversation_id: String,
+    /// The id of the owner approval that authorized this send.
+    pub approval_id: ApprovalId,
+    /// The digest the approved body must still have.
+    pub body_digest: String,
 }
 
 /// The deterministic in-memory collaboration authority.
@@ -353,6 +378,10 @@ impl CollabAuthority {
         }
         for delivery in self.deliveries.values_mut() {
             delivery.approval_id = None;
+            // A send that was in flight when the daemon stopped has an
+            // unknown outcome, and a restart drops the approval that
+            // authorized it, so no send is in flight any more.
+            delivery.send_in_flight = false;
             if delivery.status.state == DeliveryState::Approved {
                 delivery.status.state = DeliveryState::Proposed;
             }
@@ -452,6 +481,146 @@ impl CollabAuthority {
         self.deliveries
             .get(delivery_id)
             .map(|record| record.payload_id.clone())
+    }
+
+    /// Authorize one delivery to be handed to a channel adapter.
+    ///
+    /// This is the single gate in front of a send, and it is deliberately
+    /// closed: a delivery may be sent only when **all** of the following hold
+    /// at the moment of the call.
+    ///
+    /// - The delivery exists and belongs to this session.
+    /// - The delivery is in the `Approved` state and no send is already in
+    ///   flight for it.
+    /// - It carries an owner approval that the owner **consumed**. An
+    ///   approval that was granted but never consumed is not an
+    ///   authorization: the owner has not yet committed to this one send.
+    /// - That approval has not outlived its TTL.
+    /// - The body the delivery would carry still has the digest the approval
+    ///   is bound to.
+    ///
+    /// The last two checks are here, not in the record path, because the
+    /// record path runs **after** the adapter has already been called. A
+    /// check that only runs after the send is not a gate on the send.
+    ///
+    /// The returned value carries the destination and the bound digest, so
+    /// the caller can verify the body it is about to send against the same
+    /// digest the owner approved, without re-deriving the grant.
+    ///
+    /// This check does not reserve anything. The caller uses it to fail fast
+    /// on the authorization question, and then calls [`Self::claim_send`]
+    /// immediately before the adapter is called.
+    pub fn authorize_send(
+        &mut self,
+        actor: &ActorId,
+        session_id: &SessionId,
+        delivery_id: &DeliveryId,
+        now: i64,
+    ) -> Result<SendAuthorization, CollabError> {
+        self.expire_due(now);
+        self.verify_send(actor, session_id, delivery_id, now)
+    }
+
+    /// Take the one send a delivery's approval authorizes.
+    ///
+    /// This re-runs every check [`Self::authorize_send`] runs and then
+    /// reserves the delivery's single send. The reservation is what enforces
+    /// the approval's single-use property at the point of the side effect:
+    /// two callers that race here produce one authorized send and one
+    /// refusal, not two delivered messages.
+    ///
+    /// The reservation is separate from the check so that a refusal that
+    /// happens *before* the platform is touched — a destination that is not
+    /// allowlisted, a size that is too large — does not burn the owner's
+    /// one approval. The caller takes the reservation as the last step
+    /// before the adapter call, so nothing can fail between the reservation
+    /// and the send.
+    pub fn claim_send(
+        &mut self,
+        actor: &ActorId,
+        session_id: &SessionId,
+        delivery_id: &DeliveryId,
+        now: i64,
+    ) -> Result<SendAuthorization, CollabError> {
+        self.expire_due(now);
+        let authorization = self.verify_send(actor, session_id, delivery_id, now)?;
+        if let Some(record) = self.deliveries.get_mut(delivery_id) {
+            record.send_in_flight = true;
+        }
+        Ok(authorization)
+    }
+
+    /// Every check that stands between a delivery and the platform.
+    ///
+    /// Both [`Self::authorize_send`] and [`Self::claim_send`] run exactly
+    /// these checks, so a caller cannot get one without the other.
+    fn verify_send(
+        &mut self,
+        actor: &ActorId,
+        session_id: &SessionId,
+        delivery_id: &DeliveryId,
+        now: i64,
+    ) -> Result<SendAuthorization, CollabError> {
+        self.require_active(actor)?;
+        // Only the owner may send: only the owner can approve a delivery, so
+        // an approval-bound send is an owner action.
+        self.require_owner(actor)?;
+        let record = self
+            .deliveries
+            .get(delivery_id)
+            .ok_or(CollabError::SessionNotFound)?;
+        if &record.session_id != session_id {
+            return Err(CollabError::SessionNotFound);
+        }
+        let approval_id = record
+            .approval_id
+            .clone()
+            .ok_or(CollabError::ApprovalRequired)?;
+        let grant = self
+            .grants
+            .get(&approval_id)
+            .ok_or(CollabError::ApprovalRequired)?;
+        if !grant.consumed {
+            // The owner approved the delivery but never consumed the
+            // approval. The delivery is not authorized to be sent.
+            //
+            // This is the check the delivery state cannot make on its own:
+            // "approved" is not "consumed", and the two are different
+            // decisions by the owner.
+            return Err(CollabError::ApprovalRequired);
+        }
+        if record.send_in_flight {
+            // The one send this approval authorizes is already on its way.
+            return Err(CollabError::ApprovalReplayed);
+        }
+        if record.status.state != DeliveryState::Approved {
+            // The delivery already reached an outcome, so its one authorized
+            // send is spent. A consumed approval never authorizes a second
+            // send.
+            if matches!(
+                record.status.state,
+                DeliveryState::Sent | DeliveryState::Rejected | DeliveryState::Unknown
+            ) {
+                return Err(CollabError::ApprovalReplayed);
+            }
+            return Err(CollabError::ApprovalRequired);
+        }
+        if now >= grant.expires_at {
+            return Err(CollabError::ApprovalExpired);
+        }
+        // The body that would be sent must still be the body the owner
+        // approved. A swapped body is refused here, before the adapter is
+        // called.
+        let payload_id = record.payload_id.clone();
+        if self.payload_digest(&payload_id, now)? != grant.body_digest {
+            return Err(CollabError::ApprovalBindingMismatch);
+        }
+        Ok(SendAuthorization {
+            channel: record.status.channel.clone(),
+            conversation_id: record.status.conversation_id.clone(),
+            approval_id,
+            body_digest: grant.body_digest.clone(),
+        })
     }
 
     /// Read one transient payload body owned by an actor.
@@ -935,6 +1104,7 @@ impl CollabAuthority {
                         status: status.clone(),
                         payload_id: payload_id.clone(),
                         approval_id: None,
+                        send_in_flight: false,
                     },
                 );
                 {
@@ -1157,6 +1327,9 @@ impl CollabAuthority {
                     }
                     status.validate()?;
                     delivery.status = status.clone();
+                    // The delivery reached a terminal outcome, so the one
+                    // send its approval authorized is spent.
+                    delivery.send_in_flight = false;
                     status
                 };
                 {
@@ -1787,6 +1960,284 @@ mod tests {
                 )
                 .unwrap_err(),
             CollabError::ApprovalReplayed
+        );
+    }
+
+    /// Propose a delivery, and return the owner and the delivery id.
+    fn propose_delivery(
+        authority: &mut CollabAuthority,
+        owner: &ActorId,
+    ) -> (ActorId, DeliveryId) {
+        create_session(
+            authority,
+            owner,
+            SourceRef::new("feishu", "conv-1", "msg-1"),
+        );
+        assign(authority, owner, owner);
+        authority
+            .put_payload(
+                owner,
+                payload_id("payload-out"),
+                SecretBytes::from_text("final body"),
+                1_020,
+            )
+            .unwrap();
+        authority
+            .execute(
+                &request(
+                    owner,
+                    "op-propose-delivery",
+                    CollabOperation::ProposeDelivery {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery_id("delivery-1"),
+                        payload_id: payload_id("payload-out"),
+                        channel: "feishu".into(),
+                        conversation_id: "conv-1".into(),
+                    },
+                ),
+                1_030,
+            )
+            .unwrap();
+        (owner.clone(), delivery_id("delivery-1"))
+    }
+
+    /// An approval that was granted but never consumed does not authorize a
+    /// send.
+    ///
+    /// The delivery state says `approved` in this state, so a gate that only
+    /// looks at the state lets the message through. The gate that decides
+    /// does not.
+    #[test]
+    fn an_approved_but_unconsumed_approval_does_not_authorize_a_send() {
+        let (mut authority, owner, _first, _second) = setup();
+        let (owner, delivery) = propose_delivery(&mut authority, &owner);
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-approve",
+                    CollabOperation::ApproveDelivery {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery.clone(),
+                    },
+                ),
+                1_040,
+            )
+            .unwrap();
+        // The delivery state is `approved` even though the approval was
+        // never consumed. This is the half state the gate must refuse.
+        assert_eq!(
+            authority.delivery(&delivery).unwrap().state,
+            DeliveryState::Approved
+        );
+        assert_eq!(
+            authority
+                .authorize_send(&owner, &session_id("session-1"), &delivery, 1_050)
+                .unwrap_err(),
+            CollabError::ApprovalRequired
+        );
+    }
+
+    /// A consumed approval authorizes exactly one send.
+    #[test]
+    fn a_consumed_approval_authorizes_a_send() {
+        let (mut authority, owner, _first, _second) = setup();
+        let (owner, delivery) = propose_delivery(&mut authority, &owner);
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-approve",
+                    CollabOperation::ApproveDelivery {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery.clone(),
+                    },
+                ),
+                1_040,
+            )
+            .unwrap();
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-consume",
+                    CollabOperation::ConsumeApproval {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery.clone(),
+                    },
+                ),
+                1_050,
+            )
+            .unwrap();
+        let authorization = authority
+            .authorize_send(&owner, &session_id("session-1"), &delivery, 1_060)
+            .unwrap();
+        assert_eq!(authorization.channel, "feishu");
+        assert_eq!(authorization.conversation_id, "conv-1");
+        assert_eq!(authorization.body_digest, hash_bytes(b"final body"));
+    }
+
+    /// A consumed approval that outlived its TTL does not authorize a send.
+    #[test]
+    fn an_expired_consumed_approval_does_not_authorize_a_send() {
+        let (mut authority, owner, _first, _second) = setup();
+        let (owner, delivery) = propose_delivery(&mut authority, &owner);
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-approve",
+                    CollabOperation::ApproveDelivery {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery.clone(),
+                    },
+                ),
+                1_040,
+            )
+            .unwrap();
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-consume",
+                    CollabOperation::ConsumeApproval {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery.clone(),
+                    },
+                ),
+                1_050,
+            )
+            .unwrap();
+        assert_eq!(
+            authority
+                .authorize_send(
+                    &owner,
+                    &session_id("session-1"),
+                    &delivery,
+                    1_050 + APPROVAL_TTL_MS
+                )
+                .unwrap_err(),
+            CollabError::ApprovalExpired
+        );
+    }
+
+    /// The body the delivery would carry must still be the body the owner
+    /// approved, and that is checked before the send, not after it.
+    #[test]
+    fn a_swapped_body_does_not_authorize_a_send() {
+        let (mut authority, owner, _first, _second) = setup();
+        let (owner, delivery) = propose_delivery(&mut authority, &owner);
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-approve",
+                    CollabOperation::ApproveDelivery {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery.clone(),
+                    },
+                ),
+                1_040,
+            )
+            .unwrap();
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-consume",
+                    CollabOperation::ConsumeApproval {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery.clone(),
+                    },
+                ),
+                1_050,
+            )
+            .unwrap();
+        // The payload slot's digest no longer matches the bound digest, so
+        // the gate refuses before any adapter is called.
+        authority
+            .payloads
+            .get_mut(&payload_id("payload-out"))
+            .unwrap()
+            .digest = hash_bytes(b"a different body");
+        assert_eq!(
+            authority
+                .authorize_send(&owner, &session_id("session-1"), &delivery, 1_060)
+                .unwrap_err(),
+            CollabError::ApprovalBindingMismatch
+        );
+    }
+
+    /// A Harness may not send a delivery, even with a consumed approval.
+    #[test]
+    fn a_harness_may_not_authorize_a_send() {
+        let (mut authority, owner, first, _second) = setup();
+        create_session(
+            &mut authority,
+            &owner,
+            SourceRef::new("feishu", "conv-1", "msg-1"),
+        );
+        assign(&mut authority, &owner, &first);
+        authority
+            .put_payload(
+                &owner,
+                payload_id("payload-out"),
+                SecretBytes::from_text("final body"),
+                1_020,
+            )
+            .unwrap();
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-propose-harness-delivery",
+                    CollabOperation::ProposeDelivery {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery_id("delivery-1"),
+                        payload_id: payload_id("payload-out"),
+                        channel: "feishu".into(),
+                        conversation_id: "conv-1".into(),
+                    },
+                ),
+                1_030,
+            )
+            .unwrap();
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-approve-harness-delivery",
+                    CollabOperation::ApproveDelivery {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery_id("delivery-1"),
+                    },
+                ),
+                1_040,
+            )
+            .unwrap();
+        authority
+            .execute(
+                &request(
+                    &owner,
+                    "op-consume-harness-delivery",
+                    CollabOperation::ConsumeApproval {
+                        session_id: session_id("session-1"),
+                        delivery_id: delivery_id("delivery-1"),
+                    },
+                ),
+                1_050,
+            )
+            .unwrap();
+        assert_eq!(
+            authority
+                .authorize_send(
+                    &first,
+                    &session_id("session-1"),
+                    &delivery_id("delivery-1"),
+                    1_060
+                )
+                .unwrap_err(),
+            CollabError::VisibilityDenied
         );
     }
 

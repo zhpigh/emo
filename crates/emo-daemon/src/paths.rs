@@ -40,21 +40,6 @@ impl EmoPaths {
         self.run_dir().join("webhook.sock")
     }
 
-    /// The private file that holds the local owner's collaboration
-    /// credential.
-    ///
-    /// It lives in the `0700` run directory with `0600` permissions, next to
-    /// the daemon capability. A Harness process never reads it.
-    pub fn collab_owner_credential(&self) -> PathBuf {
-        self.run_dir().join("collab-owner")
-    }
-
-    /// The private file that holds one Harness actor's collaboration
-    /// credential.
-    pub fn collab_actor_credential(&self, actor: &str) -> PathBuf {
-        self.run_dir().join(format!("collab-actor-{actor}"))
-    }
-
     pub fn lock(&self) -> PathBuf {
         self.run_dir().join("daemon.lock")
     }

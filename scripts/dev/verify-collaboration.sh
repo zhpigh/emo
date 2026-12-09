@@ -121,7 +121,16 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 [ -s "$TOKEN_FILE" ] || die "$EXIT_INVARIANT" "the daemon did not write its capability token"
-[ -S "$EMO_HOME/run/emo.sock" ] || die "$EXIT_INVARIANT" "the daemon did not bind its socket"
+
+# Wait for the socket the same way. The token appears before the socket is
+# bound, so checking the socket once right after the token is a race: the
+# daemon may still be binding it. Wait for it instead.
+SOCKET_FILE="$EMO_HOME/run/emo.sock"
+for _ in $(seq 1 100); do
+    [ -S "$SOCKET_FILE" ] && break
+    sleep 0.1
+done
+[ -S "$SOCKET_FILE" ] || die "$EXIT_INVARIANT" "the daemon did not bind its socket"
 
 # The collaboration credential directory is private. The daemon creates it
 # while it holds the home lock, so wait for it the same way the token is

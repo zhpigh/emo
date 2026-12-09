@@ -269,6 +269,47 @@ impl SessionAuthority {
         Ok(self.authority.delivery(delivery_id).cloned())
     }
 
+    /// Authorize one delivery to be sent, for the daemon's own send path.
+    ///
+    /// The reference model decides: the delivery must be approved, the owner
+    /// must have **consumed** that approval, the approval must be inside its
+    /// TTL, and the body must still carry the digest the approval is bound
+    /// to. The daemon does not re-derive any of that, because a check that
+    /// the daemon performs separately is a check the daemon can forget.
+    ///
+    /// This reserves nothing. It fails fast on the authorization question so
+    /// that a later refusal — a destination that is not allowlisted, a body
+    /// that is too large — does not burn the owner's one approval.
+    ///
+    /// Only the owner may send, and the reference model enforces that too.
+    pub fn authorize_delivery_send(
+        &mut self,
+        bound: &BoundActor,
+        session_id: &SessionId,
+        delivery_id: &DeliveryId,
+    ) -> Result<emo_collab::session::SendAuthorization, CollabError> {
+        let actor = self.resolve(bound)?;
+        self.authority
+            .authorize_send(&actor, session_id, delivery_id, now_unix_ms())
+    }
+
+    /// Take the one send a delivery's approval authorizes.
+    ///
+    /// The caller calls this as the last step before the adapter is called.
+    /// It re-runs every authorization check and then reserves the send, so
+    /// the approval's single-use property is enforced at the point of the
+    /// side effect rather than after it.
+    pub fn claim_delivery_send(
+        &mut self,
+        bound: &BoundActor,
+        session_id: &SessionId,
+        delivery_id: &DeliveryId,
+    ) -> Result<emo_collab::session::SendAuthorization, CollabError> {
+        let actor = self.resolve(bound)?;
+        self.authority
+            .claim_send(&actor, session_id, delivery_id, now_unix_ms())
+    }
+
     /// Read the transient body of one delivery, for the daemon's own send
     /// path.
     ///

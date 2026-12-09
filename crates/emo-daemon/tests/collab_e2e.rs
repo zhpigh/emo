@@ -1100,3 +1100,581 @@ async fn a_collaboration_delivery_sends_to_the_resolved_allowlisted_target() {
 
     handle.shutdown().await.unwrap();
 }
+
+/// Build one delivery that is ready to be sent: a session over the Feishu
+/// conversation, a transient payload, an assigned session, and a proposed
+/// delivery to that session's own source.
+///
+/// The daemon is configured so the ordinary send path would accept the
+/// delivery: the channel is permitted and the destination is allowlisted. The
+/// only thing that stands between this delivery and the channel is the
+/// owner's approval and consumption, which is exactly what these tests are
+/// about.
+async fn delivery_ready_to_send(paths: &EmoPaths, owner_credential: &str, first_id: u64) {
+    exchange(
+        paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-create",
+                emo_collab::CollabOperation::CreateSession {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    source: emo_collab::SourceRef::new("feishu", "conv-1", "msg-1"),
+                    deadline_at: None,
+                },
+            ),
+        },
+        first_id,
+    )
+    .await;
+
+    exchange(
+        paths,
+        Command::CollabPutPayload {
+            credential: emo_core::SecretString::from_text(owner_credential),
+            payload_id: emo_collab::PayloadId::new("payload-1").unwrap(),
+            body_base64: zeroize::Zeroizing::new(
+                emo_core::SecretBytes::from_text("delivery body")
+                    .to_base64_zeroizing()
+                    .to_string(),
+            ),
+        },
+        first_id + 1,
+    )
+    .await;
+
+    exchange(
+        paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-assign",
+                emo_collab::CollabOperation::Assign {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    actor: emo_collab::ActorId::new("actor-owner").unwrap(),
+                },
+            ),
+        },
+        first_id + 2,
+    )
+    .await;
+
+    exchange(
+        paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-delivery",
+                emo_collab::CollabOperation::ProposeDelivery {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    delivery_id: emo_collab::DeliveryId::new("delivery-1").unwrap(),
+                    payload_id: emo_collab::PayloadId::new("payload-1").unwrap(),
+                    channel: "feishu".into(),
+                    conversation_id: "conv-1".into(),
+                },
+            ),
+        },
+        first_id + 3,
+    )
+    .await;
+}
+
+/// The owner approves the delivery. This is NOT a consumption.
+async fn approve_only(paths: &EmoPaths, owner_credential: &str, id: u64) {
+    let approved = exchange(
+        paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-approve",
+                emo_collab::CollabOperation::ApproveDelivery {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    delivery_id: emo_collab::DeliveryId::new("delivery-1").unwrap(),
+                },
+            ),
+        },
+        id,
+    )
+    .await;
+    assert!(
+        matches!(approved, ResponseBody::Collab { .. }),
+        "approving the delivery failed: {approved:?}"
+    );
+}
+
+/// The owner consumes the approval. This is the authorization for one send.
+async fn consume_approval(paths: &EmoPaths, owner_credential: &str, id: u64) {
+    let consumed = exchange(
+        paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-consume",
+                emo_collab::CollabOperation::ConsumeApproval {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    delivery_id: emo_collab::DeliveryId::new("delivery-1").unwrap(),
+                },
+            ),
+        },
+        id,
+    )
+    .await;
+    assert!(
+        matches!(consumed, ResponseBody::Collab { .. }),
+        "consuming the approval failed: {consumed:?}"
+    );
+}
+
+/// One collaboration send over the real IPC path.
+async fn send_delivery(paths: &EmoPaths, owner_credential: &str, id: u64) -> ResponseBody {
+    exchange(
+        paths,
+        Command::CollabSend {
+            credential: emo_core::SecretString::from_text(owner_credential),
+            session_id: emo_collab::SessionId::new("session-1").unwrap(),
+            delivery_id: emo_collab::DeliveryId::new("delivery-1").unwrap(),
+        },
+        id,
+    )
+    .await
+}
+
+/// A daemon whose ordinary send path would accept a Feishu delivery to
+/// `conv-1`.
+async fn delivery_daemon(
+    temp: &tempfile::TempDir,
+) -> (EmoPaths, Arc<RecordingChannel>, emo_daemon::DaemonHandle) {
+    let paths = EmoPaths::from_home(temp.path().join("emo-home"));
+    let mut config = ServerConfig::default();
+    config.policy.allow_send = true;
+    config.policy.allowed_channels = vec!["feishu".into()];
+    config.policy.allowed_conversations = vec!["conv-1".into()];
+    let channel = RecordingChannel::new();
+    let handle = start(
+        paths.clone(),
+        config,
+        vec![channel.clone() as std::sync::Arc<dyn emo_core::Channel>],
+    )
+    .await
+    .unwrap();
+    (paths, channel, handle)
+}
+
+/// The number of messages the channel actually received.
+fn send_count(channel: &RecordingChannel) -> usize {
+    channel.sends.lock().unwrap().len()
+}
+
+/// An approval the owner granted but never consumed does not authorize a
+/// send, and the message never reaches the channel.
+///
+/// This is the negative control for the delivery authorization gate. The
+/// delivery is approved and the delivery state says so, but the owner never
+/// consumed the approval, so the owner has not committed to this one send.
+///
+/// The test asserts the **send count**, not only the response code: a
+/// refusal that arrives *after* the message already went out would satisfy
+/// a response-code assertion while still delivering the message.
+#[tokio::test]
+async fn an_approved_but_unconsumed_approval_does_not_send() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, channel, handle) = delivery_daemon(&temp).await;
+    let owner_credential = credential_for(&paths, "actor-owner");
+
+    delivery_ready_to_send(&paths, &owner_credential, 1).await;
+    approve_only(&paths, &owner_credential, 5).await;
+
+    // The owner deliberately does NOT consume the approval.
+    let refused = send_delivery(&paths, &owner_credential, 6).await;
+    match refused {
+        ResponseBody::Error { code, .. } => assert_eq!(
+            code, "approval_required",
+            "an approved but unconsumed approval must not authorize a send"
+        ),
+        other => panic!("an unconsumed approval was accepted: {other:?}"),
+    }
+
+    assert_eq!(
+        send_count(&channel),
+        0,
+        "the message was sent despite the unconsumed approval"
+    );
+
+    handle.shutdown().await.unwrap();
+}
+
+/// Two sends of an unconsumed approval are both refused, and the channel
+/// receives nothing.
+///
+/// This is the repetition half of the control above. Before the fix, the
+/// first send delivered the message and reported a failure afterwards, and
+/// the delivery stayed in the approved state, so a second send delivered a
+/// second copy.
+#[tokio::test]
+async fn an_unconsumed_approval_cannot_be_sent_twice() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, channel, handle) = delivery_daemon(&temp).await;
+    let owner_credential = credential_for(&paths, "actor-owner");
+
+    delivery_ready_to_send(&paths, &owner_credential, 1).await;
+    approve_only(&paths, &owner_credential, 5).await;
+
+    for (index, id) in [6_u64, 7].into_iter().enumerate() {
+        let refused = send_delivery(&paths, &owner_credential, id).await;
+        match refused {
+            ResponseBody::Error { code, .. } => assert_eq!(
+                code, "approval_required",
+                "send {index} of an unconsumed approval must be refused"
+            ),
+            other => panic!("send {index} of an unconsumed approval was accepted: {other:?}"),
+        }
+    }
+
+    assert_eq!(
+        send_count(&channel),
+        0,
+        "the channel received a message for an unconsumed approval"
+    );
+
+    handle.shutdown().await.unwrap();
+}
+
+/// A consumed approval sends the delivery exactly once.
+///
+/// This is the positive half of the controls above: it catches an
+/// over-broad fix that blocks the legitimate path along with the bypass.
+#[tokio::test]
+async fn a_consumed_approval_sends_the_delivery_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, channel, handle) = delivery_daemon(&temp).await;
+    let owner_credential = credential_for(&paths, "actor-owner");
+
+    delivery_ready_to_send(&paths, &owner_credential, 1).await;
+    approve_only(&paths, &owner_credential, 5).await;
+    consume_approval(&paths, &owner_credential, 6).await;
+
+    let delivered = send_delivery(&paths, &owner_credential, 7).await;
+    match delivered {
+        ResponseBody::CollabDelivered { status } => {
+            assert_eq!(status.state, emo_collab::DeliveryState::Sent);
+            assert!(
+                status.sent_ref.is_some(),
+                "a sent delivery carries a reference"
+            );
+        }
+        other => panic!("the delivery was not sent: {other:?}"),
+    }
+
+    assert_eq!(send_count(&channel), 1, "exactly one message was sent");
+    let sends = channel.sends.lock().unwrap().clone();
+    let (_, conversation_id, digest) = &sends[0];
+    assert_eq!(conversation_id, "conv-1");
+    assert_eq!(
+        digest,
+        &emo_core::hash_bytes(b"delivery body"),
+        "the channel received the body, and only its digest was recorded"
+    );
+
+    handle.shutdown().await.unwrap();
+}
+
+/// One consumed approval authorizes exactly one send.
+///
+/// The second send of the same delivery is refused, and the channel still
+/// holds exactly one message.
+#[tokio::test]
+async fn a_consumed_approval_cannot_be_sent_twice() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, channel, handle) = delivery_daemon(&temp).await;
+    let owner_credential = credential_for(&paths, "actor-owner");
+
+    delivery_ready_to_send(&paths, &owner_credential, 1).await;
+    approve_only(&paths, &owner_credential, 5).await;
+    consume_approval(&paths, &owner_credential, 6).await;
+
+    let delivered = send_delivery(&paths, &owner_credential, 7).await;
+    assert!(
+        matches!(delivered, ResponseBody::CollabDelivered { .. }),
+        "the first send failed: {delivered:?}"
+    );
+    assert_eq!(send_count(&channel), 1, "exactly one message was sent");
+
+    // The same consumed approval does not authorize a second send.
+    let refused = send_delivery(&paths, &owner_credential, 8).await;
+    match refused {
+        ResponseBody::Error { code, .. } => assert_eq!(
+            code, "approval_replayed",
+            "a consumed approval must not authorize a second send"
+        ),
+        other => panic!("a second send was accepted: {other:?}"),
+    }
+    assert_eq!(
+        send_count(&channel),
+        1,
+        "the channel received a second message for one approval"
+    );
+
+    handle.shutdown().await.unwrap();
+}
+
+/// A delivery whose destination cannot be resolved is refused, and the
+/// channel receives nothing.
+///
+/// The collaboration send path resolves an opaque conversation reference
+/// through the daemon's own `resolve_destination` before it applies the
+/// conversation allowlist. When that resolution fails — a WhatsApp contact
+/// reference with no configured inbound, say — the send is refused. The
+/// refusal must happen before the adapter is called: falling back to the
+/// opaque reference would send the message to an unverified target.
+#[tokio::test]
+async fn an_unresolvable_destination_is_refused_without_sending() {
+    const OPAQUE_REF: &str = "contact-opaque-deadbeef";
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo-home"));
+
+    let mut config = ServerConfig::default();
+    config.policy.allow_send = true;
+    config.policy.allowed_channels = vec!["whatsapp".into()];
+    // The allowlist names the opaque reference itself. A path that fell back
+    // to the opaque reference when resolution failed would find it here and
+    // send, so this allowlist makes the difference observable.
+    config.policy.allowed_conversations = vec![OPAQUE_REF.into()];
+
+    let channel = RecordingChannel::with_id("whatsapp");
+    let handle = start(
+        paths.clone(),
+        config,
+        vec![channel.clone() as std::sync::Arc<dyn emo_core::Channel>],
+    )
+    .await
+    .unwrap();
+
+    let owner_credential = credential_for(&paths, "actor-owner");
+
+    exchange(
+        &paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(&owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-create",
+                emo_collab::CollabOperation::CreateSession {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    source: emo_collab::SourceRef::new("whatsapp", OPAQUE_REF, "msg-1"),
+                    deadline_at: None,
+                },
+            ),
+        },
+        1,
+    )
+    .await;
+
+    exchange(
+        &paths,
+        Command::CollabPutPayload {
+            credential: emo_core::SecretString::from_text(&owner_credential),
+            payload_id: emo_collab::PayloadId::new("payload-1").unwrap(),
+            body_base64: zeroize::Zeroizing::new(
+                emo_core::SecretBytes::from_text("delivery body")
+                    .to_base64_zeroizing()
+                    .to_string(),
+            ),
+        },
+        2,
+    )
+    .await;
+
+    exchange(
+        &paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(&owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-assign",
+                emo_collab::CollabOperation::Assign {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    actor: emo_collab::ActorId::new("actor-owner").unwrap(),
+                },
+            ),
+        },
+        3,
+    )
+    .await;
+
+    exchange(
+        &paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(&owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-delivery",
+                emo_collab::CollabOperation::ProposeDelivery {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    delivery_id: emo_collab::DeliveryId::new("delivery-1").unwrap(),
+                    payload_id: emo_collab::PayloadId::new("payload-1").unwrap(),
+                    channel: "whatsapp".into(),
+                    conversation_id: OPAQUE_REF.into(),
+                },
+            ),
+        },
+        4,
+    )
+    .await;
+
+    approve_only(&paths, &owner_credential, 5).await;
+    consume_approval(&paths, &owner_credential, 6).await;
+
+    // The WhatsApp inbound is not configured, so the reference cannot be
+    // resolved to a canonical target.
+    let refused = send_delivery(&paths, &owner_credential, 7).await;
+    match refused {
+        ResponseBody::Error { code, .. } => assert_eq!(
+            code, "not_permitted",
+            "a delivery to an unresolvable destination must be refused"
+        ),
+        other => panic!("an unresolvable delivery was accepted: {other:?}"),
+    }
+
+    assert_eq!(
+        send_count(&channel),
+        0,
+        "the message was sent to an unverified destination"
+    );
+
+    handle.shutdown().await.unwrap();
+}
+
+/// A channel whose send takes long enough for a second send to overlap it.
+///
+/// The delay is what makes the window between "the approval is claimed" and
+/// "the platform recorded the outcome" observable.
+#[derive(Debug)]
+struct SlowChannel {
+    inner: Arc<RecordingChannel>,
+}
+
+#[async_trait::async_trait]
+impl emo_core::EventSource for SlowChannel {
+    fn id(&self) -> &str {
+        &self.inner.id
+    }
+
+    async fn next_event(&self) -> Option<InboundMessage> {
+        self.inner.next_event().await
+    }
+}
+
+#[async_trait::async_trait]
+impl emo_core::ChannelSender for SlowChannel {
+    async fn send_text(
+        &self,
+        conversation_id: &str,
+        text: &SecretBytes,
+        reply_to: Option<&str>,
+    ) -> emo_core::EmoResult<SentRef> {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        self.inner.send_text(conversation_id, text, reply_to).await
+    }
+
+    async fn send_file(
+        &self,
+        conversation_id: &str,
+        file_name: &str,
+        bytes: &SecretBytes,
+        reply_to: Option<&str>,
+    ) -> emo_core::EmoResult<SentRef> {
+        self.inner
+            .send_file(conversation_id, file_name, bytes, reply_to)
+            .await
+    }
+
+    async fn download_file(
+        &self,
+        attachment: &emo_core::AttachmentRef,
+        destination: &std::path::Path,
+    ) -> emo_core::EmoResult<u64> {
+        self.inner.download_file(attachment, destination).await
+    }
+}
+
+impl emo_core::Channel for SlowChannel {
+    fn info(&self) -> ChannelInfo {
+        self.inner.info()
+    }
+}
+
+/// Two concurrent sends of one consumed approval deliver exactly one message.
+///
+/// The approval's single-use property has to hold at the point of the side
+/// effect, not after it. The daemon takes the delivery's one send under the
+/// authority lock immediately before it calls the adapter, so the second
+/// caller sees the reservation and is refused.
+#[tokio::test]
+async fn one_consumed_approval_delivers_one_message_under_concurrency() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo-home"));
+
+    let mut config = ServerConfig::default();
+    config.policy.allow_send = true;
+    config.policy.allowed_channels = vec!["feishu".into()];
+    config.policy.allowed_conversations = vec!["conv-1".into()];
+
+    let inner = RecordingChannel::new();
+    let channel = Arc::new(SlowChannel {
+        inner: inner.clone(),
+    });
+    let handle = start(
+        paths.clone(),
+        config,
+        vec![channel.clone() as std::sync::Arc<dyn emo_core::Channel>],
+    )
+    .await
+    .unwrap();
+
+    let owner_credential = credential_for(&paths, "actor-owner");
+
+    delivery_ready_to_send(&paths, &owner_credential, 1).await;
+    approve_only(&paths, &owner_credential, 5).await;
+    consume_approval(&paths, &owner_credential, 6).await;
+
+    // Two sends of the same delivery, at the same time, over two
+    // connections.
+    let first_credential = owner_credential.clone();
+    let second_credential = owner_credential.clone();
+    let first_paths = paths.clone();
+    let second_paths = paths.clone();
+    let (first, second) = tokio::join!(
+        tokio::spawn(async move {
+            send_delivery(&first_paths, &first_credential, 7).await
+        }),
+        tokio::spawn(async move {
+            send_delivery(&second_paths, &second_credential, 8).await
+        }),
+    );
+    let first = first.expect("the first send task finished");
+    let second = second.expect("the second send task finished");
+
+    // Exactly one of them delivered.
+    let delivered = [matches!(first, ResponseBody::CollabDelivered { .. })
+        || matches!(second, ResponseBody::CollabDelivered { .. })];
+    assert_eq!(
+        delivered.iter().filter(|sent| **sent).count(),
+        1,
+        "exactly one concurrent send may deliver: {first:?} / {second:?}"
+    );
+
+    // And exactly one message reached the channel.
+    assert_eq!(
+        send_count(&inner),
+        1,
+        "one approval must never deliver two messages"
+    );
+
+    handle.shutdown().await.unwrap();
+}

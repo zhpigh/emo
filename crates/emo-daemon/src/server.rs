@@ -2092,15 +2092,23 @@ async fn collab_send_response(
             );
         };
         let bound = bound_actor(&authority, &actor);
-        let status = match authority.delivery(&bound, delivery_id) {
-            Ok(Some(status)) => status,
-            Ok(None) => {
-                return Response::error(
-                    id,
-                    "session_not_found",
-                    "the collaboration delivery is unknown",
-                );
-            }
+        // The single gate in front of the send. The reference model decides,
+        // and it decides on the *whole* authorization: the delivery is
+        // approved, the owner consumed that approval, the approval is inside
+        // its TTL, and the body still carries the digest the approval is
+        // bound to.
+        //
+        // Checking only the delivery state here would be the bug this
+        // replaces: "approved" is not "consumed", so an approval the owner
+        // granted but never consumed would pass the gate and the message
+        // would still go out.
+        //
+        // This phase reserves nothing, so a refusal further down — a
+        // destination that is not allowlisted, a body that is too large —
+        // does not burn the owner's one approval.
+        let authorization = match authority.authorize_delivery_send(&bound, session_id, delivery_id)
+        {
+            Ok(authorization) => authorization,
             Err(error) => {
                 return Response::error(
                     id,
@@ -2109,15 +2117,8 @@ async fn collab_send_response(
                 );
             }
         };
-        if status.state != emo_collab::DeliveryState::Approved {
-            return Response::error(
-                id,
-                "approval_required",
-                "the collaboration delivery has no consumed owner approval",
-            );
-        }
-        let channel_id = status.channel.clone();
-        let conversation_id = status.conversation_id.clone();
+        let channel_id = authorization.channel.clone();
+        let conversation_id = authorization.conversation_id.clone();
         let body = match authority.read_delivery_body(&bound, session_id, delivery_id) {
             Ok(body) => body,
             Err(error) => {
@@ -2128,6 +2129,16 @@ async fn collab_send_response(
                 );
             }
         };
+        // Bind the bytes that are about to be sent, not just the payload
+        // slot's recorded digest. This is the last moment at which the body
+        // can still be refused.
+        if emo_core::hash_bytes(body.as_bytes()) != authorization.body_digest {
+            return Response::error(
+                id,
+                "approval_binding_mismatch",
+                "the owner approval does not bind this operation",
+            );
+        }
         (bound, channel_id, conversation_id, body)
     };
 
@@ -2178,6 +2189,25 @@ async fn collab_send_response(
         .check_and_record(shared.policy.rate, now)
     {
         return Response::error(id, "budget_exceeded", error.to_string());
+    }
+    // Take the delivery's one authorized send. This is the last step before
+    // the adapter is called, and it re-runs every authorization check: the
+    // owner consumed the approval, the approval is inside its TTL, and the
+    // body still matches the digest the owner approved.
+    //
+    // Taking the reservation here, rather than relying on the record path
+    // after the send, is what makes an approval single-use at the point of
+    // the side effect. Two callers that race here produce one delivered
+    // message and one refusal.
+    {
+        let mut authority = shared.collab.lock().unwrap();
+        if let Err(error) = authority.claim_delivery_send(&bound, session_id, delivery_id) {
+            return Response::error(
+                id,
+                collab_error_code(&error),
+                collab_error_message(&error),
+            );
+        }
     }
     let sent = match channel.send_text(&conversation_id, &body, None).await {
         Ok(sent) => sent,
