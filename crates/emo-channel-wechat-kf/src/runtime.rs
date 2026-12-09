@@ -189,19 +189,29 @@ pub(crate) async fn pull_once(
             events.push(event);
         }
     }
+    // People whose official window has closed are dropped, so the registry
+    // really does forget them rather than only refusing to answer them.
+    state.expire();
     Ok(events)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::{SendResult, SyncedPage, TransportError};
+    use crate::transport::{SendResult, SyncedMessage, SyncedPage, TransportError};
     use async_trait::async_trait;
     use zeroize::Zeroizing;
 
     /// A transport that serves one fixed page.
     struct FakeTransport {
         pages: std::sync::Mutex<Vec<SyncedPage>>,
+    }
+
+    /// The fixture transport, as the trait object the pull takes.
+    fn shared_transport(pages: Vec<SyncedPage>) -> Arc<dyn crate::transport::WeChatKfTransport> {
+        Arc::new(FakeTransport {
+            pages: std::sync::Mutex::new(pages),
+        })
     }
 
     #[async_trait]
@@ -246,6 +256,83 @@ mod tests {
             "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
             "wkSYNTHETIC",
         )
+    }
+
+    /// The registry must really forget a person whose window has closed.
+    ///
+    /// `expire` had no production caller, so the mapping was only ever
+    /// evicted by the 4096-person bound. The docs claimed the registry
+    /// expires with the 48-hour window; nothing enforced it.
+    #[tokio::test]
+    async fn a_pull_forgets_the_people_whose_window_has_closed() {
+        // A customer write from well beyond the 48-hour window. The message
+        // is still delivered to the AI — it is only the *reply* the window
+        // refuses — but the mapping must not be kept alive.
+        let old =
+            emo_core::now_unix_ms() / 1_000 - crate::identity::CUSTOMER_WINDOW_MS / 1_000 - 60;
+        let transport = shared_transport(vec![SyncedPage {
+            messages: vec![SyncedMessage {
+                msgid: "msg-1".into(),
+                open_kfid: "wkSYNTHETIC".into(),
+                external_userid: "wm1".into(),
+                send_time: old,
+                origin: 3,
+                servicer_userid: None,
+                msgtype: "text".into(),
+                text: Some("hello".into()),
+            }],
+            next_cursor: None,
+            has_more: false,
+        }]);
+        let state = KfState::new(b"synthetic-secret".to_vec(), "kf-main");
+        let events = pull_once(
+            &transport,
+            &state,
+            "wkSYNTHETIC",
+            "synthetic-callback-token",
+            None,
+            "kf-main",
+        )
+        .await
+        .expect("the pull must succeed");
+        // The message still reaches the AI.
+        assert_eq!(events.len(), 1);
+        // But the mapping is gone: the pull expired it.
+        assert_eq!(state.tracked_people(), 0);
+    }
+
+    /// A person whose window is still open must survive a pull.
+    ///
+    /// The negative counterpart of the test above: `expire` must not drop a
+    /// live mapping, or every real customer would be forgotten immediately.
+    #[tokio::test]
+    async fn a_pull_keeps_the_people_whose_window_is_still_open() {
+        let transport = shared_transport(vec![SyncedPage {
+            messages: vec![SyncedMessage {
+                msgid: "msg-1".into(),
+                open_kfid: "wkSYNTHETIC".into(),
+                external_userid: "wm1".into(),
+                send_time: emo_core::now_unix_ms() / 1_000,
+                origin: 3,
+                servicer_userid: None,
+                msgtype: "text".into(),
+                text: Some("hello".into()),
+            }],
+            next_cursor: None,
+            has_more: false,
+        }]);
+        let state = KfState::new(b"synthetic-secret".to_vec(), "kf-main");
+        pull_once(
+            &transport,
+            &state,
+            "wkSYNTHETIC",
+            "synthetic-callback-token",
+            None,
+            "kf-main",
+        )
+        .await
+        .expect("the pull must succeed");
+        assert_eq!(state.tracked_people(), 1);
     }
 
     #[test]

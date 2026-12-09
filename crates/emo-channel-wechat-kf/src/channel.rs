@@ -372,6 +372,13 @@ impl WeChatKfChannel {
         }
         // The official window and allowance are checked fail-closed before
         // any request is made. A refusal never reaches the transport.
+        //
+        // The registry is expired first, so the check runs against a state
+        // that has already forgotten the people whose window closed. Without
+        // this, a mapping that outlived its window would still be *refused*
+        // by the check but would stay in memory, and the docs' claim that the
+        // registry expires with the window would not hold.
+        self.state.expire();
         self.state
             .check_send(&person_ref)
             .map_err(|refusal| EmoError::Channel(refusal.message().to_owned()))?;
