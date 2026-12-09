@@ -32,17 +32,32 @@ event`.
 
 ## Executing a freshly copied binary
 
-- **Seen 2×** on hosted Linux CI (runs 47997895184 and 48104492992, both on
-  `ubuntu-latest`): `crates/emo-cli/tests/setup_binary.rs` failed at the
-  `Command::output()` unwrap with `ETXTBSY` ("Text file busy") right after
-  `std::fs::copy` put the `emo` binary on disk. Linux refuses to `exec` an
-  inode whose write count is still above zero, and the write descriptor taken
-  by the copy is released in the deferred `fput`, which is not ordered against
-  the following spawn, so the copy and the exec can overlap.
-  To put a binary on disk for execution, copy it to a sibling staging path and
-  `rename` it onto the final name: the rename publishes an inode that is
-  already fully written and no longer held open for writing. Never rely on a
-  retry, a sleep, or on ignoring `ETXTBSY`.
+- **Seen 3×** on hosted Linux CI (runs 47997895184, 48104492992, and 48209187459;
+  three runs, four `ubuntu-latest` job occurrences): `crates/emo-cli/tests/setup_binary.rs`
+  failed at the `Command::output()` unwrap with `ETXTBSY` ("Text file busy")
+  right after the `emo` binary was put on disk with `std::fs::copy`. The job id
+  is what pins an occurrence down: run 47997895184 jobs 147245629156 and
+  147245629210, run 48104492992 job 147612422508, and run 48209187459 job
+  147980754408.
+  Two of those runs were re-run afterwards, so their final conclusions read as
+  something else: run 48104492992 ended `cancelled` (the macOS FFI job was
+  cancelled, the re-run completion gate passed), and run 48209187459's second
+  attempt failed on the checkout identity assertion rather than on this test.
+  `gh run view <run> --log-failed` serves only a run's latest attempt, so on
+  those two runs it reports no `ETXTBSY` at all; the job ids above are the
+  reliable pointer.
+  The kernel rule behind that error is confirmed by a positive control: Linux
+  refuses to `exec` a file whose inode still has an open writer.
+  The exact mechanism that makes the failure intermittent was not isolated. An
+  independent stress measurement on real Linux could not tell the
+  copy-onto-the-final-path form and the copy-to-a-staging-path-then-`rename`
+  form apart, so `rename` is not known to remove the race, and the earlier
+  claim that the rename publishes an inode that is no longer held open for
+  writing is not established by that measurement.
+  The staging-then-`rename` form is kept because it has not been shown to be
+  worse than copying straight onto the final path, which makes it the
+  conservative shape while the mechanism is unknown; it is not a proven fix.
+  Never rely on a retry, a sleep, or on ignoring `ETXTBSY`.
 
 ## Test readiness
 
