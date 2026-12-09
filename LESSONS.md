@@ -32,28 +32,69 @@ event`.
 
 ## Executing a freshly copied binary
 
-- **Seen 3×** on hosted Linux CI (runs 47997895184 job 147245629210,
-  48104492992 job 147612422508, and 48209187459 job 147980754408): the
-  `crates/emo-cli/tests/setup_binary.rs` test that copies the built `emo`
-  binary and then executes it failed at the `Command::output()` unwrap with
-  `ETXTBSY` ("Text file busy"). Linux refuses to `exec` an inode whose
-  per-inode write count is still above zero, and `close()` does not release
-  that count synchronously: it goes through `fput()`, which defers `__fput()`
-  -- the function that calls `put_write_access()` -- to task work that is not
-  ordered against the following spawn. So the copy's writer can still be
-  counted when the child `execve`s the file.
+- **Seen at least 6×** on hosted Linux CI -- six failing jobs across five runs:
+  job 147233445266 (run 47994200574), jobs 147245629156 and 147245629210
+  (run 47997895184), job 147612422508 (run 48104492992), job 147980754408
+  (run 48209187459), and job 147996628995 (run 48213872196). Each one failed
+  at `crates/emo-cli/tests/setup_binary.rs:70` with
+  `Os { code: 26, kind: ExecutableFileBusy, message: "Text file busy" }`, and
+  in every one of those six checkouts the file still had no `install_executable`
+  helper -- it was the original `std::fs::copy` straight onto the final path,
+  with line 70 the `.unwrap()` of that copy.
+  This count is a **lower bound, not a total**. The scan is exhaustive for
+  2026-12-08 00:00Z to 2026-12-09 03:00Z only. The 2026-12-05 (the day the
+  test landed) to 2026-12-08 window was **not** fully scanned: 38 logs were
+  grepped with no hits, but 77 more were never grepped. After 2026-12-09
+  03:00Z the coverage is a spot check (12 failure jobs, no hits) that does not
+  extend past 2026-12-10.
+  Finding these six needs the **attempt-scoped** job endpoint.
+  `repos/zhpigh/emo/actions/runs/<run_id>/jobs` returns only the *last*
+  attempt's jobs and silently drops earlier ones, so it undercounts. Use
+  `repos/zhpigh/emo/actions/runs/<run_id>/attempts/<n>/jobs?per_page=100`.
+  Run 48209187459 has two attempts: the plain endpoint returns attempt 2's
+  five jobs, whose one failure (job 147986064377) is **not** an `ETXTBSY`
+  case -- its log contains zero `ExecutableFileBusy`, and the "Text file
+  busy" wording in it comes from the `git clone` output naming the branch
+  `fix/setup-binary-etxtbsy`. The real `ETXTBSY` failure in that run is
+  attempt 1's job 147980754408. Match on the panic signature
+  (`kind: ExecutableFileBusy` or `Text file busy (os error 26)`), not on the
+  bare words "Text file busy".
+  Linux refuses to `exec` an inode whose per-inode write count is still above
+  zero, and `close()` does not release that count synchronously: it goes
+  through `fput()`, which defers `__fput()` -- the function that calls
+  `put_write_access()` -- to task work that is not ordered against the
+  following spawn. So the copy's writer can still be counted when the child
+  `execve`s the file.
   **Copying to a staging path and renaming it into place does not fix this.**
   A rename only changes the name; it does not change the inode's write count,
-  and the count is still released in the deferred `__fput`. Measured on real
-  ext4 at 24 threads, `copy` failed 39.8% of the time and `copy` + `rename`
-  failed 39.3% -- the same rate.
+  and the count is still released in the deferred `__fput`. Two independent
+  measurements on real ext4 agree on the relative result, and differ in the
+  absolute rate:
+  - 24 concurrent threads, 9600 attempts per shape: `copy` failed 39.8% of
+    the time and `copy` + `rename` failed 39.3% -- the same rate. (The
+    absolute percentages come from the 24-way concurrency; they are not the
+    single-threaded rate.)
+  - 24 concurrent threads, 3 rounds of 3600 attempts per shape: `copy`
+    failed 1.78% / 1.86% / 1.89%, and `copy` + `rename` failed
+    2.06% / 1.58% / 2.56% -- again the same rate, an order of magnitude
+    lower.
+
+  The two sets differ in absolute level because they are different
+  measurements of a rate that depends on machine load and concurrency; both
+  were taken on real ext4, and both show `copy` ≈ `copy` + `rename`. Treat
+  the absolute numbers as load-dependent and the relative comparison as the
+  result. A `hard_link` measured 4800 × 3 on the same ext4 setup failed
+  **0.00%** in both.
   To put a binary on disk for execution, either hard link it (no inode is
   written at all, so there is no writer to race) or, when the two paths are
   on different filesystems, copy it in a child process and wait for that
   child before executing: the child has exited and run the deferred `__fput`
   by the time `wait` returns, so the published inode has no outstanding
   writer. That is an ordering guarantee, not a retry or a sleep.
-  Never rely on a retry, a sleep, on ignoring `ETXTBSY`, or on a rename.
+  Never rely on a retry, a sleep, or on ignoring `ETXTBSY`. The `rename`
+  itself is not the hazard -- what hurts is a live writer on the published
+  path -- but do not rely on a rename either, because in the in-process copy
+  it renames an inode that still has its writer counted.
   Beware of symlinks too: on Linux `current_exe()` resolves a symlink to its
   target, which moves a sibling-binary lookup to the build directory and can
   silently change what the test verifies.

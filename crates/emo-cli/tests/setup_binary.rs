@@ -44,8 +44,11 @@ fn write_executable(path: &Path, body: &str) {
 /// content with newlines and quotes -- is copied verbatim rather than being
 /// spliced into a shell script.
 ///
-/// `/bin/sh` is used because the fixtures this publishes are `#!/bin/sh`
-/// scripts, so the test already requires a POSIX shell.
+/// The callers are two kinds. Most of them publish the shell fixtures, which
+/// do have a `#!/bin/sh` shebang and are spawned by the CLI; the rest publish
+/// the `emo` binary itself, which has no shebang but still needs `/bin/sh`
+/// here purely as a tool that writes the bytes out verbatim. `/bin/sh` is
+/// used either way, and the test already requires a POSIX shell.
 fn publish_file(path: &Path, bytes: &[u8]) {
     let staging = staging_path(path);
     let mut child = Command::new("/bin/sh")
@@ -125,9 +128,19 @@ fn initialize_store(emo_home: &Path) {
 /// process and waits for it, so the published inode has no outstanding writer
 /// either. Any other link failure falls back the same way rather than
 /// aborting the test: the fallback is race-free too, so there is nothing to
-/// gain by failing here. Copying in-process instead would leave the
-/// destination inode's write count above zero until the kernel's deferred
-/// `__fput` runs, and the following `exec` can lose that race with `ETXTBSY`.
+/// gain by failing here. The reason for the failure is not distinguished
+/// (`link()` also reports `EEXIST` when the target already exists, and fails
+/// on a read-only filesystem or without permission); today every `target`
+/// here is freshly created, so those cases are not expected to be hit.
+/// Copying in-process instead would leave the destination inode's write
+/// count above zero until the kernel's deferred `__fput` runs, and the
+/// following `exec` can lose that race with `ETXTBSY`.
+///
+/// On the hard-link path `target` and `CARGO_BIN_EXE_emo` are the *same
+/// inode*. That is why the link needs no `chmod`: cargo already produced the
+/// artifact executable. It also means a caller must only ever read `target`
+/// -- writing to it would write into cargo's build output. The fallback path
+/// publishes a separate inode and has no such constraint.
 fn install_executable(source: &Path, target: &Path) {
     if std::fs::hard_link(source, target).is_ok() {
         return;
