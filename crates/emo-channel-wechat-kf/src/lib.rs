@@ -54,7 +54,7 @@ pub use config::{
     WeChatKfConfig,
 };
 pub use identity::{CUSTOMER_MESSAGE_QUOTA, CUSTOMER_WINDOW_MS, PersonRegistry, SendRefusal};
-pub use runtime::{DEFAULT_CONNECTION_ID, WeChatKfRuntime};
+pub use runtime::{DEFAULT_CONNECTION_ID, MAX_PULL_PAGES, WeChatKfRuntime};
 pub use state::{CHANNEL_ID, DISPLAY_NAME, KfState};
 pub use transport::{SyncedMessage, SyncedPage, TransportError, WeChatKfTransport};
 pub use webhook::{KfCallbackEvent, WeChatKfWebhookAdapter, register};

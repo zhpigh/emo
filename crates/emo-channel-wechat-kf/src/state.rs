@@ -14,6 +14,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use tokio::sync::Mutex as AsyncMutex;
+
 use emo_core::{EmoError, EmoResult, SecretBytes};
 use emo_webhook::{ContentScope, WebhookCapability, WebhookEnvelope, WebhookEvent, opaque_ref};
 
@@ -39,6 +41,20 @@ pub struct KfState {
     /// position the next pull continues from. The cursor is metadata only and
     /// lives in memory.
     cursors: Mutex<HashMap<String, String>>,
+    /// One pull lock per customer-service account.
+    ///
+    /// The official `sync_msg` endpoint is incremental, and the cursor is the
+    /// only record of where the next pull continues from. Two concurrent
+    /// pulls of the same account would both read the same cursor and both
+    /// advance it, so the same batch of messages could be consumed twice —
+    /// and each message consumes the official per-session allowance, so a
+    /// duplicate consumption would also spend the customer's allowance
+    /// twice.
+    ///
+    /// The lock is **per `open_kfid`**, not per connection: different
+    /// customer-service accounts pull independently and must not block one
+    /// another.
+    pull_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
 }
 
 impl KfState {
@@ -47,7 +63,20 @@ impl KfState {
             people: Mutex::new(PersonRegistry::new(secret.clone(), connection_id)),
             secret,
             cursors: Mutex::new(HashMap::new()),
+            pull_locks: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The pull lock of one customer-service account.
+    ///
+    /// The lock is created on first use and then kept, so two callers that
+    /// pull the same account always serialise on the *same* lock.
+    pub fn pull_lock(&self, open_kfid: &str) -> Arc<AsyncMutex<()>> {
+        let mut locks = self.pull_locks.lock().unwrap();
+        locks
+            .entry(open_kfid.to_owned())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
     }
 
     /// The pull cursor of one customer-service account.

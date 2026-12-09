@@ -149,6 +149,19 @@ impl std::fmt::Debug for WeChatKfRuntime {
     }
 }
 
+/// The upper bound on the pages one pull consumes.
+///
+/// The official `sync_msg` response sets `has_more` when more messages are
+/// waiting behind `next_cursor`. A single callback that only consumed one
+/// page would leave the rest on the platform until the next callback, and
+/// whether another callback arrives is not guaranteed — a gap in real-time
+/// delivery, which is this channel's whole point. The pull therefore follows
+/// `has_more` up to this bound.
+///
+/// The bound is finite on purpose: a hostile or malfunctioning platform must
+/// not be able to hold the callback open forever.
+pub const MAX_PULL_PAGES: usize = 10;
+
 /// Perform one official pull and turn the customer messages into events.
 ///
 /// This is the single implementation of the official pull. Both halves of the
@@ -170,23 +183,63 @@ pub(crate) async fn pull_once(
     cursor: Option<&str>,
     connection_id: &str,
 ) -> Result<Vec<emo_webhook::WebhookEvent>, TransportError> {
+    // One pull per customer-service account at a time.
+    //
+    // The official `sync_msg` endpoint is incremental and the cursor is the
+    // only record of where the next pull continues from. Two concurrent
+    // pulls of the same account would both read the same cursor and both
+    // advance it, so the same batch could be consumed twice — and each
+    // consumed message spends the official per-session allowance, so a
+    // duplicate consumption spends the customer's allowance twice.
+    //
+    // The lock is **per `open_kfid`**, so different customer-service accounts
+    // pull independently. A global lock would serialise every account's pull
+    // against every other one, which is a performance regression.
+    //
+    // Deadlock: this is the only lock the function holds across an await, and
+    // the state locks it takes (`people`, `cursors`, `pull_locks`) are
+    // short-lived std mutexes that are always released before the next one is
+    // taken. The daemon's other locks are not touched here. The lock order is
+    // therefore always `pull lock -> state lock`, never the reverse, so no
+    // cycle exists.
+    let pull_lock = state.pull_lock(open_kfid);
+    let _pull_guard = pull_lock.lock().await;
+
     let token = transport.access_token().await?;
-    let page = transport
-        .sync_msg(token.as_str(), cursor, callback_token, open_kfid)
-        .await?;
-    if let Some(next) = page.next_cursor.as_deref() {
-        state.set_cursor(open_kfid, next);
-    }
     let mut events = Vec::new();
-    for message in &page.messages {
-        if message.is_from_human_agent()
-            && let Some(person_ref) =
-                state.person_for_external(&message.open_kfid, &message.external_userid)
-        {
-            state.record_sent(&person_ref);
+    let mut next_cursor = cursor.map(str::to_owned);
+    for _ in 0..MAX_PULL_PAGES {
+        let page = transport
+            .sync_msg(
+                token.as_str(),
+                next_cursor.as_deref(),
+                callback_token,
+                open_kfid,
+            )
+            .await?;
+        if let Some(next) = page.next_cursor.as_deref() {
+            state.set_cursor(open_kfid, next);
         }
-        if let Some(event) = state.to_event(message, connection_id) {
-            events.push(event);
+        for message in &page.messages {
+            if message.is_from_human_agent()
+                && let Some(person_ref) =
+                    state.person_for_external(&message.open_kfid, &message.external_userid)
+            {
+                state.record_sent(&person_ref);
+            }
+            if let Some(event) = state.to_event(message, connection_id) {
+                events.push(event);
+            }
+        }
+        // The official `has_more` says another page is waiting behind
+        // `next_cursor`. Without a cursor to continue from, the loop would
+        // re-fetch the same page forever, so the pull stops there.
+        if !page.has_more {
+            break;
+        }
+        match page.next_cursor.clone() {
+            Some(next) if !next.is_empty() => next_cursor = Some(next),
+            _ => break,
         }
     }
     // People whose official window has closed are dropped, so the registry
@@ -205,6 +258,68 @@ mod tests {
     /// A transport that serves one fixed page.
     struct FakeTransport {
         pages: std::sync::Mutex<Vec<SyncedPage>>,
+    }
+
+    /// A transport that **detects overlapping pulls**.
+    ///
+    /// It counts how many pulls are inside the transport at the same time
+    /// and keeps the high-water mark. Two overlapping pulls of one account
+    /// would read the *same* cursor, because neither has advanced it yet —
+    /// that is exactly the duplicate consumption the pull lock prevents.
+    struct OverlapDetectingTransport {
+        /// The pulls currently inside the transport.
+        in_flight: std::sync::atomic::AtomicUsize,
+        /// The highest number of simultaneous pulls ever seen.
+        peak: std::sync::atomic::AtomicUsize,
+        /// How long one pull holds the transport.
+        hold_ms: u64,
+    }
+
+    impl OverlapDetectingTransport {
+        fn peak(&self) -> usize {
+            self.peak.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl WeChatKfTransport for OverlapDetectingTransport {
+        async fn access_token(&self) -> Result<Zeroizing<String>, TransportError> {
+            Ok(Zeroizing::new("synthetic-token".into()))
+        }
+
+        async fn sync_msg(
+            &self,
+            _token: &str,
+            _cursor: Option<&str>,
+            _callback_token: &str,
+            _open_kfid: &str,
+        ) -> Result<SyncedPage, TransportError> {
+            let now = self
+                .in_flight
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            self.peak
+                .fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+            // Hold the transport long enough that an overlapping pull would
+            // land inside this window.
+            tokio::time::sleep(std::time::Duration::from_millis(self.hold_ms)).await;
+            self.in_flight
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(SyncedPage::default())
+        }
+
+        async fn send_msg(
+            &self,
+            _token: &str,
+            _open_kfid: &str,
+            _external_userid: &str,
+            msgid: &str,
+            _text: &str,
+        ) -> Result<SendResult, TransportError> {
+            Ok(SendResult {
+                msgid: msgid.to_owned(),
+            })
+        }
     }
 
     /// The fixture transport, as the trait object the pull takes.
@@ -256,6 +371,217 @@ mod tests {
             "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
             "wkSYNTHETIC",
         )
+    }
+
+    /// A pull must follow the official `has_more` marker.
+    ///
+    /// Otherwise a callback only ever delivers one page and the rest waits on
+    /// the platform for a next callback that is not guaranteed to arrive —
+    /// a gap in real-time delivery, which is this channel's whole point.
+    #[tokio::test]
+    async fn a_pull_follows_has_more_until_the_platform_has_no_more_pages() {
+        let transport = shared_transport(vec![
+            SyncedPage {
+                messages: vec![SyncedMessage {
+                    msgid: "msg-1".into(),
+                    open_kfid: "wkSYNTHETIC".into(),
+                    external_userid: "wm1".into(),
+                    send_time: emo_core::now_unix_ms() / 1_000,
+                    origin: 3,
+                    servicer_userid: None,
+                    msgtype: "text".into(),
+                    text: Some("hello".into()),
+                }],
+                next_cursor: Some("cursor-1".into()),
+                has_more: true,
+            },
+            SyncedPage {
+                messages: vec![SyncedMessage {
+                    msgid: "msg-2".into(),
+                    open_kfid: "wkSYNTHETIC".into(),
+                    external_userid: "wm2".into(),
+                    send_time: emo_core::now_unix_ms() / 1_000,
+                    origin: 3,
+                    servicer_userid: None,
+                    msgtype: "text".into(),
+                    text: Some("hello".into()),
+                }],
+                next_cursor: Some("cursor-2".into()),
+                has_more: true,
+            },
+            SyncedPage {
+                messages: vec![SyncedMessage {
+                    msgid: "msg-3".into(),
+                    open_kfid: "wkSYNTHETIC".into(),
+                    external_userid: "wm3".into(),
+                    send_time: emo_core::now_unix_ms() / 1_000,
+                    origin: 3,
+                    servicer_userid: None,
+                    msgtype: "text".into(),
+                    text: Some("hello".into()),
+                }],
+                next_cursor: Some("cursor-3".into()),
+                has_more: false,
+            },
+        ]);
+        let state = KfState::new(b"synthetic-secret".to_vec(), "kf-main");
+        let events = pull_once(
+            &transport,
+            &state,
+            "wkSYNTHETIC",
+            "synthetic-callback-token",
+            None,
+            "kf-main",
+        )
+        .await
+        .expect("the pull must succeed");
+        assert_eq!(events.len(), 3, "every page must be consumed");
+        // The cursor advanced past the last page.
+        assert_eq!(state.cursor("wkSYNTHETIC").as_deref(), Some("cursor-3"));
+    }
+
+    /// The page loop is bounded, so a platform that always claims more cannot
+    /// hold the callback open forever.
+    #[tokio::test]
+    async fn the_page_loop_is_bounded() {
+        let mut pages = Vec::new();
+        for index in 0..MAX_PULL_PAGES + 5 {
+            pages.push(SyncedPage {
+                messages: vec![SyncedMessage {
+                    msgid: format!("msg-{index}"),
+                    open_kfid: "wkSYNTHETIC".into(),
+                    external_userid: format!("wm{index}"),
+                    send_time: emo_core::now_unix_ms() / 1_000,
+                    origin: 3,
+                    servicer_userid: None,
+                    msgtype: "text".into(),
+                    text: Some("hello".into()),
+                }],
+                next_cursor: Some(format!("cursor-{index}")),
+                has_more: true,
+            });
+        }
+        let transport = shared_transport(pages);
+        let state = KfState::new(b"synthetic-secret".to_vec(), "kf-main");
+        let events = pull_once(
+            &transport,
+            &state,
+            "wkSYNTHETIC",
+            "synthetic-callback-token",
+            None,
+            "kf-main",
+        )
+        .await
+        .expect("the pull must succeed");
+        assert_eq!(events.len(), MAX_PULL_PAGES);
+    }
+
+    /// A platform that claims more but offers no cursor must not loop.
+    ///
+    /// Without a cursor to continue from, following `has_more` would re-fetch
+    /// the same page forever.
+    #[tokio::test]
+    async fn a_page_without_a_cursor_ends_the_pull() {
+        let transport = shared_transport(vec![SyncedPage {
+            messages: vec![SyncedMessage {
+                msgid: "msg-1".into(),
+                open_kfid: "wkSYNTHETIC".into(),
+                external_userid: "wm1".into(),
+                send_time: emo_core::now_unix_ms() / 1_000,
+                origin: 3,
+                servicer_userid: None,
+                msgtype: "text".into(),
+                text: Some("hello".into()),
+            }],
+            next_cursor: None,
+            has_more: true,
+        }]);
+        let state = KfState::new(b"synthetic-secret".to_vec(), "kf-main");
+        let events = pull_once(
+            &transport,
+            &state,
+            "wkSYNTHETIC",
+            "synthetic-callback-token",
+            None,
+            "kf-main",
+        )
+        .await
+        .expect("the pull must succeed");
+        assert_eq!(events.len(), 1);
+    }
+
+    /// Two pulls of the **same** account must not overlap.
+    ///
+    /// The official `sync_msg` endpoint is incremental and the cursor is the
+    /// only record of where the next pull continues from. Two concurrent
+    /// pulls would both read the same cursor and both advance it, so the same
+    /// batch could be consumed twice — and each consumed message spends the
+    /// official per-session allowance, so a duplicate consumption spends the
+    /// customer's allowance twice.
+    #[tokio::test]
+    async fn two_pulls_of_the_same_account_are_serialised() {
+        let detector = Arc::new(OverlapDetectingTransport {
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+            hold_ms: 40,
+        });
+        let transport: Arc<dyn crate::transport::WeChatKfTransport> = detector.clone();
+        let state = KfState::new(b"synthetic-secret".to_vec(), "kf-main");
+
+        // The two pulls run concurrently against one account.
+        let first = pull_once(
+            &transport,
+            &state,
+            "wkSYNTHETIC",
+            "synthetic-callback-token",
+            None,
+            "kf-main",
+        );
+        let second = pull_once(
+            &transport,
+            &state,
+            "wkSYNTHETIC",
+            "synthetic-callback-token",
+            None,
+            "kf-main",
+        );
+        let (first, second) = tokio::join!(first, second);
+        first.expect("the first pull must succeed");
+        second.expect("the second pull must succeed");
+
+        // Two *overlapping* pulls would both read the same cursor, because
+        // neither had advanced it yet: the second would re-read the batch the
+        // first one is still consuming, and each consumed message spends the
+        // official per-session allowance, so the customer's allowance would
+        // be spent twice.
+        //
+        // The lock serialises them, so the transport never sees two pulls of
+        // one account at the same time.
+        assert_eq!(
+            detector.peak(),
+            1,
+            "the two pulls of one account overlapped inside the transport"
+        );
+    }
+
+    /// Two pulls of **different** accounts must not block each other.
+    ///
+    /// The lock is per `open_kfid`, not global. A global lock would
+    /// serialise every account's pull against every other one, which is a
+    /// performance regression: a deployment with several customer-service
+    /// accounts would pull them one after another.
+    #[tokio::test]
+    async fn pulls_of_different_accounts_do_not_share_a_lock() {
+        let state = KfState::new(b"synthetic-secret".to_vec(), "kf-main");
+        let first = state.pull_lock("wkFIRST");
+        let second = state.pull_lock("wkSECOND");
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "different accounts must not share a pull lock"
+        );
+        // The same account always gets the same lock.
+        let again = state.pull_lock("wkFIRST");
+        assert!(Arc::ptr_eq(&first, &again));
     }
 
     /// The registry must really forget a person whose window has closed.
