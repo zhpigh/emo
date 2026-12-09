@@ -23,6 +23,7 @@ concurrency:
   # duplicate of the very same head. The PR number keeps two PRs that share one
   # head commit in separate groups. A push event falls back to the branch ref,
   # so a newer master push still cancels the master push it supersedes.
+  # A superseded head keeps its own honest conclusion instead of vanishing.
   group: check-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha || github.ref }}
   cancel-in-progress: true
 
