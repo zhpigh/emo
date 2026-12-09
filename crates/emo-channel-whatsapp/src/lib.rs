@@ -7,6 +7,7 @@
 
 pub mod channel;
 pub mod config;
+pub mod contacts;
 pub mod inbound;
 pub mod transport;
 
@@ -15,7 +16,8 @@ pub use config::{
     DEFAULT_GRAPH_VERSION, ENV_ACCESS_TOKEN, ENV_ALLOWED_RECIPIENTS, ENV_GRAPH_VERSION,
     ENV_PHONE_NUMBER_ID, ENV_SEND_AUTHORIZED, ENV_VERIFY_TOKEN, WhatsAppConfig,
 };
-pub use inbound::WhatsAppWebhookAdapter;
+pub use contacts::{CONTACT_TTL, CUSTOMER_SERVICE_WINDOW_MS, ContactRegistry, ContactResolution};
+pub use inbound::{WhatsAppWebhookAdapter, contact_ref};
 pub use transport::{TransportError, WhatsAppTransport};
 
 /// Construct an offline channel from the environment, if configured.
