@@ -135,10 +135,14 @@ rm -f "$stat_probe"
 
 # Print the sorted "name mtime" listing of every file under a directory.
 #
-# The find invocation is deliberately not piped: a pipeline reports the exit
-# status of its last command, so a failing stat would be masked and the
-# fallback branch would never run. The status is checked here, and the
-# sorting happens on the captured output afterwards.
+# The find invocation is deliberately not piped. Note the reason precisely:
+# under `set -o pipefail` a pipeline reports the rightmost non-zero status,
+# so a piped fallback does run when the left side fails. The old expression's
+# fallback was unreachable because `find ... -exec ... ;` swallows the
+# utility's failure and exits 0 regardless, so the left side always
+# succeeded. The `+` form used here propagates that failure instead, and
+# this function checks the status itself: the listing is captured, its status
+# is checked, and only then is the captured text sorted.
 package_state() {
     local directory="$1"
     local listing sorted
