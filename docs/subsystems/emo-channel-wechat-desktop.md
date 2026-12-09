@@ -70,8 +70,11 @@ message bodies, drafts, labels, or chat identifiers.
 
 The probe prints `MacProbeReport`: `state`, `reason`, `locked`, `trusted`,
 `app_running`, `pid`, `process_selection`, `app_version`, `traversal`,
-`node_count`, `visible_row_count`, and `readiness`. `pid` is the principal
-app process selected for AX access, not a nested helper PID.
+`node_count`, `visible_row_count`, and `readiness`. `pid` is the process
+selected for AX access: depending on which selection rule fired, that is
+either the main client process or the interface host `WeChatAppEx`.
+`process_selection` records which of the two it was — for example
+`main_client:window_observed:<pid>` or `interface_host:window_observed:<pid>`.
 `observer_process_id` is not a probe field: it exists only in the channel-side
 diagnostics that `status_from` produces, and the daemon never loads that
 channel side. Traversal status, completeness, node count, and visible row
