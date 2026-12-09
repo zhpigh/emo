@@ -67,7 +67,7 @@ channel credentials or network.
 ## Stage 2 collaboration contract
 
 The Stage 2 P0 slice adds the local collaboration contract. The normative
-decision is [ADR 0004](../adr/0004-unified-collaboration-contract.md). This
+decision is [ADR 0017](../adr/0017-unified-collaboration-contract.md). This
 page describes the code.
 
 ### Types

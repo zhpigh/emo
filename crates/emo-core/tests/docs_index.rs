@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -149,6 +149,60 @@ fn all_markdown_links_to_local_files_resolve() {
             file.display()
         );
     }
+}
+
+#[test]
+fn adr_numbers_are_unique() {
+    let root = workspace_root();
+    let directory = root.join("docs/adr");
+
+    // Numbers that are still allowed to be shared by more than one ADR file.
+    // These duplicates predate this guard and each has inbound links, so
+    // renumbering them is a separate change. A number may stay in this list
+    // after it is fixed: the entry then permits nothing, and the test does
+    // not need editing when the duplicates are resolved.
+    //
+    // The contract is uniqueness only: the numbers need not be contiguous and
+    // no particular number needs to exist.
+    const KNOWN_DUPLICATED_NUMBERS: &[&str] = &["0011", "0012", "0013"];
+
+    let mut files_by_number: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for entry in fs::read_dir(&directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "md") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let Some((prefix, _)) = name.split_once('-') else {
+            continue;
+        };
+        if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        files_by_number
+            .entry(prefix.to_owned())
+            .or_default()
+            .push(name);
+    }
+
+    let mut collisions = Vec::new();
+    for (number, files) in &files_by_number {
+        if files.len() < 2 || KNOWN_DUPLICATED_NUMBERS.contains(&number.as_str()) {
+            continue;
+        }
+        collisions.push(format!(
+            "ADR number {number} is shared by {} files: {}",
+            files.len(),
+            files.join(", ")
+        ));
+    }
+    assert!(
+        collisions.is_empty(),
+        "duplicate ADR numbers in docs/adr:\n  {}\n\
+         Fix the collision by renumbering one of the files, then update every \
+         reference to its old path.",
+        collisions.join("\n  ")
+    );
 }
 
 #[test]
