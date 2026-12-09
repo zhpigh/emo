@@ -91,7 +91,7 @@ channel_required_vars() {
         dingtalk) printf '%s\n' "EMO_DINGTALK_CLIENT_ID EMO_DINGTALK_CLIENT_SECRET" ;;
         qq) printf '%s\n' "EMO_QQ_APP_ID EMO_QQ_CLIENT_SECRET" ;;
         wecom) printf '%s\n' "EMO_WECOM_BOT_ID EMO_WECOM_BOT_SECRET" ;;
-        wechat) printf '%s\n' "EMO_WECHAT_DESKTOP EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
+        wechat) printf '%s\n' ;;
         discord) printf '%s\n' "EMO_DISCORD_BOT_TOKEN" ;;
         telegram) printf '%s\n' "EMO_TELEGRAM_BOT_TOKEN" ;;
         slack) printf '%s\n' "EMO_SLACK_APP_TOKEN EMO_SLACK_BOT_TOKEN" ;;
@@ -856,20 +856,20 @@ else
     if [ "$CHANNEL" = wechat ]; then
         [ "$(uname -s)" = Darwin ] ||
             die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: wechat desktop requires macOS"
-        if [ "$(var_value EMO_WECHAT_DESKTOP)" != "1" ]; then
-            missing="$missing EMO_WECHAT_DESKTOP=1"
-        fi
     fi
     if [ -n "$missing" ]; then
         evidence "channel=$CHANNEL" "phase=credentials" "result=FAIL" "missing=\"$missing\""
         die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: set${missing} (values are never printed)"
     fi
     if [ "$CHANNEL" = wechat ]; then
-        allowed=",$(var_value EMO_WECHAT_DESKTOP_ALLOWED_TARGETS),"
-        case "$allowed" in
-            *",$TARGET,"*) ;;
-            *) die "$EXIT_CREDENTIALS" "phase=credentials result=FAIL: target is not in EMO_WECHAT_DESKTOP_ALLOWED_TARGETS" ;;
-        esac
+        # The daemon's `wechat` provider is the official Tencent iLink adapter, so
+        # the personal WeChat channel has no desktop credentials to check. The
+        # deprecated EMO_WECHAT_DESKTOP* variables are not daemon configuration:
+        # setting EMO_WECHAT_DESKTOP=1 makes the iLink config reader fail, which
+        # aborts daemon startup. The live path already stopped earlier at the
+        # desktop-readiness block, and the loopback path uses synthetic values.
+        evidence "channel=$CHANNEL" "phase=credentials" "result=PASS" \
+            "required=none" "reason=no_desktop_credentials_for_wechat"
     fi
     if [ "$CHANNEL" != mock ]; then
         IFS=' ' read -r -a channel_var_names <<<"$(channel_env_vars "$CHANNEL")"

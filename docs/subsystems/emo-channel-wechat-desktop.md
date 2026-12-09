@@ -58,8 +58,14 @@ It neither clicks nor types, and does not open a conversation, change focus,
 unlock the session, or prompt for permission. Logs and diagnostics contain no
 message bodies, drafts, labels, or chat identifiers.
 
-`observer_process_id`, traversal status, completeness, node count, and visible
-row count identify what the probe examined. A complete traversal means the
+The probe prints `MacProbeReport`: `state`, `reason`, `locked`, `trusted`,
+`app_running`, `pid`, `process_selection`, `app_version`, `traversal`,
+`node_count`, `visible_row_count`, and `readiness`. `pid` is the principal
+app process selected for AX access, not a nested helper PID.
+`observer_process_id` is not a probe field: it exists only in the channel-side
+diagnostics that `status_from` produces, and the daemon never loads that
+channel side. Traversal status, completeness, node count, and visible row
+count identify what the probe examined. A complete traversal means the
 bounded walk completed, not that it found a usable chat tree. Identity,
 selection, composer and Send-control gates were not evaluated against chat
 content; zeros or absent values must not be interpreted as evidence about a
@@ -120,22 +126,31 @@ own background activity or any older clients still using it.
    to proceed. Neither this command nor the clients kill a process or delete
    runtime files to force an upgrade. Do not infer exit from a socket inode or
    from the lock check alone.
-3. In the authorized, unlocked isolated session, explicitly start the new
-   binary with the same home (set `NEW_DAEMON` to the new executable):
+3. Start the new binary with the same home (set `NEW_DAEMON` to the new
+   executable):
 
    ```sh
-   EMO_WECHAT_DESKTOP=1 "$NEW_DAEMON" run --home "$EMO_HOME" \
+   "$NEW_DAEMON" run --home "$EMO_HOME" \
      --require-desktop-contract wechat_detection_only_v1
    ```
 
    The normal daemon startup takes the exclusive home lock before loading
    connectors. The required-contract flag makes an old binary reject the
    command before loading anything.
+
+   Do not set `EMO_WECHAT_DESKTOP=1` for the daemon. The daemon never loads
+   this AX connector, and that legacy variable now makes the official iLink
+   configuration reader fail: with `EMO_WECHAT_DESKTOP=1` and `EMO_WECHAT_ILINK`
+   not set to true, `WeChatIlinkConfig::from_env` returns an error, and the
+   `wechat` host adapter treats an invalid config as fatal, so the daemon
+   aborts during startup. There is no daemon run mode that observes AX
+   detection; only the standalone probe does.
 4. With the new CLI, run `emo --home "$EMO_HOME" desktop-status --connector wechat`.
-   It reports that the desktop connector is not configured; the daemon loads
-   only the official iLink `wechat` provider. Do not try list/read/send to
-   establish readiness. Then rerun ordinary setup with the new CLI and
-   `emo-mcp` before
+   It fails with exit code 4 (`desktop_not_found`) because the daemon loads
+   only the official iLink `wechat` provider and registers no desktop
+   connector. That is the expected result, not a successful status report; do
+   not try list/read/send to establish readiness. Then rerun ordinary setup
+   with the new CLI and `emo-mcp` before
    reconnecting the Harness. If an existing MCP entry points at an old path,
    review it manually; setup will not silently replace a conflicting entry.
    If using a supervisor, point it at the new daemon and the same home before
@@ -143,8 +158,10 @@ own background activity or any older clients still using it.
 
 The compatibility list/read commands retain `status`, `conversations` or
 `conversation`, and a redacted `error`. On rejection the CLI exits nonzero and
-MCP returns `isError: true`; a diagnostic status call can still successfully
-report that the connector is not configured. Tool names and the
+MCP returns `isError: true`. A status call for the `wechat` connector fails the
+same way, because the daemon registers no desktop connector for it: the CLI
+exits 4 and MCP returns `isError: true` with the `desktop_not_found` reason.
+Tool names and the
 `desktop_target_label` field remain
 compatible, but the field does not enable native personal sends.
 
