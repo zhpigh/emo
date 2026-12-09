@@ -7,9 +7,9 @@
         "input_synthesis_paths": 0,
         "hook_injection_paths": 0,
         "privacy_capture_paths": 0,
-        "out_of_bound_session_paths": 1,
+        "out_of_bound_session_paths": 0,
         "ax_api_linked_crates": 1,
-        "shared_process_adapters": 1,
+        "shared_process_adapters": 0,
         "unsafe_log_dirs": 0,
         "unsafe_trace_dirs": 0,
         "privacy_scan_hits": 0
@@ -21,9 +21,9 @@
         "input_synthesis_paths": 0,
         "hook_injection_paths": 0,
         "privacy_capture_paths": 0,
-        "out_of_bound_session_paths": 1,
+        "out_of_bound_session_paths": 0,
         "ax_api_linked_crates": 1,
-        "shared_process_adapters": 1,
+        "shared_process_adapters": 0,
         "unsafe_log_dirs": 0,
         "unsafe_trace_dirs": 0,
         "privacy_scan_hits": 0
@@ -38,7 +38,8 @@
   "notes": [
     "Ratchet: values may only tighten or hold. Loosening requires owner review recorded in docs/adr/0011-isolation-audit-and-guard.md and a baseline regeneration in the same commit.",
     "Zero is a constant for focus capture, keyboard/mouse synthesis, hooks, screenshots/clipboard, unsafe log/trace directories, and privacy hits.",
-    "shared_process_adapters and out_of_bound_session_paths are held at the measured 2026-12-05 debt (1). They are not claims of isolation; migration to a separate isolated host must tighten them.",
+    "shared_process_adapters and out_of_bound_session_paths are tightened to 0, the value measured on 2026-12-09: emo-daemon no longer links the GUI adapter, so no GUI adapter is reachable from a non-host process. The adapter has been moved out of the daemon's runtime dependencies; a separate isolated host binary for it does not exist in this repository yet. Zero here is a source-level result only; it is not a claim that a real GUI host is isolated, dedicated, unlocked, or verified.",
+    "The zero limit does not rest on the observed value alone. The independent basis is that PR #74 (2026-12-08) removed emo-channel-wechat-desktop from emo-daemon's [dependencies] and replaced it with emo-channel-wechat-ilink, and that runtime_depends_on_gui_adapter inspects only [dependencies] and [target.*.dependencies], while the adapter is now listed only under [dev-dependencies] in emo-cli, emo-mcp, and emo-testkit. The audit therefore measures a structural property of the workspace, not a coincidence of one run.",
     "ax_granted_processes is capped at 1 and is only evaluated in host mode; the offline static profile does not pretend to observe TCC state.",
     "Host checks that cannot be proven are counted as unverified and fail closed in host mode; emo never bypasses a lock or changes TCC state."
   ]
