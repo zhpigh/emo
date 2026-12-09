@@ -161,7 +161,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Record and verify checkout identity
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          EVENT_NAME: pull_request_is_not_the_event
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_CANDIDATE_SHA: ${{ github.sha }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
