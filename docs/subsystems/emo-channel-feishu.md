@@ -21,8 +21,9 @@ or broken.
 The supported personal WeChat path is the official Tencent iLink/ClawBot
 opt-in beta channel, not desktop automation. The separate
 [WeChat desktop connector](emo-channel-wechat-desktop.md) (macOS
-Accessibility) is detection-only and fail-closed by default: it reports
-detection state and never lists conversations, reads, or sends. WeCom and
+Accessibility) is not a message channel and is not loaded by the daemon: it
+never lists conversations, reads, or sends, and the daemon exposes no runtime
+detection state for it. WeCom and
 WeChat do not share configuration or credentials. Unofficial WeChat and QQ
 personal-account protocols remain out of scope.
 

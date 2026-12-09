@@ -44,6 +44,82 @@ Packages install disabled. Enable, disable, and remove all require the daemon to
 be stopped. Start the daemon after enabling the desired plugins. See
 [plugin lifecycle](plugins/lifecycle.md).
 
+`just plugin-packages` refuses to write into an existing `target/plugin-packages`,
+so it fails on a machine that already built the packages. Use
+`just plugin-packages-rebuild` to regenerate a directory that holds only the
+packaged plugins; it refuses a directory that holds anything else.
+
+### Upgrading from a previous release
+
+Upgrade the core binaries in place; the home directory is reused, so already
+installed plugin packages stay on disk. An installed package keeps the manifest
+it was built with, including its `core_compatibility` range: installing copies
+the manifest verbatim and never rewrites it. An upgrade does not rewrite it
+either. So if that range does not cover the new core version, the package
+becomes **incompatible with the running core**.
+
+That is what happens to a package built for `0.1.0` and then upgraded in place.
+It still declares `0.1.0..=0.1.0`, which excludes the `0.2.0` core, so the
+channel it provides stops loading after the upgrade. The protocol and host API
+versions did not change between the two releases, so the old package is still
+wire-compatible, but wire compatibility is not what decides loading: the
+declared range is.
+
+An incompatible package is not a broken package. It stays installed and
+visible, and the daemon still starts:
+
+- It is not loaded. It never becomes an available channel and no child process
+  is spawned for it.
+- `emo plugin list` shows it marked `incompatible-with-this-core`, and
+  `emo plugin info <id>` reports `core_compatible: false`.
+- `emo plugin enable <id>` is rejected, because enabling revalidates the
+  manifest.
+
+To bring the plugin back, stop the daemon, remove the stale package, and
+install a package built for the new core version:
+
+```sh
+emo-daemon stop
+emo plugin disable <id>     # disable does not revalidate the manifest
+emo plugin remove <id>      # remove requires the package to be disabled
+just plugin-packages-rebuild
+emo plugin install ./target/plugin-packages/<id>
+emo plugin enable <id>
+```
+
+`just plugin-packages-rebuild` regenerates `target/plugin-packages`. The
+packaging script refuses to overwrite an existing output directory, on
+purpose: it must never replace a package you already reviewed and installed.
+`--rebuild` is the explicit regeneration intent, and it replaces the directory
+only when it holds nothing but the packages the script produces. A directory an
+earlier release of the script created has exactly that layout, so the rebuild
+works on a machine whose packages were built before this script grew an
+ownership marker. A directory holding anything else — operator notes, a
+foreign package — is refused and left untouched. A plain `just plugin-packages`
+keeps failing on an existing output directory, so use the rebuild recipe when
+the packages were built before.
+
+That recipe builds the three first-party packages only: `feishu`, `wecom`,
+and `codex`. So `<id>` above is one of those three. The Harness adapter
+descriptors under `packaging/harness-adapters/` are planning metadata and
+have no packaging script, so no installable package is produced for them by
+this step.
+
+The packages this release builds declare the cores they work with:
+
+- The `feishu` and `wecom` channel packages declare `0.1.0..=0.2.0`. They only
+  speak the plugin protocol and depend on no core command, so a package built
+  from this release loads on a `0.1.0` core as well as on a `0.2.0` core.
+- The `codex` package declares `0.2.0..=0.2.0`. It installs a Codex Skill that
+  names the `access-guide` CLI command, which only the `0.2.0` core provides,
+  so it must not claim support for an older core.
+- The Harness adapter descriptors declare `0.1.0..=0.2.0`.
+
+These ranges describe the packages you build or reinstall from this release.
+They do not widen a package that is already on disk: reinstalling is what
+replaces the stale manifest with one that covers the running core. See
+[plugin lifecycle](plugins/lifecycle.md#upgrading-the-core-with-packages-already-installed).
+
 If `emo` is already on `PATH` (or you invoke the release binary directly),
 `emo setup` is the one command. Preview it without touching files:
 
@@ -468,11 +544,12 @@ Restart Codex after editing.
 The server speaks newline-delimited JSON-RPC 2.0 on stdio; use live
 `tools/list` for the complete catalog and exact input schemas. It may start the
 resident daemon automatically; do not launch a separate daemon from a Harness.
-Personal WeChat 4.2.1 is detection-only: use `emo desktop-status --connector
-wechat` on the opt-in, isolated macOS connector. Listing personal conversations,
-reading, receiving, and sending are unsupported. Enterprise WeChat (`wecom`)
-is a separate official channel loaded through its own plugin. Before reconnecting
-an existing Harness, follow the [same-home daemon upgrade procedure](subsystems/emo-channel-wechat-desktop.md#upgrade-an-existing-home).
+Personal WeChat 4.2.1 is not a message channel: the desktop AX connector never
+lists personal conversations, reads, receives, or sends, and the daemon does
+not load it, so `emo desktop-status --connector wechat` reports that the
+connector is not configured rather than a runtime detection state. Enterprise
+WeChat (`wecom`) is a separate official channel loaded through its own plugin.
+Before reconnecting an existing Harness, follow the [same-home daemon upgrade procedure](subsystems/emo-channel-wechat-desktop.md#upgrade-an-existing-home).
 Rejected desktop list/read requests return a nonzero CLI status or MCP `isError: true`.
 
 ### CLI-only Harness
@@ -485,7 +562,7 @@ emo --home <home> channels
 emo --home <home> --json recv --conversation <conversation-id> --ids-only
 emo --home <home> --json recv --conversation <conversation-id> --ids-only --wait --timeout 30 --wait-id incoming-1
 emo --home <home> cancel-wait --wait-id incoming-1
-emo --home <home> desktop-status --connector wechat
+emo --home <home> desktop-status --connector wechat   # exit 4, desktop_not_found: no AX desktop connector
 ```
 
 For non-email text send, use the [portable direct argv and in-memory stdin
