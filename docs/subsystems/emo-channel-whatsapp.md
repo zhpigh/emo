@@ -1,6 +1,6 @@
 # emo-channel-whatsapp
 
-Official WhatsApp Business Platform Cloud API adapter (`whatsapp`, display name `WhatsApp Cloud`) for per-contact inbound events and explicitly authorized per-send outbound text. The daemon owns the channel and the private ingress; `emo-cli` and `emo-mcp` remain stateless clients over the local Unix socket. The public HTTPS callback is always user-owned and outside emo: `emo whatsapp gateway` is a **separate process** that binds loopback only and forwards untouched requests to the daemon's private socket. See [ADR 0016](../adr/0016-whatsapp-per-contact-opaque-reference.md), [ADR 0013](../adr/0013-whatsapp-cloud-outbound-only.md), and the [channel capability matrix](../channel-capability-matrix.md).
+Official WhatsApp Business Platform Cloud API adapter (`whatsapp`, display name `WhatsApp Cloud`) for per-contact inbound events and explicitly authorized per-send outbound text. The daemon owns the channel and the private ingress; `emo-cli` and `emo-mcp` remain stateless clients over the local Unix socket. The public HTTPS callback is always user-owned and outside emo: `emo whatsapp gateway` is a **separate process** that binds loopback only and forwards untouched requests to the daemon's private socket. See [ADR 0016](../adr/0016-whatsapp-per-contact-opaque-reference.md), [ADR 0022](../adr/0022-whatsapp-cloud-outbound-only.md), and the [channel capability matrix](../channel-capability-matrix.md).
 
 ## Implemented slice
 

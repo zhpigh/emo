@@ -38,7 +38,7 @@ The explicit CLI command or MCP tool call is the send-confirmation boundary.
 
 `emo-api` owns the stable CLI envelope, operation names, error codes, request-id
 generation, and CLI exit-code mapping. See
-[ADR 0011](../adr/0011-shared-access-layer.md) for the complete contract.
+[ADR 0018](../adr/0018-shared-access-layer.md) for the complete contract.
 
 The envelope is emitted by the CLI adapter, not by MCP. MCP returns tool result
 JSON and uses the same `error_code` values inside structured tool errors, so a
