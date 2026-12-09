@@ -1,5 +1,7 @@
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 
 fn workspace_root() -> PathBuf {
@@ -279,6 +281,72 @@ fn adr_violations(directory: &Path, label: &str) -> Vec<String> {
     violations
 }
 
+/// The ADR uniqueness guard: the judgment and its assertion in one entry point.
+///
+/// `adr_numbers_are_unique` drives this on the real tree and the negative
+/// controls drive it on synthetic trees. Sharing one entry point is what
+/// keeps the guard and its controls from drifting apart, and it is what lets
+/// a control cover the guard's own assertion and not only the `adr_violations`
+/// judgment: a guard that never reports a violation is then a shape the
+/// controls can see.
+fn assert_adr_numbers_are_unique(directory: &Path, label: &str) {
+    let violations = adr_violations(directory, label);
+
+    assert!(
+        violations.is_empty(),
+        "ADR number contract violations under {label}:\n  {}\n\
+         Fix the collision by renumbering one of the files, then update every \
+         reference to its old path.",
+        violations.join("\n  ")
+    );
+}
+
+/// The real ADR file names under `docs/adr/`, at the top level.
+///
+/// The uniqueness fixtures use made-up names such as `NNNN-alpha.md`, so an
+/// exemption keyed by a production ADR file name — the shape a real
+/// exemption would take — never meets such a fixture and every control stays
+/// green. These names come from the real tree, so the fixtures can carry a
+/// name that production actually uses.
+fn production_adr_names() -> Vec<String> {
+    let directory = workspace_root().join("docs/adr");
+    let mut names = adr_relative_paths(&directory)
+        .into_iter()
+        .filter(|relative| !relative.contains('/'))
+        .filter(|relative| adr_number_of(relative).is_some())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+/// The message of a caught panic.
+fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        return message.clone();
+    }
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        return (*message).to_owned();
+    }
+    panic!("the guard must panic with a message payload");
+}
+
+/// The source of this test file, so a control can read it.
+const THIS_FILE: &str = include_str!("docs_index.rs");
+
+/// The body of `fn <name>()`, up to the next top-level item.
+fn function_body<'a>(source: &'a str, name: &str) -> &'a str {
+    let start = source
+        .find(&format!("fn {name}("))
+        .unwrap_or_else(|| panic!("this test file must define fn {name}()"));
+    let rest = &source[start..];
+    let end = [rest.find("\n#[test]"), rest.find("\nfn ")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
 #[test]
 fn adr_numbers_are_unique() {
     let root = workspace_root();
@@ -287,15 +355,7 @@ fn adr_numbers_are_unique() {
     // The contract is uniqueness only: the numbers need not be contiguous and
     // no particular number needs to exist. There is no allow-list of
     // duplicated numbers, so every ADR number must be unique.
-    let violations = adr_violations(&directory, "docs/adr");
-
-    assert!(
-        violations.is_empty(),
-        "ADR number contract violations under docs/adr:\n  {}\n\
-         Fix the collision by renumbering one of the files, then update every \
-         reference to its old path.",
-        violations.join("\n  ")
-    );
+    assert_adr_numbers_are_unique(&directory, "docs/adr");
 }
 
 #[test]
@@ -365,6 +425,141 @@ fn adr_number_uniqueness_negative_control() {
         fs::remove_file(directory.path().join(&first)).unwrap();
         fs::remove_file(directory.path().join(&other)).unwrap();
     }
+}
+
+#[test]
+fn adr_production_file_name_cannot_exempt_a_collision() {
+    // The other uniqueness controls use made-up names such as `NNNN-alpha.md`.
+    // An exemption keyed by a production ADR file name — `if name ends with
+    // "0022-whatsapp-cloud-outbound-only.md" { continue }` — never meets such
+    // a fixture, so every other control stays green while the real guard
+    // goes blind. This control drives the same `adr_violations` judgment on a
+    // fixture that carries a name production actually uses, so an exemption
+    // of that shape is caught here.
+    let directory = tempfile::tempdir().unwrap();
+    let label = directory.path().display().to_string();
+
+    // Every production ADR name is exercised, not just one, so an exemption
+    // keyed by any production name fails here.
+    let names = production_adr_names();
+    assert!(
+        !names.is_empty(),
+        "the real tree must carry ADR names for this control to exercise"
+    );
+
+    for name in names {
+        let number = adr_number_of(&name).expect("a production ADR name carries a number");
+        let padded = format!("{number:04}");
+
+        // The production name itself, plus a probe that shares its number.
+        // The probe is named differently, so a collision is not the result
+        // of two identical names.
+        let probe = format!("{padded}-duplicate-probe.md");
+        assert_ne!(probe, name, "the probe must not reuse the production name");
+
+        fs::write(directory.path().join(&name), "# production\n").unwrap();
+        fs::write(directory.path().join(&probe), "# probe\n").unwrap();
+
+        let violations = adr_violations(directory.path(), &label);
+        assert_eq!(
+            violations.len(),
+            1,
+            "exactly one violation must be reported for {name}: {violations:?}"
+        );
+        let violation = &violations[0];
+        assert!(
+            violation.contains(&padded),
+            "the violation must name the duplicated number {padded}: {violations:?}"
+        );
+        // Both files must be named, so a report that names only one of them
+        // cannot pass.
+        for expected in [&name, &probe] {
+            assert!(
+                violation.contains(expected),
+                "the violation must name {expected}: {violations:?}"
+            );
+        }
+        assert!(
+            violation.contains(&label),
+            "the violation must carry the file path: {violations:?}"
+        );
+
+        // The same tree without the probe is clean, so the control above
+        // fails for the collision alone and the judgment is not vacuously
+        // red. This is the positive/negative pair: it is the proof that the
+        // control turns red for the collision and green without it.
+        fs::remove_file(directory.path().join(&probe)).unwrap();
+        let violations = adr_violations(directory.path(), &label);
+        assert!(
+            violations.is_empty(),
+            "a tree without a duplicate must be clean for {name}: {violations:?}"
+        );
+
+        fs::remove_file(directory.path().join(&name)).unwrap();
+    }
+}
+
+#[test]
+fn adr_guard_assertion_layer_is_not_vacuous() {
+    // The controls above cover the `adr_violations` judgment. This one covers
+    // the guard's own assertion: the `violations.is_empty()` check that turns
+    // a reported violation into a failed test. A guard that never reports a
+    // violation — `let violations = Vec::new();` — passes every judgment
+    // control, because they all read the judgment's output directly.
+    //
+    // The guard and this control share one entry point,
+    // `assert_adr_numbers_are_unique`, so there is no shadow judgment to
+    // drift: this control drives exactly the code path the real guard
+    // drives.
+    let directory = tempfile::tempdir().unwrap();
+    let label = directory.path().display().to_string();
+
+    // A tree with a genuine collision must make the guard fail. The panic is
+    // caught so the control can assert on the message.
+    fs::write(directory.path().join("0001-alpha.md"), "# alpha\n").unwrap();
+    fs::write(directory.path().join("0001-beta.md"), "# beta\n").unwrap();
+
+    let caught = catch_unwind(|| {
+        assert_adr_numbers_are_unique(directory.path(), &label);
+    })
+    .expect_err("a guard that never fails cannot be a guard");
+    let message = panic_message(caught);
+    assert!(
+        message.contains("0001-alpha.md") && message.contains("0001-beta.md"),
+        "the failing guard must name both colliding files: {message}"
+    );
+    assert!(
+        message.contains(&label),
+        "the failing guard must carry the file path: {message}"
+    );
+
+    // The same tree without the collision must make the guard pass. Without
+    // this half the control could be a guard that always fails, which would
+    // not prove the assertion layer reads the judgment at all.
+    fs::remove_file(directory.path().join("0001-beta.md")).unwrap();
+    assert_adr_numbers_are_unique(directory.path(), &label);
+}
+
+#[test]
+fn adr_guard_entry_point_is_the_only_judgment_path() {
+    // The controls above prove the judgment and the assertion work. This one
+    // proves the real guard test still goes through them: a guard test whose
+    // body no longer calls the shared entry point asserts nothing, and no
+    // behavioral control can see that — every other control drives the entry
+    // point itself and would stay green.
+    //
+    // The check reads this file's own source, so it cannot drift from the
+    // code it guards.
+    let body = function_body(THIS_FILE, "adr_numbers_are_unique");
+    assert!(
+        body.contains("assert_adr_numbers_are_unique("),
+        "the real guard test must call the shared guard entry point: {body}"
+    );
+    assert!(
+        !body.contains("adr_violations("),
+        "the real guard test must not call the judgment directly, or it would \
+         bypass the shared assertion: {body}"
+    );
 }
 
 #[test]
