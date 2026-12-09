@@ -111,6 +111,13 @@ sha256_hex() {
 # Scan every regular file under $1 for any of the remaining literal markers.
 # Regular files only: sockets, FIFOs, and symlinks are skipped. Sets
 # SCAN_FILE_COUNT, SCAN_HIT_COUNT, and SCAN_HIT_PATHS.
+#
+# An empty marker list matches nothing. Bash 3.2 with nounset expands an
+# empty array as an unbound variable, so the grep call is short-circuited on
+# the pattern count instead of being guarded with the `${arr[@]+...}` form
+# that run_constructed uses: here the array holds grep's arguments, and an
+# empty expansion would move `--` out of its option-terminator position into
+# the pattern slot, leaving grep with no pattern and no file to read.
 scan_tree() {
     local root="$1"
     shift
@@ -126,7 +133,8 @@ scan_tree() {
     local path
     while IFS= read -r -d '' path; do
         SCAN_FILE_COUNT=$((SCAN_FILE_COUNT + 1))
-        if grep -a -q -F "${patterns[@]}" -- "$path" 2>/dev/null; then
+        if [ "${#patterns[@]}" -gt 0 ] \
+            && grep -a -q -F "${patterns[@]}" -- "$path" 2>/dev/null; then
             SCAN_HIT_COUNT=$((SCAN_HIT_COUNT + 1))
             SCAN_HIT_PATHS="${SCAN_HIT_PATHS}${path}"$'\n'
         fi
@@ -147,7 +155,8 @@ scan_file() {
     for marker in "$@"; do
         patterns+=(-e "$marker")
     done
-    if grep -a -q -F "${patterns[@]}" -- "$path" 2>/dev/null; then
+    if [ "${#patterns[@]}" -gt 0 ] \
+        && grep -a -q -F "${patterns[@]}" -- "$path" 2>/dev/null; then
         SCAN_HIT_COUNT=1
         SCAN_HIT_PATHS="${SCAN_HIT_PATHS}${label}:${path}"$'\n'
     fi
@@ -163,7 +172,8 @@ scan_text() {
     for marker in "$@"; do
         patterns+=(-e "$marker")
     done
-    if printf '%s' "$text" | grep -a -q -F "${patterns[@]}"; then
+    if [ "${#patterns[@]}" -gt 0 ] \
+        && printf '%s' "$text" | grep -a -q -F "${patterns[@]}"; then
         SCAN_HIT_COUNT=$((SCAN_HIT_COUNT + 1))
         SCAN_HIT_PATHS="${SCAN_HIT_PATHS}${label}"$'\n'
     fi
@@ -227,7 +237,10 @@ run_constructed() {
         export "$argument"
     done
     # `exec` with no arguments is a silent no-op that returns 0 on bash 3.2, so
-    # `set -e` does not catch an empty command. Callers must always pass one.
+    # `set -e` does not catch an empty command. The call then returns to the
+    # caller instead of replacing the process: the assignments exported above
+    # stay in the caller's shell, and the inherited exported variables this
+    # function unset stay unset there too. Callers must always pass a command.
     exec ${command[@]+"${command[@]}"}
 }
 
