@@ -307,46 +307,110 @@ fn adr_number_uniqueness_negative_control() {
     let directory = tempfile::tempdir().unwrap();
     let label = directory.path().display().to_string();
 
-    // A tree that only breaks uniqueness: two files share a number, and every
-    // other file is well numbered.
-    fs::write(directory.path().join("0020-alpha.md"), "# alpha\n").unwrap();
-    fs::write(directory.path().join("0020-beta.md"), "# beta\n").unwrap();
-    fs::write(directory.path().join("0021-gamma.md"), "# gamma\n").unwrap();
+    // Every number this change touched is exercised, plus the numbers that
+    // used to be shared. An exemption keyed by number would let a collision
+    // on one of these numbers through, so covering all of them means adding
+    // an exemption for any number this PR is about fails here rather than
+    // only failing for the single number a narrower control happened to use.
+    for number in [4, 11, 12, 13, 17, 18, 19, 20, 21, 22] {
+        let padded = format!("{number:04}");
+        let first = format!("{padded}-alpha.md");
+        let second = format!("{padded}-beta.md");
+        // A third file with a different number, which must not be reported.
+        // Its number is offset so it can never equal the number under test.
+        let other = format!("{:04}-gamma.md", number + 100);
+
+        fs::write(directory.path().join(&first), "# alpha\n").unwrap();
+        fs::write(directory.path().join(&second), "# beta\n").unwrap();
+        fs::write(directory.path().join(&other), "# gamma\n").unwrap();
+
+        let violations = adr_violations(directory.path(), &label);
+        assert_eq!(
+            violations.len(),
+            1,
+            "exactly one violation must be reported for {padded}: {violations:?}"
+        );
+        let violation = &violations[0];
+        assert!(
+            violation.contains(&padded),
+            "the violation must name the duplicated number {padded}: {violations:?}"
+        );
+        for expected in [&first, &second] {
+            assert!(
+                violation.contains(expected),
+                "the violation must name {expected}: {violations:?}"
+            );
+        }
+        assert!(
+            !violation.contains(&other),
+            "a uniquely numbered file must not be reported: {violations:?}"
+        );
+        // The message carries the file path, so a reader can open the file.
+        assert!(
+            violation.contains(&label),
+            "the violation must carry the file path: {violations:?}"
+        );
+
+        // The same tree without the duplicate is clean, so the control above
+        // fails for the duplicate alone and the judgment is not vacuously
+        // red.
+        fs::remove_file(directory.path().join(&second)).unwrap();
+        let violations = adr_violations(directory.path(), &label);
+        assert!(
+            violations.is_empty(),
+            "a tree without a duplicate must be clean for {padded}: {violations:?}"
+        );
+
+        fs::remove_file(directory.path().join(&first)).unwrap();
+        fs::remove_file(directory.path().join(&other)).unwrap();
+    }
+}
+
+#[test]
+fn adr_number_is_compared_by_value_not_by_spelling() {
+    // The number is compared by value, so an unpadded spelling collides with
+    // the padded one. This is a separate control because it is a distinct
+    // property: a guard that groups by the raw prefix string, or that
+    // refuses a prefix that is not zero-padded to four digits, still detects
+    // two padded files sharing a number and would pass the uniqueness
+    // control. Only this control fails for that shape of relaxation.
+    let directory = tempfile::tempdir().unwrap();
+    let label = directory.path().display().to_string();
+
+    // The same number, two spellings: `0018` and `18`.
+    fs::write(directory.path().join("0018-padded.md"), "# padded\n").unwrap();
+    fs::write(directory.path().join("18-unpadded.md"), "# unpadded\n").unwrap();
+    // A third file with its own number, which must not be reported.
+    fs::write(directory.path().join("0019-other.md"), "# other\n").unwrap();
 
     let violations = adr_violations(directory.path(), &label);
     assert_eq!(
         violations.len(),
         1,
-        "exactly one violation must be reported: {violations:?}"
+        "one number written two ways must be one collision: {violations:?}"
     );
     let violation = &violations[0];
-    assert!(
-        violation.contains("0020"),
-        "the violation must name the duplicated number: {violations:?}"
-    );
-    for expected in ["0020-alpha.md", "0020-beta.md"] {
+    // Both spellings must be named, so a weaker collision report that names
+    // only one of them cannot pass.
+    for expected in ["0018-padded.md", "18-unpadded.md"] {
         assert!(
             violation.contains(expected),
-            "the violation must name {expected}: {violations:?}"
+            "the collision must name {expected}: {violations:?}"
         );
     }
     assert!(
-        !violation.contains("0021-gamma.md"),
-        "a uniquely numbered file must not be reported: {violations:?}"
-    );
-    // The message carries the file path, so a reader can open the file.
-    assert!(
-        violation.contains(&label),
-        "the violation must carry the file path: {violations:?}"
+        !violation.contains("0019-other.md"),
+        "a differently numbered file must not be reported: {violations:?}"
     );
 
-    // The same tree without the duplicate is clean, so the control above
-    // fails for the duplicate alone and the judgment is not vacuously red.
-    fs::remove_file(directory.path().join("0020-beta.md")).unwrap();
+    // Removing the unpadded spelling leaves a single file on that number, so
+    // the tree is clean. The control above therefore fails for the unpadded
+    // spelling alone.
+    fs::remove_file(directory.path().join("18-unpadded.md")).unwrap();
     let violations = adr_violations(directory.path(), &label);
     assert!(
         violations.is_empty(),
-        "a tree without a duplicate must be clean: {violations:?}"
+        "a tree without an unpadded spelling must be clean: {violations:?}"
     );
 }
 
@@ -372,18 +436,18 @@ fn adr_unnumbered_file_is_a_violation() {
 }
 
 #[test]
-fn adr_directory_walk_sees_subdirectories_and_unpadded_numbers() {
-    // The walk and the grouping are exercised on a synthetic directory, so a
-    // walk that stops at the top level, or a grouping that compares the
-    // prefix as a string, fails here instead of silently passing on the real
-    // tree.
+fn adr_directory_walk_sees_subdirectories() {
+    // The walk is exercised on a synthetic directory, so a walk that stops at
+    // the top level fails here instead of silently passing on the real tree.
+    // The number-spelling property has its own control,
+    // `adr_number_is_compared_by_value_not_by_spelling`.
     let directory = tempfile::tempdir().unwrap();
 
     // An ADR in a subdirectory of docs/adr must be seen by the walk.
     fs::create_dir(directory.path().join("nested")).unwrap();
     fs::write(directory.path().join("nested/0018-nested.md"), "# nested\n").unwrap();
-    // A top-level ADR with an unpadded number must share the group of the
-    // padded spelling of the same number.
+    // A top-level ADR with the same number, in the same directory the walk
+    // starts at.
     fs::write(directory.path().join("0018-top.md"), "# top\n").unwrap();
     // A file that is not an ADR (no numeric prefix) is reported, not grouped.
     fs::write(directory.path().join("readme.md"), "# readme\n").unwrap();
