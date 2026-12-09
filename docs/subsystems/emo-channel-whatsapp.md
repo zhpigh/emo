@@ -102,7 +102,10 @@ are what the second account does.
    `signing_secret_env` is `EMO_WHATSAPP_APP_SECRET`.
 10. **Run the owner-operated edge.** Start the reverse proxy or tunnel the
     owner operates, then `emo whatsapp gateway --certificate ... --private-key
-    ...`. The daemon itself stays on its private Unix socket and opens no TCP
+    ... --connection-id ...`. The connection id is required and has no
+    default; it must equal the `connection_id` of the profile in
+    `EMO_WEBHOOK_CONNECTIONS_JSON` (`wa-main` in the example above). The
+    daemon itself stays on its private Unix socket and opens no TCP
     port.
 11. **Verify the configuration.** `emo whatsapp doctor --callback-url
     https://<owner-edge>/whatsapp` checks presence and shape, then sends one
@@ -171,7 +174,8 @@ emo whatsapp gateway \
   --certificate /path/to/fullchain.pem \
   --private-key /path/to/privkey.pem \
   --public-path /whatsapp \
-  --port 8443
+  --port 8443 \
+  --connection-id wa-main
 ```
 
 The owner then points the Meta webhook callback at their own public edge, which forwards to `https://127.0.0.1:8443/whatsapp`. The daemon-side route is `/v1/webhooks/whatsapp/<connection-id>`.

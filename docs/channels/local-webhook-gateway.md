@@ -69,10 +69,11 @@ export EMO_WHATSAPP_APP_SECRET='Meta app secret'
 emo whatsapp gateway \
   --certificate /path/to/fullchain.pem \
   --private-key /path/to/privkey.pem \
-  --public-path /whatsapp --port 8443
+  --public-path /whatsapp --port 8443 \
+  --connection-id wa-main
 ```
 
-它只绑定 loopback，转发前先按未改写 body 验 Meta 签名，诊断只输出 method/status/字节数。公网边缘（反代、端口转发、`cloudflared` 隧道）始终由主人自己运行：仓库**只写文档，绝不自动启动隧道**，也不提供 `--tunnel` 之类开关。详见 [emo-whatsapp-gateway 子系统](../subsystems/emo-whatsapp-gateway.md) 与 [ADR 0016](../adr/0016-whatsapp-per-contact-opaque-reference.md)。
+它只绑定 loopback，转发前先按未改写 body 验 Meta 签名，诊断只输出 method/status/字节数。`--connection-id` 是必填参数且**没有默认值**：上面的 `wa-main` 必须与主人自己 `EMO_WEBHOOK_CONNECTIONS_JSON` 里 `whatsapp` profile 的 `connection_id` 一致；两者都省略（既不给 `--connection-id` 也不设 `EMO_WHATSAPP_GATEWAY_CONNECTION_ID`）时 gateway 会在绑定前以 `MissingRequiredArgument` 退出。公网边缘（反代、端口转发、`cloudflared` 隧道）始终由主人自己运行：仓库**只写文档，绝不自动启动隧道**，也不提供 `--tunnel` 之类开关。详见 [emo-whatsapp-gateway 子系统](../subsystems/emo-whatsapp-gateway.md) 与 [ADR 0016](../adr/0016-whatsapp-per-contact-opaque-reference.md)。
 
 ## 3. 同机合成 fixture 的执行边界
 

@@ -32,8 +32,9 @@ while emo stays a client of a local socket.
   the gateway turns `POST /whatsapp?...` into
   `POST /v1/webhooks/whatsapp/<connection-id>?...`, where `<connection-id>`
   comes from `--connection-id` / `EMO_WHATSAPP_GATEWAY_CONNECTION_ID`. The
-  connection id has no default: supply it with one of those two, and
-  omitting both makes the command fail. The owner's public path is the
+  connection id is **required** and has **no default**: supply it with one
+  of those two, and if both are omitted the gateway exits with
+  `MissingRequiredArgument` before it binds. The owner's public path is the
   owner's choice and never reaches the daemon.
 - Owns the hop-by-hop headers instead of copying them. `content-length`,
   `connection`, `transfer-encoding`, `keep-alive`, `expect`, `te`, `trailer`,
@@ -75,7 +76,7 @@ while emo stays a client of a local socket.
 | `EMO_WHATSAPP_GATEWAY_CERT` | Path to the owner's PEM certificate chain. |
 | `EMO_WHATSAPP_GATEWAY_KEY` | Path to the owner's PEM private key. |
 | `EMO_WHATSAPP_GATEWAY_PATH` | The public path served. Default `/whatsapp`. |
-| `EMO_WHATSAPP_GATEWAY_CONNECTION_ID` | The webhook connection id the gateway's callbacks belong to. It becomes the `<connection-id>` of the daemon's private route. No default: supply it with this variable or `--connection-id`; omitting both makes the command fail. |
+| `EMO_WHATSAPP_GATEWAY_CONNECTION_ID` | The webhook connection id the gateway's callbacks belong to. It becomes the `<connection-id>` of the daemon's private route. Required, with no default: supply it with this variable or `--connection-id`; if both are omitted the gateway exits with `MissingRequiredArgument` before it binds. |
 | `EMO_WHATSAPP_GATEWAY_PORT` | The loopback port. Default `8443`. |
 
 The certificate may be a CA-issued certificate for the owner's own domain, or
@@ -109,12 +110,14 @@ gateway is the only place the two meet, and it maps one to the other:
 | `POST /anything-else` | refused with `404`, nothing is forwarded |
 
 `<connection-id>` is `--connection-id` / `EMO_WHATSAPP_GATEWAY_CONNECTION_ID`,
-which has no default: supply it with one of those two, and omitting both
-makes the command fail. It must equal the connection id the daemon has
-registered for the WhatsApp profile in `EMO_WEBHOOK_CONNECTIONS_JSON`,
-otherwise the daemon's router cannot find the connection and the callback is
-refused. The query string is carried across unchanged, because Meta's
-challenge parameters live in it.
+which is **required** and has **no default**: supply it with one of those
+two, and if both are omitted the gateway exits with
+`MissingRequiredArgument` before it binds. It must equal the `connection_id`
+of the WhatsApp profile registered in `EMO_WEBHOOK_CONNECTIONS_JSON` (the
+repository's documented example registers `wa-main`), otherwise the daemon's
+router cannot find the connection and the callback is refused. The query
+string is carried across unchanged, because Meta's challenge parameters live
+in it.
 
 ## Privacy
 
