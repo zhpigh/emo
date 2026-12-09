@@ -56,12 +56,15 @@ event`.
   `repos/zhpigh/emo/actions/runs/<run_id>/attempts/<n>/jobs?per_page=100`.
   Run 48209187459 has two attempts: the plain endpoint returns attempt 2's
   five jobs, whose one failure (job 147986064377) is **not** an `ETXTBSY`
-  case -- its log contains zero `ExecutableFileBusy`, and the "Text file
-  busy" wording in it comes from the `git clone` output naming the branch
-  `fix/setup-binary-etxtbsy`. The real `ETXTBSY` failure in that run is
+  case -- its log contains zero `ExecutableFileBusy`, and the only match for
+  a case-insensitive grep of "etxtbsy" is the `git clone` output listing the
+  branch name `fix/setup-binary-etxtbsy`. That job failed in the checkout
+  identity check (`actual_checkout_sha` did not match `EXPECTED_SHA`) and ran
+  no test step at all. The real `ETXTBSY` failure in that run is
   attempt 1's job 147980754408. Match on the panic signature
-  (`kind: ExecutableFileBusy` or `Text file busy (os error 26)`), not on the
-  bare words "Text file busy". Enumerate the attempts by **probing**
+  (`kind: ExecutableFileBusy` or `Text file busy (os error 26)`), not on a
+  case-insensitive grep of "etxtbsy": the branch name alone matches it.
+  Enumerate the attempts by **probing**
   `attempts/1`, `attempts/2`, ... and stopping at the first 404: there is no
   endpoint that lists a run's attempts, and `GET .../runs/<id>/attempts`
   returns 404, so a scan that tries to read an attempt count falls back to
@@ -101,7 +104,10 @@ event`.
     source, on a different machine and with a different copy primitive:
     `copy` failed 1.78% / 1.86% / 1.89%, and `copy` + `rename` failed
     2.06% / 1.58% / 2.56% -- again the same rate, an order of magnitude
-    lower.
+    lower. (This is a *different* measurement from the 68 KB row of the
+    sweep table below, which is 2400 attempts per shape on the sweep's own
+    harness; the two 68 KB figures come from different harnesses and are not
+    expected to agree.)
 
   The absolute failure rate **depends on the measurement conditions** (source
   file size, copy primitive, source type, concurrency, machine) and is **not
@@ -126,8 +132,10 @@ event`.
   49.500% and 26.458% for `copy`, and 42.479% for `copy` + `rename`, with
   `hard_link` at 0.000%.
   So the source size is **one main cause but not all of it**: at the same
-  4.5 MB size the two measurements differ by about 7x, and that remaining
-  difference is **not determined**. The copy primitive, the source type and
+  4.5 MB size the two measurements differ by about 8x for the `copy` pair
+  (49.500% against 6.29%) and about 7x for the `copy` + `rename` pair
+  (42.479% against 6.12%), and that remaining difference is **not
+  determined**. The copy primitive, the source type and
   the volume's fullness are all still candidates for it -- an earlier
   attempt to rule the copy primitive out was based on a mistaken premise and
   is **not** a result. These numbers are **not interchangeable** and none of
