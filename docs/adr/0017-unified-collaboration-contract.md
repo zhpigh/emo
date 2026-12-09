@@ -1,4 +1,4 @@
-# ADR 0004: Unified local collaboration contract
+# ADR 0017: Unified local collaboration contract
 
 - Status: accepted for the Stage 2 P0 contract
 - Date: 2026-12-08

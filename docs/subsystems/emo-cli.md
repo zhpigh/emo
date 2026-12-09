@@ -89,7 +89,7 @@ the deadline. `--timeout` is in seconds; a deadline returns success with
 `timed_out: true`. Supply `--wait-id` to make the wait cancellable from another
 process, then run `emo cancel-wait --wait-id <id>`. The daemon bounds active
 waiters, timeout length, and wait-id length; see
-[ADR 0011](../adr/0011-shared-access-layer.md).
+[ADR 0018](../adr/0018-shared-access-layer.md).
 
 Prefer `send --text-stdin` over `--text` so the body never enters argv or shell
 history. Stdin is read before the daemon is contacted, is limited to the default
@@ -226,7 +226,7 @@ stable JSON envelope with `ok`, exactly one of `data`/`error`, and `meta`
 (`protocol`, `operation`, `request_id`). JSON successes are written to stdout;
 JSON failures are written to stderr and leave stdout empty. Human diagnostics
 always use stderr. Error codes and exit codes are defined in
-[ADR 0011](../adr/0011-shared-access-layer.md).
+[ADR 0018](../adr/0018-shared-access-layer.md).
 
 `setup`, `doctor`, and desktop inspection commands retain their existing
 presentation and are outside the Phase 1 shared envelope.

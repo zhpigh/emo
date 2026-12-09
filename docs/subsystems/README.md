@@ -80,7 +80,7 @@ Cross-cutting material:
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
 - [Unified email channel](emo-channel-email.md)
 - [Unified email channel ADR](../adr/0004-unified-email-channel.md)
-- [Shared access layer, JSON, and bounded wait ADR](../adr/0011-shared-access-layer.md)
+- [Shared access layer, JSON, and bounded wait ADR](../adr/0018-shared-access-layer.md)
 - [Development RSI loop and metrics](../engineering/development-rsi.md)
 - [Read-only Orca worker recovery](../engineering/worker-recovery.md)
 - [Independent review checklist](../engineering/review-checklist.md)

@@ -38,7 +38,7 @@ The explicit CLI command or MCP tool call is the send-confirmation boundary.
 
 `emo-api` owns the stable CLI envelope, operation names, error codes, request-id
 generation, and CLI exit-code mapping. See
-[ADR 0011](../adr/0011-shared-access-layer.md) for the complete contract.
+[ADR 0018](../adr/0018-shared-access-layer.md) for the complete contract.
 
 The envelope is emitted by the CLI adapter, not by MCP. MCP returns tool result
 JSON and uses the same `error_code` values inside structured tool errors, so a
@@ -67,7 +67,7 @@ channel credentials or network.
 ## Stage 2 collaboration contract
 
 The Stage 2 P0 slice adds the local collaboration contract. The normative
-decision is [ADR 0004](../adr/0004-unified-collaboration-contract.md). This
+decision is [ADR 0017](../adr/0017-unified-collaboration-contract.md). This
 page describes the code.
 
 ### Types
