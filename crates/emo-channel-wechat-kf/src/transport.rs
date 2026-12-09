@@ -40,8 +40,21 @@ pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// platform generates one and returns it. This adapter supplies its own so it
 /// can correlate the request, and it stays inside the official bound.
 pub const MAX_MSGID_BYTES: usize = 32;
-/// Upper bound on one outbound text message.
-pub const MAX_TEXT_BYTES: usize = 16 * 1024;
+/// The official limit on one outbound `text.content`.
+///
+/// The official parameter documentation for `kf/send_msg` states: 「消息内容，
+/// 最长不超过 2048 个字节，超出部分截断」 — at most 2048 bytes, and the
+/// excess is **truncated**.
+///
+/// The limit is therefore exactly the official bound, with no headroom: a body
+/// of 2048 bytes is delivered whole, and a longer one is refused locally
+/// rather than truncated by the platform. Truncation would mean the body the
+/// owner approved, the body the confirmation hash covers, and the body the
+/// customer actually receives were three different bodies.
+///
+/// The limit counts UTF-8 **bytes**, so a Chinese character costs about three
+/// of them.
+pub const MAX_TEXT_BYTES: usize = 2048;
 /// The official access token is valid for 7200 seconds. emo renews it early so
 /// a send never races the expiry.
 pub const TOKEN_TTL: Duration = Duration::from_secs(7200);
@@ -79,6 +92,9 @@ pub enum TransportError {
     RateLimited,
     /// The platform reported a specific error code.
     Api { code: i64 },
+    /// The outbound text exceeded the official limit. The platform would
+    /// truncate it silently, so emo refuses it locally instead.
+    TextTooLong { size: usize, limit: usize },
     /// The response body was not the documented shape.
     Malformed,
     /// The response exceeded the safety limit.
@@ -97,6 +113,12 @@ impl fmt::Display for TransportError {
             Self::Api { code } => {
                 write!(formatter, "WeChat Customer Service error code {code}")
             }
+            Self::TextTooLong { size, limit } => {
+                write!(
+                    formatter,
+                    "WeChat Customer Service text is {size} bytes; the official limit is {limit} bytes"
+                )
+            }
             Self::Malformed => formatter.write_str("invalid WeChat Customer Service response"),
             Self::ResponseTooLarge => formatter
                 .write_str("WeChat Customer Service response exceeds the 1 MiB safety limit"),
@@ -112,6 +134,9 @@ impl From<TransportError> for EmoError {
     fn from(error: TransportError) -> Self {
         match error {
             TransportError::Network => Self::DeliveryOutcomeUnknown,
+            // A local refusal, not an unknown outcome: nothing was sent, so
+            // the owner must not be told the delivery state is unknown.
+            TransportError::TextTooLong { size, limit } => Self::MessageTooLarge { size, limit },
             error => Self::Channel(error.to_string()),
         }
     }
@@ -356,6 +381,16 @@ impl WeChatKfTransport for HttpTransport {
                 code: errcode::MSGID_TOO_LONG,
             });
         }
+        // The official text bound is enforced locally, before the request.
+        // The platform **silently truncates** an over-long body, so a send
+        // that went out would deliver a different body than the one the
+        // owner approved.
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(TransportError::TextTooLong {
+                size: text.len(),
+                limit: MAX_TEXT_BYTES,
+            });
+        }
         let payload = json!({
             "touser": external_userid,
             "open_kfid": open_kfid,
@@ -584,6 +619,13 @@ mod tests {
             assert!(!rendered.contains("wm"));
             assert!(!rendered.contains("access_token="));
         }
+    }
+
+    #[test]
+    fn the_official_text_bound_is_the_documented_limit() {
+        // The platform silently truncates a longer body, so emo must refuse it
+        // locally rather than deliver a body the owner did not approve.
+        assert_eq!(MAX_TEXT_BYTES, 2048);
     }
 
     #[test]

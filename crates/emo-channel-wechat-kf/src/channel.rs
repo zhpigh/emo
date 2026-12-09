@@ -629,6 +629,64 @@ mod tests {
         }
     }
 
+    /// A body longer than the official limit is refused locally.
+    ///
+    /// The platform silently truncates such a body, so the body the owner
+    /// approved and the body the customer receives would differ. The refusal
+    /// must happen before an approval is minted, so the owner is never asked
+    /// to approve a body the platform would truncate.
+    #[tokio::test]
+    async fn a_body_longer_than_the_official_limit_is_refused_locally() {
+        let transport = FakeTransport::new();
+        let channel = channel(transport.clone());
+        transport.sync_pages.lock().unwrap().push(SyncedPage {
+            messages: vec![customer_message("wm1", 3)],
+            next_cursor: None,
+            has_more: false,
+        });
+        let events = channel
+            .pull_once(None, "synthetic-callback-token")
+            .await
+            .unwrap();
+        let person = events[0].envelope.sender_ref.clone().unwrap();
+
+        let too_long = "a".repeat(crate::transport::MAX_TEXT_BYTES + 1);
+        // The approval is refused outright.
+        let error = channel
+            .prepare_send(&person, &SecretBytes::from_text(&too_long))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, EmoError::MessageTooLarge { .. }),
+            "unexpected refusal: {error}"
+        );
+        assert!(transport.sends.lock().unwrap().is_empty());
+
+        // A body exactly at the official limit is still accepted.
+        let exact = "a".repeat(crate::transport::MAX_TEXT_BYTES);
+        let preview = channel
+            .prepare_send(&person, &SecretBytes::from_text(&exact))
+            .await
+            .expect("a body at the official limit must be preparable");
+        assert_eq!(preview.body_size, crate::transport::MAX_TEXT_BYTES);
+    }
+
+    /// The old limit was eight times the official one.
+    ///
+    /// 2048 bytes is the official bound; 16384 was emo's own headroom, and
+    /// the platform would have silently truncated anything between them.
+    #[test]
+    fn the_previous_text_limit_would_have_been_truncated_by_the_platform() {
+        assert_eq!(crate::transport::MAX_TEXT_BYTES, 2048);
+        // The body the old limit accepted, and the platform would have
+        // silently shortened.
+        let old_limit_body = "a".repeat(16 * 1024);
+        assert!(
+            old_limit_body.len() > crate::transport::MAX_TEXT_BYTES,
+            "the old limit was eight times the official one"
+        );
+    }
+
     /// The previous generator was 39 bytes — seven over the official limit.
     ///
     /// This is the regression guard for that specific defect: the length is
