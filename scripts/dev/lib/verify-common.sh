@@ -217,10 +217,18 @@ run_constructed() {
             [ -n "$name" ] && unset "$name" 2>/dev/null || true
         done < <(env | sed 's/=.*//')
     fi
-    for argument in "${assignments[@]}"; do
+    # Bash 3.2 with nounset requires guarding an empty array expansion. Both
+    # arrays are empty whenever the caller passes no assignments or no command,
+    # so the unguarded form would abort on a call the helper still accepts.
+    # The guarded form yields zero words for an empty array and every element
+    # otherwise, which is the construct verify-channel.sh uses for
+    # COLLECTED_ENV.
+    for argument in ${assignments[@]+"${assignments[@]}"}; do
         export "$argument"
     done
-    exec "${command[@]}"
+    # `exec` with no arguments is a silent no-op that returns 0 on bash 3.2, so
+    # `set -e` does not catch an empty command. Callers must always pass one.
+    exec ${command[@]+"${command[@]}"}
 }
 
 # Synchronous form for callers that must keep running afterwards.
