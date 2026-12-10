@@ -379,3 +379,54 @@ home still owned by a live daemon or killing the wrong process.
   the constructed environment keeps them out of the fixture's environment.
 - `scripts/dev/verify-harness.sh` never runs a live Harness session, and no emo
   child it starts reads or writes the operator's real `$HOME` or `EMO_HOME`.
+
+## The COLLECTED_ENV expansion criterion
+
+`scripts/dev/verify-channel.sh` guards every expansion of the `${COLLECTED_ENV[@]}`
+array against `set -u`. The guard itself is `${COLLECTED_ENV[@]+"${COLLECTED_ENV[@]}"}`,
+and the criterion that decides whether a given expansion needs such a guard is
+the awk program inside the script's self-test.
+
+The criterion is a static reader, so it cannot know the runtime values. The only
+sound question it can answer is "does this expansion abort in SOME reachable
+runtime state?". A form that aborts in no state is safe; a form that aborts in
+some state has to be reported.
+
+### The artifacts
+
+| File | What it is |
+| --- | --- |
+| `verify-channel.sh` | The script. The criterion is the awk program in its self-test. |
+| `extract-guard-criterion.sh` | Extracts the criterion **byte for byte** from the script, so what is tested is what ships. Also judges one form with `--form`. |
+| `guard-matrix.tsv` | The measured matrix: one row per (prefix, operator, subscript kind, operand variant, variable state), with one column per interpreter. |
+| `derive-guard-table.py` | Derives the `op_masks()` table in the criterion from the matrix, so the table cannot drift away from what bash does. |
+| `test-guard-criterion.sh` | The negative controls: one per defect class, in positive/negative pairs. |
+| `test-guard-criterion-mutants.sh` | Breaks one property of the criterion at a time and asserts the controls catch every break. |
+| `measure-guard-controls.sh` | The runtime oracle for the controls: measures whether each control form really aborts. |
+
+Run them with `just guard-criterion-test`.
+
+### How the criterion was measured
+
+Two things have to be pinned down before a verdict means anything.
+
+**Which interpreter.** The matrix names the interpreter by its absolute path.
+On macOS, `bash` on `PATH` is `/opt/homebrew/bin/bash` (GNU bash 5.3) while
+`/bin/bash` is the system bash 3.2, and the script runs under the latter on the
+macOS CI lane. A harness that invokes an implicit `bash` measures 5.3 while
+labelling the column "3.2", and the two columns end up measuring the same
+interpreter.
+
+**What "aborts" means.** The verdict is whether a marker line placed after the
+form was reached, not the exit code. An expansion that fails with an
+*arithmetic syntax error* (an element value such as `HOME=/usr/bin`) makes that
+one command fail, but the error does not trigger `errexit`: the script keeps
+running, and the final exit code is decided by the last command. An *unbound
+variable* (an element value that is a non-numeric word, such as
+`EMO_TOKEN=abc123`) really does abort. Reading the exit code instead of the
+marker conflates the two whenever the expansion happens to be the last command
+of the script.
+
+Every form is written **literally** into its own script file and executed.
+Passing a form as a `bash -c` argument lets the shell re-interpret the
+quoting, so the form under test would not be the form that runs.

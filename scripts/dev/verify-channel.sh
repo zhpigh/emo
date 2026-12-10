@@ -454,6 +454,7 @@ run_selftest() {
     canonical_guard="${dollar}{${name}[@]+\"${dollar}{${name}[@]}\"}"
     guard_rc=0
     unguarded_sites=$(awk -v name="$name" '
+
         function strip_comment(s,   i, c, out, n, in_sq, in_dq, prev) {
             n = length(s)
             out = ""
@@ -545,8 +546,28 @@ run_selftest() {
         }
         # Split one construct into its parts: the name, the subscript, the
         # operator, and the word that follows the operator.
+        # Split one construct into its parts: the prefix, the name, the
+        # subscript, the operator, and the operand that follows it.
+        #
+        # The prefix is the "!" or "#" that may sit between "${" and the
+        # name. It changes what the construct READS, so it is part of the
+        # judgement: "${#A[@]}" takes the LENGTH of the array and never
+        # aborts, while "${!A[0]}" reads one ELEMENT and is unbound when
+        # the array has none.
+        #
+        # The operand is the text that follows the operator. It is kept
+        # whole, because for a slice the offset and the length are both
+        # operands and both have to be scanned.
         function parse_construct(content,   i, n, c, j, c1, c2) {
             n = length(content)
+            i = 1
+            c_prefix = ""
+            c1 = substr(content, 1, 1)
+            if (c1 == "!" || c1 == "#") {
+                c_prefix = c1
+                content = substr(content, 2)
+                n = length(content)
+            }
             i = 1
             while (i <= n && is_name_char(substr(content, i, 1))) i++
             c_name = substr(content, 1, i - 1)
@@ -586,64 +607,630 @@ run_selftest() {
             else if (c1 == "=") { c_op = "equals"; c_word = substr(c_ops, 2) }
             else if (c1 == "?") { c_op = "question"; c_word = substr(c_ops, 2) }
             else if (c1 == "!") c_op = "bang"
-            else if (c1 == "#") c_op = (c2 == "#") ? "hash2" : "hash"
-            else if (c1 == "%") c_op = (c2 == "%") ? "pct2" : "pct"
-            else if (c1 == "/") c_op = (c2 == "/") ? "slash2" : "slash"
-            else if (c1 == "^") c_op = (c2 == "^") ? "caret2" : "caret"
-            else if (c1 == ",") c_op = (c2 == ",") ? "comma2" : "comma"
-            else if (c1 == "@") c_op = "at"
-            else if (c1 == "~") c_op = "tilde"
+            else if (c1 == "#") {
+                c_op = (c2 == "#") ? "hash2" : "hash"
+                c_word = (c2 == "#") ? substr(c_ops, 3) : substr(c_ops, 2)
+            }
+            else if (c1 == "%") {
+                c_op = (c2 == "%") ? "pct2" : "pct"
+                c_word = (c2 == "%") ? substr(c_ops, 3) : substr(c_ops, 2)
+            }
+            else if (c1 == "/") {
+                c_op = (c2 == "/") ? "slash2" : "slash"
+                c_word = (c2 == "/") ? substr(c_ops, 3) : substr(c_ops, 2)
+            }
+            else if (c1 == "^") {
+                c_op = (c2 == "^") ? "caret2" : "caret"
+                c_word = (c2 == "^") ? substr(c_ops, 3) : substr(c_ops, 2)
+            }
+            else if (c1 == ",") {
+                c_op = (c2 == ",") ? "comma2" : "comma"
+                c_word = (c2 == ",") ? substr(c_ops, 3) : substr(c_ops, 2)
+            }
+            else if (c1 == "@") { c_op = "at"; c_word = substr(c_ops, 3) }
+            else if (c1 == "~") { c_op = "tilde"; c_word = substr(c_ops, 2) }
+        }
+        # The states a variable can be in, as a STRING of letters:
+        #
+        #   u   the variable does not exist
+        #   e   the variable exists and holds no elements
+        #   f   the variable exists and holds at least one element
+        #
+        # The state of a construct is the set of states in which it is
+        # evaluated. It is a string, not a bit mask, because the awk on
+        # macOS is the BWK awk, which has no bitwise operators.
+        #
+        # The array this guard protects is ALWAYS assigned before it is
+        # expanded, so it is never "u": it is either empty (a channel with
+        # no required variables) or populated. Any other variable can be
+        # unset, so a construct of another variable is judged over all
+        # three.
+        function st_array() { return "ef" }
+        function st_free() { return "uef" }
+        # Is a state of the set in the set?
+        function st_in(set, state) { return index(set, state) > 0 }
+        # The states of the set that are also in the other set.
+        function st_and(a, b,   i, c, out) {
+            out = ""
+            for (i = 1; i <= length(a); i++) {
+                c = substr(a, i, 1)
+                if (index(b, c) > 0) out = out c
+            }
+            return out
+        }
+        # The subject aborts and the operand is reached, per (prefix,
+        # operator, subscript kind).
+        #
+        # Both facts are MEASURED, not assumed. Every cell was executed as
+        # a script file under "set -euo pipefail", on bash 3.2.57 and on
+        # bash 5.2.37, and the verdict was the EXIT CODE: printing an
+        # error is not aborting. The masks below are the union of the two
+        # versions, because the script runs under bash 3.2 on the macOS CI
+        # lane and under bash 5 on the ubuntu lane, so a form that aborts
+        # in either version has to be reported.
+        #
+        #   S  the states in which the SUBJECT itself aborts
+        #   O  the states in which the OPERAND is evaluated
+        #
+        # An operand is "reached" in a state when the form with an unbound
+        # operand aborts there and the form with a constant operand does
+        # not: if the constant form already aborts, the abort came from
+        # the subject and says nothing about the operand.
+        #
+        # The table is GENERATED, not written by hand. Regenerate it with
+        # scripts/dev/derive-guard-table.py and paste the result here.
+        function op_masks() {
+            if (c_prefix == "" && c_op == "plain") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "plus") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = "f"; return }
+            }
+            if (c_prefix == "" && c_op == "cplus") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = "f"; return }
+            }
+            if (c_prefix == "" && c_op == "minus") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "eu"; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = "eu"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = "eu"; return }
+            }
+            if (c_prefix == "" && c_op == "cminus") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "eu"; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = "eu"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = "eu"; return }
+            }
+            if (c_prefix == "" && c_op == "equals") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = "eu"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = "eu"; return }
+            }
+            if (c_prefix == "" && c_op == "cequals") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = "eu"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = "eu"; return }
+            }
+            if (c_prefix == "" && c_op == "question") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "cquestion") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "bang") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "hash") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = "f"; return }
+            }
+            if (c_prefix == "" && c_op == "hash2") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = "f"; return }
+            }
+            if (c_prefix == "" && c_op == "pct") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = "f"; return }
+            }
+            if (c_prefix == "" && c_op == "pct2") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = "f"; return }
+            }
+            if (c_prefix == "" && c_op == "slash") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = "f"; return }
+            }
+            if (c_prefix == "" && c_op == "slash2") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = "f"; return }
+            }
+            if (c_prefix == "" && c_op == "caret") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "caret2") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "comma") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "comma2") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "at") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "tilde") {
+                if (c_sub_kind == "elem") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "badcolon") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "" && c_op == "slice") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = "f"; return }
+            }
+            if (c_prefix == "" && c_op == "slicelen") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "eu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = "f"; return }
+            }
+            if (c_prefix == "!" && c_op == "plain") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "plus") {
+                if (c_sub_kind == "elem") { c_S = "fu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "u"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "u"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "cplus") {
+                if (c_sub_kind == "elem") { c_S = "fu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "u"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "u"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "minus") {
+                if (c_sub_kind == "elem") { c_S = "fu"; c_O = "ef"; return }
+                if (c_sub_kind == "num") { c_S = "u"; c_O = "ef"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "u"; c_O = "ef"; return }
+            }
+            if (c_prefix == "!" && c_op == "cminus") {
+                if (c_sub_kind == "elem") { c_S = "fu"; c_O = "ef"; return }
+                if (c_sub_kind == "num") { c_S = "u"; c_O = "ef"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "u"; c_O = "ef"; return }
+            }
+            if (c_prefix == "!" && c_op == "equals") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = "f"; return }
+            }
+            if (c_prefix == "!" && c_op == "cequals") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = "f"; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = "f"; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = "f"; return }
+            }
+            if (c_prefix == "!" && c_op == "question") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "cquestion") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "bang") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "hash") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "hash2") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "pct") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "pct2") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "slash") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "slash2") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "caret") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "caret2") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "comma") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "comma2") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "at") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "tilde") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "badcolon") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "slice") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "!" && c_op == "slicelen") {
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "plain") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "plus") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "cplus") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "minus") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "cminus") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "equals") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "cequals") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "question") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "cquestion") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "bang") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "hash") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "hash2") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "pct") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "pct2") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "slash") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "slash2") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "caret") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "caret2") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "comma") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "comma2") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "at") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "tilde") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "badcolon") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "slice") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            if (c_prefix == "#" && c_op == "slicelen") {
+                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+            }
+            c_S = "uef"; c_O = "uef"; return
         }
         # Judge a construct whose subject IS the array.
-        function judge_own(content) {
+        #
+        #   st     the states of the array in which this construct is
+        #          evaluated. A nested construct is judged against the
+        #          states in which it is actually reached, which is what
+        #          makes the canonical guard safe.
+        #   arith  whether this construct sits in an ARITHMETIC context.
+        function judge_own(content, st, arith) {
             parse_construct(content)
             # A subscript that is neither an element list nor a number is
             # itself an expansion that can be unbound, so the whole
             # construct aborts unless that name happens to be set. A static
             # reader cannot know, so it is a candidate.
             if (c_sub_kind == "other") return 1
-            # A "+" or ":+" default does not evaluate its word while the
-            # array is empty. That is what makes the construct guarded, and
-            # it holds for every spelling of the guard.
-            if (c_op == "plus" || c_op == "cplus") return 0
-            # A "-" or ":-" default evaluates its word, so the word has to
-            # be checked for a nested expansion of the array.
-            if (c_op == "minus" || c_op == "cminus") {
-                if (c_word == "") return 0
-                return scan_text(c_word)
+            if (arith) {
+                # In an arithmetic context only the VALUE of the
+                # construct matters: bash re-parses the expanded words as
+                # arithmetic expressions, so a credential value such as
+                # "abc123" is taken apart and its "abc123" is read as a
+                # variable name, which is not set. The value aborts only
+                # when the array holds something, so an empty array is
+                # safe here.
+                #
+                # A "#" prefix is the exception: it takes the LENGTH,
+                # which is a number, and a number is always valid
+                # arithmetic.
+                if (c_prefix == "#") return 0
+                return st_in(st, "f") ? 1 : 0
             }
-            # An assignment evaluates its word. On an element list it also
-            # aborts outright, with a bad array subscript.
-            if (c_op == "equals" || c_op == "cequals") {
-                if (c_sub_kind == "elem") return 1
-                if (c_word == "") return 0
-                return scan_text(c_word)
-            }
-            # These leave the array itself alone.
-            if (c_op == "hash" || c_op == "hash2") return 0
-            if (c_op == "pct" || c_op == "pct2") return 0
-            if (c_op == "slice") return 0
             # A "/" pattern substitution is safe when it is well formed --
-            # "${A[@]/e/X}" does not abort on an empty array -- but the
-            # malformed "${A[@]/}" has no pattern, and bash rejects the
-            # whole construct with a bad substitution. So the "/" operator
-            # needs its own case.
-            if (c_op == "slash" || c_op == "slash2") {
-                if (c_op == "slash" && substr(c_ops, 2) == "") return 1
-                return 0
+            # "${A[@]/e/X}" does not abort -- but the malformed "${A[@]/}"
+            # has no pattern, and bash rejects the whole construct with a
+            # bad substitution. So the "/" operator needs its own case.
+            if (c_op == "slash" && c_word == "") return 1
+            op_masks()
+            # The subject aborts in a state the array can be in. The empty
+            # state is reachable: a channel with no required variables
+            # leaves the array empty. The full state is reachable too, and
+            # that is where a numeric subscript bites: on bash 5
+            # "${A[0]}" is an unbound variable even when the array has
+            # elements.
+            if (st_and(c_S, st) != "") return 1
+            # The operand is evaluated only in the states the table names.
+            # When it is evaluated, a nested expansion inside it can
+            # abort, so the operand has to be scanned -- and it is scanned
+            # in exactly those states, because a nested construct is
+            # judged against the states in which it is reached.
+            if (st_and(c_O, st) == "") return 0
+            if (c_op == "slice") {
+                # A ":offset" slice does not touch the value of the array,
+                # but the OFFSET and the LENGTH are operands, and they are
+                # evaluated. They are also ARITHMETIC contexts, so a
+                # nested expansion in an offset or a length is a
+                # candidate whenever the slice is reached.
+                return scan_text(c_ops, st_and(c_O, st), 1, 1)
             }
-            # These abort on the empty array.
-            if (c_op == "question" || c_op == "cquestion") return 1
-            if (c_op == "bang") return 1
-            if (c_op == "caret" || c_op == "caret2") return 1
-            if (c_op == "comma" || c_op == "comma2") return 1
-            if (c_op == "at") return 1
-            if (c_op == "tilde") return 1
-            if (c_op == "badcolon") return 1
-            return 1
+            # Every other operand is a value, a pattern or a replacement.
+            # It is not an arithmetic context, so a nested expansion is
+            # judged on its own merits, in the state in which the operand
+            # is evaluated.
+            #
+            # The LAZY case needs care. A "+" or ":+" word is evaluated
+            # only when the array is POPULATED, and a bare expansion of a
+            # POPULATED array is not unbound. That is why the canonical
+            # guard never aborts, and it is why the
+            # exemption has to be narrow: it holds only when the thing
+            # nested in the word is a bare expansion of the SAME array.
+            #
+            #   ${A[@]+...}      the same array  -> safe
+            #   ${A[@]+...}      another array   -> a candidate:
+            #                                  that the variable state is
+            #                                  independent of the the array
+            #   "${A[@]+${A[@]:${A[@]}}}"  a slice of it   -> a candidate:
+            #                                  an offset is an arithmetic
+            #                                  context
+            if (c_op == "plus" || c_op == "cplus") {
+                return scan_lazy_word(c_word, st_and(c_O, st))
+            }
+            return scan_text(c_word, st_and(c_O, st), 0, 1)
         }
-        # Judge a construct of some OTHER variable whose operands may still
-        # expand the array.
+        # Scan the word of a LAZY operator, that is a "+" or ":+" default.
+        #
+        # The word is evaluated only when the array is POPULATED, so it is
+        # judged in the populated state. A bare expansion of the array
+        # itself is safe there: the array is populated, so it is not
+        # unbound. Anything else in the word is judged on its own merits:
+        #
+        #   a bare expansion of ANOTHER variable is a candidate, because
+        #   that the variable state is independent of the the array;
+        #   a SLICE or a SUBSCRIPT of the array is a candidate, because it
+        #   is an arithmetic context: bash re-parses the expanded words
+        #   as arithmetic expressions, so a credential value such as
+        #   "abc123" is taken apart and its "abc123" is read as a
+        #   variable name, which is not set.
+        function scan_lazy_word(word, st) {
+            if (word == "") return 0
+            return scan_text(word, st, 0, 2)
+        }
+        # Judge a construct of some OTHER variable.
         #
         # Every operand position is a candidate. Whether a position is
         # EVALUATED depends on the runtime state of the other variable: a
@@ -653,10 +1240,95 @@ run_selftest() {
         # positions there EXISTS a state in which the nested expansion of
         # the array aborts, and a static reader cannot rule that state out.
         # The bare expansion is therefore reported from every position.
-        function judge_other(content) {
-            return scan_text(content)
+        #
+        # The other variable has a state of its own, which is independent
+        # of the array state, so it is judged over all three states. The
+        # array state that reaches this construct is passed through
+        # unchanged: the array is the same variable at every depth.
+        function judge_other(content, st) {
+            parse_construct(content)
+            if (c_sub_kind == "other") return 1
+            op_masks()
+            if (st_and(c_S, st_free()) != "") return 1
+            if (st_and(c_O, st_free()) == "") return 0
+            if (c_op == "slice") {
+                return scan_text(c_ops, st, 1, 1)
+            }
+            return scan_text(c_word, st, 0, 1)
         }
-        function handle_dollar(s, i,   c, nlen, cstart, cclose, content, nxt, verdict) {
+        # Look for the array inside a construct of another variable, without
+        # reporting the other variable itself. This is the top-level mode:
+        # the guard is about the array, so an unrelated construct that can
+        # abort is not a finding on its own -- but the array may still be
+        # nested inside it, and then it is.
+        function descend_other(content, st) {
+            parse_construct(content)
+            if (c_sub_kind != "none" && c_sub_kind != "elem" && c_sub_kind != "num") {
+                if (scan_text(c_sub, st, 1, 0)) return 1
+            }
+            if (c_op == "slice") return scan_text(c_ops, st, 1, 0)
+            return scan_text(c_word, st, 0, 0)
+        }
+        # Judge one construct found in a piece of text.
+        #
+        #   mode 0  top level: only the array is a finding. A construct of
+        #           another variable is not a finding on its own, but the
+        #           array may be nested inside it.
+        #   mode 1  nested inside the array: the enclosing construct can
+        #           abort too, so a construct of another variable is a
+        #           finding as well.
+        #   mode 2  inside the word of a LAZY operator. The word is
+        #           evaluated only when the array is populated, so a bare
+        #           expansion of the array itself is safe there, while
+        #           anything else is judged on its own merits.
+        function scan_construct(content, st, arith, mode) {
+            parse_construct(content)
+            if (c_name == name) {
+                if (mode == 2) return judge_own_lazy(content, st)
+                return judge_own(content, st, arith)
+            }
+            if (mode == 1) return judge_other(content, st)
+            if (mode == 2) return judge_other_lazy(content, st)
+            return descend_other(content, st)
+        }
+        # Judge the array when it appears in the word of a LAZY operator.
+        #
+        # The word is evaluated only when the array is POPULATED, so the
+        # array is not unbound there and a bare expansion is safe. That is
+        # what makes the canonical guard safe.
+        #
+        # But a SLICE or a SUBSCRIPT of the array is not a bare expansion:
+        # it is an arithmetic context, and bash re-parses the expanded
+        # words as arithmetic expressions, so a credential value such as
+        # "abc123" is taken apart and its "abc123" is read as a variable
+        # name, which is not set.
+        function judge_own_lazy(content, st) {
+            parse_construct(content)
+            if (c_sub_kind == "other") return 1
+            if (c_op == "slice" || c_op == "slicelen") return 1
+            if (c_prefix == "#") return 0
+            if (c_prefix == "!") {
+                # "${!A[@]}" takes the KEYS of the array, which exist
+                # whenever the array has elements, so it is safe. But
+                # "${!A[0]}" reads one ELEMENT, and an element that is
+                # not there is unbound.
+                if (c_sub_kind == "elem") return 0
+                if (c_sub_kind == "num") return st_in(st, "f") ? 1 : 0
+                return 1
+            }
+            # A bare expansion, a pattern or a replacement of the array.
+            # The array is populated here, so none of them is unbound.
+            # But an assignment to an element list aborts with a bad array
+            # subscript when the array is empty, and it is not empty here.
+            return 0
+        }
+        # Judge a construct of ANOTHER variable in the word of a lazy
+        # operator. That the variable state is independent of the the array,
+        # so it can be unset while the array is populated.
+        function judge_other_lazy(content, st) {
+            return judge_other(content, st)
+        }
+        function handle_dollar(s, i, st, arith, mode,   c, nlen, cstart, cclose, content, nxt, verdict) {
             nlen = length(name)
             c = substr(s, i + 1, 1)
             if (c != "{") {
@@ -673,18 +1345,23 @@ run_selftest() {
             if (cclose == 0) { g_next = length(s) + 1; return 0 }
             nxt = cclose + 1
             content = substr(s, cstart, cclose - cstart)
-            if (substr(s, cstart, nlen) == name \
-                && !is_name_char(substr(s, cstart + nlen, 1))) {
-                verdict = judge_own(content)
-            } else {
-                verdict = judge_other(content)
-            }
+            verdict = scan_construct(content, st, arith, mode)
             # g_next is assigned only after the verdict is computed, because
             # judge and scan_text may recurse and overwrite it.
             g_next = nxt
             return verdict
         }
-        function scan_text(s,   i, n, c) {
+        # Scan a piece of text for an expansion of the array that can abort.
+        #
+        #   st     the states of the array in which this text is evaluated
+        #   arith  whether this text is an ARITHMETIC context. A
+        #          subscript, an offset and a length are: bash re-parses
+        #          the expanded words as arithmetic expressions, so a
+        #          credential value such as "abc123" is taken apart and
+        #          its "abc123" is read as a variable name, which is not
+        #          set.
+        #   mode   0 at the top level of a line, 1 inside the array
+        function scan_text(s, st, arith, mode,   i, n, c) {
             n = length(s)
             i = 1
             while (i <= n) {
@@ -702,7 +1379,7 @@ run_selftest() {
                         if (c == "\\") { i += 2; continue }
                         if (c == "\"") { i++; break }
                         if (c == "$") {
-                            if (handle_dollar(s, i)) return 1
+                            if (handle_dollar(s, i, st, arith, mode)) return 1
                             i = g_next
                             continue
                         }
@@ -711,7 +1388,7 @@ run_selftest() {
                     continue
                 }
                 if (c == "$") {
-                    if (handle_dollar(s, i)) return 1
+                    if (handle_dollar(s, i, st, arith, mode)) return 1
                     i = g_next
                     continue
                 }
@@ -722,7 +1399,12 @@ run_selftest() {
         {
             body = strip_comment($0)
             if (body ~ /^[ \t]*$/) next
-            if (scan_text(body)) print NR ": " $0
+            # The array is always assigned before it is expanded, so the
+            # states it can be in are "empty" and "full". The scan starts
+            # at the top level of the line, so only the array is a finding
+            # there; a construct of another variable is a finding only
+            # once the scan is nested inside the array.
+            if (scan_text(body, st_array(), 0, 0)) print NR ": " $0
         }
     ' "$SCRIPT_PATH") || guard_rc=$?
     # Count the aborting operator forms the criterion knows about. The count

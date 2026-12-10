@@ -28,7 +28,7 @@ package dir="dist/emo":
     scripts/dev/check-release-package.sh {{quote(dir)}}.tar.gz
 
 # The single completion gate.
-check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test plugin-package-test verify-observation
+check: fmt clippy test architecture docs dev-speed-test verify-selftest guard-criterion-test audit-guard worker-recovery release-package-test plugin-package-test verify-observation
 
 # Exercise the observe-only live path using a Unix-socket stand-in, never a provider.
 verify-observation:
@@ -74,6 +74,17 @@ verify-selftest:
     poison=$(type -P false)
     EMO_BIN="$poison" EMO_MCP_BIN="$poison" EMO_VERIFY_FIXTURE_BIN="$poison" \
         scripts/dev/verify-channel.sh --self-test --built-bin-dir "$bin_dir"
+
+# Offline contract test for the COLLECTED_ENV expansion criterion.
+#
+# The criterion is the awk program inside scripts/dev/verify-channel.sh.
+# These controls extract it BYTE FOR BYTE and judge it, so what is tested
+# is what ships. The mutant suite breaks one property of the criterion at
+# a time and asserts that the controls catch every break, so a control
+# that never fails proves nothing.
+guard-criterion-test:
+    scripts/dev/test-guard-criterion.sh
+    scripts/dev/test-guard-criterion-mutants.sh
 
 # Offline contract test for the read-only release-package content check.
 release-package-test:
