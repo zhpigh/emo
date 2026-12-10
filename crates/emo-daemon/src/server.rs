@@ -3,12 +3,14 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use emo_core::{
-    ApprovalEngine, CollabEngine, DispatchEngine, DispatchOutcome, RingBuffer, RosterEngine,
-    RosterSyncOutcome, UnpinOutcome, constant_time_eq, generate_hex_token, now_unix_ms,
+    ApprovalEngine, CollabEngine, DispatchEngine, DispatchOutcome, ResponderEngine, RingBuffer,
+    RosterEngine, RosterSyncOutcome, UnpinOutcome, canonical_target, constant_time_eq,
+    generate_hex_token, now_unix_ms,
 };
 use emo_proto::{
-    ActorKind, ChannelStatus, DeliveryStatus, IpcCommand, IpcRequest, IpcResponse, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION, RosterSource, SessionState,
+    Actor, ActorKind, ChannelStatus, DeliveryStatus, IpcCommand, IpcRequest, IpcResponse,
+    MAX_FRAME_BYTES, MessageView, PROTOCOL_VERSION, ResponderPolicy, ResponderScope, RosterSource,
+    SessionState,
 };
 use emo_store::FactStore;
 use fs2::FileExt;
@@ -35,9 +37,69 @@ struct CoreState {
     approvals: ApprovalEngine,
     collab: CollabEngine,
     roster: RosterEngine,
+    responder: ResponderEngine,
     dispatch: DispatchEngine,
     pairing: PairingManager,
     store: FactStore,
+}
+
+impl CoreState {
+    /// Projects a ring message for `actor`, granting `SourceBody` when either:
+    /// 1. Stage 2 `CollabEngine` grants `SourceBody`, OR
+    /// 2. The owner explicitly configured an `AutoReply` responder rule whose `harness`
+    ///    matches `actor.id` for `(channel, conversation_id)` and no other AI holds an
+    ///    active session on that conversation.
+    fn project_ring_message(&self, actor: &Actor, entry: &emo_core::RingEntry) -> MessageView {
+        let mut view = self.collab.project_message(actor, entry);
+        if view.text.is_none()
+            && self.auto_reply_grants_visibility(
+                actor,
+                &entry.envelope.source,
+                &entry.envelope.conversation_id,
+            )
+        {
+            view.text = Some(entry.text.to_string());
+        }
+        view
+    }
+
+    fn project_fetched_message(&self, actor: &Actor, view: MessageView) -> MessageView {
+        let orig_text = view.text.clone();
+        let mut projected = self.collab.project_message_view(actor, view);
+        if projected.text.is_none()
+            && self.auto_reply_grants_visibility(
+                actor,
+                &projected.envelope.source,
+                &projected.envelope.conversation_id,
+            )
+        {
+            projected.text = orig_text;
+        }
+        projected
+    }
+
+    fn auto_reply_grants_visibility(
+        &self,
+        actor: &Actor,
+        channel: &str,
+        conversation_id: &str,
+    ) -> bool {
+        if actor.kind != ActorKind::Agent {
+            return false;
+        }
+        if self
+            .collab
+            .active_ai_actor_for(channel, conversation_id)
+            .is_some_and(|assigned| assigned != actor.id)
+        {
+            return false;
+        }
+        let eff = self
+            .responder
+            .resolve(Some(channel), Some(conversation_id), None, None);
+        eff.policy == ResponderPolicy::AutoReply
+            && ResponderEngine::actor_matches_harness(&actor.id, &eff.harness)
+    }
 }
 
 fn persist_dispatch_outcome(
@@ -208,11 +270,18 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
         Err(err) => tracing::warn!(error = %err, "failed to load persisted roster_facts"),
     }
 
+    let mut responder = ResponderEngine::new();
+    match store.load_responder_rules() {
+        Ok(rules) => responder.load(rules),
+        Err(err) => tracing::warn!(error = %err, "failed to load persisted responder_rules"),
+    }
+
     let core = Arc::new(StdMutex::new(CoreState {
         ring: RingBuffer::default(),
         approvals: ApprovalEngine::new(),
         collab: CollabEngine::new(),
         roster,
+        responder,
         dispatch: DispatchEngine::new(),
         pairing: PairingManager::new(&config.home.root().display().to_string()),
         store,
@@ -223,6 +292,18 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
     let notify_for_cb = Arc::clone(&inbound_notify);
     let inbound_cb = Arc::new(move |envelope: emo_proto::Envelope, text: String| {
         let mut guard = core_for_cb.lock().expect("core lock poisoned");
+        let fp_ts = if envelope.timestamp_ms > 0 {
+            envelope.timestamp_ms
+        } else {
+            now_unix_ms()
+        };
+        guard.responder.record_inbound_fingerprint(
+            &envelope.source,
+            &envelope.conversation_id,
+            &envelope.sender_hash,
+            &text,
+            fp_ts,
+        );
         if let Some(seq) = guard.ring.push(envelope.clone(), text) {
             if let Err(err) = guard.store.record_inbound(&envelope) {
                 tracing::warn!(error = %err, "failed to record inbound task_fact");
@@ -635,7 +716,7 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     // Never write fetched messages to facts.db or disk.
                     let projected: Vec<_> = raw_msgs
                         .into_iter()
-                        .map(|m| guard.collab.project_message_view(&req.actor, m))
+                        .map(|m| guard.project_fetched_message(&req.actor, m))
                         .collect();
                     ("plugin", projected)
                 }
@@ -647,7 +728,7 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                             .read(Some(&channel), Some(&conversation_id), None, limit);
                     let projected: Vec<_> = entries
                         .into_iter()
-                        .map(|e| guard.collab.project_message(&req.actor, e))
+                        .map(|e| guard.project_ring_message(&req.actor, e))
                         .collect();
                     ("ring_fallback", projected)
                 }
@@ -677,7 +758,7 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             );
             let messages: Vec<_> = entries
                 .into_iter()
-                .map(|e| guard.collab.project_message(&req.actor, e))
+                .map(|e| guard.project_ring_message(&req.actor, e))
                 .collect();
             let latest_seq = guard.ring.latest_seq();
             IpcResponse::ok(
@@ -712,7 +793,7 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     if !entries.is_empty() {
                         let messages: Vec<_> = entries
                             .into_iter()
-                            .map(|e| guard.collab.project_message(&req.actor, e))
+                            .map(|e| guard.project_ring_message(&req.actor, e))
                             .collect();
                         let latest_seq = guard.ring.latest_seq();
                         return IpcResponse::ok(
@@ -769,17 +850,165 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             reply_to,
             session_id,
             ttl_ms,
+            contact_id,
+            group_id,
         } => {
-            let mut guard = rt.core.lock().expect("core lock poisoned");
-            if let Err(err) = guard.collab.authorize_prepare_send(
-                &req.actor,
-                &channel,
-                &target,
-                session_id.as_deref(),
-            ) {
-                return IpcResponse::err(req_id, err.code(), err.to_string());
-            }
             let now_ms = now_unix_ms();
+
+            // Check two-level cascading AI responder policy & anti-loop circuit breaker for AI actors.
+            let auto_reply_plan = if req.actor.kind == ActorKind::Agent {
+                let mut guard = rt.core.lock().expect("core lock poisoned");
+                let effective = guard.responder.resolve(
+                    Some(&channel),
+                    Some(&target),
+                    contact_id.as_deref(),
+                    group_id.as_deref(),
+                );
+                if effective.policy == ResponderPolicy::ManualOnly {
+                    return IpcResponse::err(
+                        req_id,
+                        "manual_only",
+                        "manual_only: AI replies disabled for this target",
+                    );
+                }
+
+                let collab_auth = guard.collab.authorize_prepare_send(
+                    &req.actor,
+                    &channel,
+                    &target,
+                    session_id.as_deref(),
+                );
+                let matches_harness =
+                    ResponderEngine::actor_matches_harness(&req.actor.id, &effective.harness);
+                let assigned_other = guard
+                    .collab
+                    .active_ai_actor_for(&channel, &target)
+                    .is_some_and(|assigned| assigned != req.actor.id);
+
+                if effective.policy == ResponderPolicy::AutoReply
+                    && !assigned_other
+                    && (matches_harness || (collab_auth.is_ok() && effective.harness.is_empty()))
+                {
+                    let canon_ch = match canonical_target(&channel) {
+                        Ok(v) => v,
+                        Err(err) => return IpcResponse::err(req_id, err.code(), err.to_string()),
+                    };
+                    let canon_target = match canonical_target(&target) {
+                        Ok(v) => v,
+                        Err(err) => return IpcResponse::err(req_id, err.code(), err.to_string()),
+                    };
+                    if text.is_empty() {
+                        return IpcResponse::err(
+                            req_id,
+                            "invalid_input",
+                            "outbound text must not be empty",
+                        );
+                    }
+                    let turns_in_window = match guard.responder.check_and_record_auto_reply(
+                        &canon_ch,
+                        &canon_target,
+                        &req.actor.id,
+                        &effective.harness,
+                        &effective.model,
+                        &text,
+                        effective.max_auto_turns_per_min,
+                        now_ms,
+                    ) {
+                        Ok(turns) => turns,
+                        Err(err) => return IpcResponse::err(req_id, err.code(), err.to_string()),
+                    };
+                    Some((canon_ch, canon_target, effective, turns_in_window))
+                } else {
+                    if let Err(err) = collab_auth
+                        && !(matches_harness && !assigned_other)
+                    {
+                        return IpcResponse::err(req_id, err.code(), err.to_string());
+                    }
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some((canon_ch, canon_target, effective, turns_in_window)) = auto_reply_plan {
+                let body_bytes = text.len();
+                match rt
+                    .plugins
+                    .send_text(&canon_ch, &canon_target, text, reply_to)
+                    .await
+                {
+                    Ok(sent) => {
+                        let display_name = rt.plugins.resolve_channel_display_name(&canon_ch).await;
+                        let takeover_identity = ResponderEngine::takeover_identity(
+                            &effective.harness,
+                            &effective.model,
+                            &req.actor.id,
+                        );
+                        let mut guard = rt.core.lock().expect("core lock poisoned");
+                        let _ = guard.store.record_outbound(
+                            &sent.message_id,
+                            &canon_ch,
+                            &canon_target,
+                            &takeover_identity,
+                            DeliveryStatus::Sent,
+                            body_bytes,
+                            sent.timestamp_ms,
+                        );
+                        // HARD INVARIANT: Stage 2 Auto-Surface on Managed Platform Roster
+                        // recording channel, conversation, and active `harness/model` takeover identity.
+                        let roster_entry = match guard.roster.surface_ai_takeover(
+                            &canon_ch,
+                            &display_name,
+                            &canon_target,
+                            None,
+                            None,
+                            None,
+                            &takeover_identity,
+                            sent.timestamp_ms,
+                        ) {
+                            Ok(entry) => {
+                                if let Err(err) = guard.store.upsert_roster_entry(&entry) {
+                                    tracing::warn!(
+                                        error = %err,
+                                        "failed to persist auto-surfaced auto-reply roster entry"
+                                    );
+                                }
+                                Some(entry)
+                            }
+                            Err(_) => None,
+                        };
+                        return IpcResponse::ok(
+                            req_id,
+                            json!({
+                                "status": "auto_sent",
+                                "sent": true,
+                                "auto_replied": true,
+                                "message_id": sent.message_id,
+                                "timestamp_ms": sent.timestamp_ms,
+                                "turns_in_window": turns_in_window,
+                                "responder": effective,
+                                "takeover_identity": takeover_identity,
+                                "roster_entry": roster_entry,
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        let guard = rt.core.lock().expect("core lock poisoned");
+                        let _ = guard.store.record_outbound(
+                            &format!("failed_auto_{}", generate_hex_token(6)),
+                            &canon_ch,
+                            &canon_target,
+                            &req.actor.id,
+                            DeliveryStatus::Failed,
+                            body_bytes,
+                            now_unix_ms(),
+                        );
+                        return IpcResponse::err(req_id, "send_failed", err.to_string());
+                    }
+                }
+            }
+
+            let mut guard = rt.core.lock().expect("core lock poisoned");
             match guard.approvals.prepare(
                 &channel,
                 &target,
@@ -1866,6 +2095,145 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                 }
                 Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
             }
+        }
+        IpcCommand::ResponderGet {
+            channel,
+            conversation_id,
+            contact_id,
+            group_id,
+        } => {
+            let guard = rt.core.lock().expect("core lock poisoned");
+            let effective = guard.responder.resolve(
+                channel.as_deref(),
+                conversation_id.as_deref(),
+                contact_id.as_deref(),
+                group_id.as_deref(),
+            );
+            let global_rule = guard
+                .responder
+                .get_rule(ResponderScope::Global, None, None)
+                .cloned();
+            let direct_rule = if let Some(ch) = channel.as_deref() {
+                conversation_id
+                    .as_deref()
+                    .and_then(|c| {
+                        guard
+                            .responder
+                            .get_rule(ResponderScope::Conversation, Some(ch), Some(c))
+                    })
+                    .or_else(|| {
+                        group_id.as_deref().and_then(|g| {
+                            guard
+                                .responder
+                                .get_rule(ResponderScope::Group, Some(ch), Some(g))
+                        })
+                    })
+                    .or_else(|| {
+                        contact_id.as_deref().and_then(|c| {
+                            guard
+                                .responder
+                                .get_rule(ResponderScope::Contact, Some(ch), Some(c))
+                        })
+                    })
+                    .cloned()
+            } else {
+                None
+            };
+            IpcResponse::ok(
+                req_id,
+                json!({
+                    "effective": effective,
+                    "direct_rule": direct_rule,
+                    "global_rule": global_rule,
+                }),
+            )
+        }
+        IpcCommand::ResponderSetGlobal {
+            harness,
+            model,
+            policy,
+            max_auto_turns_per_min,
+        } => {
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            match guard.responder.set_global(
+                &harness,
+                &model,
+                policy,
+                max_auto_turns_per_min,
+                now_ms,
+            ) {
+                Ok(rule) => {
+                    if let Err(err) = guard.store.upsert_responder_rule(&rule) {
+                        tracing::warn!(error = %err, "failed to persist global responder rule");
+                    }
+                    IpcResponse::ok(req_id, json!({ "rule": rule }))
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::ResponderSetTarget {
+            scope,
+            channel,
+            target_id,
+            harness,
+            model,
+            policy,
+            max_auto_turns_per_min,
+        } => {
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            match guard.responder.set_target(
+                scope,
+                &channel,
+                &target_id,
+                &harness,
+                &model,
+                policy,
+                max_auto_turns_per_min,
+                now_ms,
+            ) {
+                Ok(rule) => {
+                    if let Err(err) = guard.store.upsert_responder_rule(&rule) {
+                        tracing::warn!(error = %err, "failed to persist target responder rule");
+                    }
+                    IpcResponse::ok(req_id, json!({ "rule": rule }))
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::ResponderClearTarget {
+            scope,
+            channel,
+            target_id,
+        } => {
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            match guard.responder.clear_target(scope, &channel, &target_id) {
+                Ok(cleared) => {
+                    if cleared {
+                        let _ = guard.store.delete_responder_rule(
+                            scope,
+                            Some(&channel),
+                            Some(&target_id),
+                        );
+                    }
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "cleared": cleared,
+                            "scope": scope,
+                            "channel": channel,
+                            "target_id": target_id,
+                        }),
+                    )
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::ResponderList { channel } => {
+            let guard = rt.core.lock().expect("core lock poisoned");
+            let rules = guard.responder.list(channel.as_deref());
+            IpcResponse::ok(req_id, json!({ "rules": rules }))
         }
     }
 }

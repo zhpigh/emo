@@ -6,9 +6,10 @@
 use std::path::Path;
 
 use emo_proto::{
-    ApprovalMetadata, ApprovalState, DeliveryStatus, Direction, Envelope, Goal, GoalState,
-    GoalStep, Handoff, MessageKind, PluginConversationKind, ReceiptStatus, RosterEntry,
-    RosterSource, Session, SessionState, StepReceipt, StepState, Visibility,
+    ApprovalMetadata, ApprovalState, DEFAULT_MAX_AUTO_TURNS_PER_MIN, DeliveryStatus, Direction,
+    Envelope, Goal, GoalState, GoalStep, Handoff, MessageKind, PluginConversationKind,
+    ReceiptStatus, ResponderPolicy, ResponderRule, ResponderScope, RosterEntry, RosterSource,
+    Session, SessionState, StepReceipt, StepState, Visibility,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -156,6 +157,18 @@ pub const ROSTER_FACT_COLUMNS: &[&str] = &[
     "updated_at_ms",
 ];
 
+/// Allowlisted columns for `responder_rules` (strictly metadata/policy/harness/model names; zero message bodies).
+pub const RESPONDER_RULE_COLUMNS: &[&str] = &[
+    "scope",
+    "channel",
+    "target_id",
+    "harness",
+    "model",
+    "policy",
+    "max_auto_turns_per_min",
+    "updated_at_ms",
+];
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -287,6 +300,18 @@ CREATE TABLE IF NOT EXISTS roster_facts (
     pinned INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (channel_id, conversation_id)
+);
+
+CREATE TABLE IF NOT EXISTS responder_rules (
+    scope TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    model TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    max_auto_turns_per_min INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (scope, channel, target_id)
 );
 "#;
 
@@ -707,6 +732,99 @@ impl FactStore {
         let count: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM roster_facts", [], |row| row.get(0))?;
+        Ok(count)
+    }
+
+    pub fn upsert_responder_rule(&self, rule: &ResponderRule) -> StoreResult<()> {
+        let channel = rule.channel.as_deref().unwrap_or("");
+        let target_id = rule.target_id.as_deref().unwrap_or("");
+        self.conn.execute(
+            "INSERT INTO responder_rules
+             (scope, channel, target_id, harness, model, policy, max_auto_turns_per_min, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(scope, channel, target_id) DO UPDATE SET
+              harness = excluded.harness,
+              model = excluded.model,
+              policy = excluded.policy,
+              max_auto_turns_per_min = excluded.max_auto_turns_per_min,
+              updated_at_ms = excluded.updated_at_ms",
+            params![
+                rule.scope.as_str(),
+                channel,
+                target_id,
+                rule.harness,
+                rule.model,
+                rule.policy.as_str(),
+                i64::from(rule.max_auto_turns_per_min),
+                rule.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_responder_rule(
+        &self,
+        scope: ResponderScope,
+        channel: Option<&str>,
+        target_id: Option<&str>,
+    ) -> StoreResult<bool> {
+        let affected = self.conn.execute(
+            "DELETE FROM responder_rules WHERE scope = ?1 AND channel = ?2 AND target_id = ?3",
+            params![
+                scope.as_str(),
+                channel.unwrap_or(""),
+                target_id.unwrap_or(""),
+            ],
+        )?;
+        Ok(affected > 0)
+    }
+
+    pub fn load_responder_rules(&self) -> StoreResult<Vec<ResponderRule>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT scope, channel, target_id, harness, model, policy, max_auto_turns_per_min, updated_at_ms
+             FROM responder_rules
+             ORDER BY scope ASC, channel ASC, target_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                let scope_raw: String = row.get(0)?;
+                let ch_raw: String = row.get(1)?;
+                let tgt_raw: String = row.get(2)?;
+                let policy_raw: String = row.get(5)?;
+                let max_turns_i64: i64 = row.get(6)?;
+                let scope = ResponderScope::parse(&scope_raw).unwrap_or(ResponderScope::Global);
+                let policy =
+                    ResponderPolicy::parse(&policy_raw).unwrap_or(ResponderPolicy::RequireApproval);
+                let max_auto_turns_per_min = u32::try_from(max_turns_i64)
+                    .ok()
+                    .unwrap_or(DEFAULT_MAX_AUTO_TURNS_PER_MIN);
+                Ok(ResponderRule {
+                    scope,
+                    channel: if ch_raw.is_empty() {
+                        None
+                    } else {
+                        Some(ch_raw)
+                    },
+                    target_id: if tgt_raw.is_empty() {
+                        None
+                    } else {
+                        Some(tgt_raw)
+                    },
+                    harness: row.get(3)?,
+                    model: row.get(4)?,
+                    policy,
+                    max_auto_turns_per_min,
+                    updated_at_ms: row.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn count_responder_rules(&self) -> StoreResult<i64> {
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM responder_rules", [], |row| row.get(0))?;
         Ok(count)
     }
 

@@ -9,6 +9,7 @@ pub mod dispatch;
 pub mod envelope;
 pub mod ipc;
 pub mod plugin;
+pub mod responder;
 
 pub use approval::{ApprovalMetadata, ApprovalState, ApprovalView};
 pub use collab::{
@@ -27,6 +28,10 @@ pub use plugin::{
     AuthChallengeKind, AuthFieldSpec, HostToPlugin, PluginActionSpec, PluginContact,
     PluginContactKind, PluginConversation, PluginConversationKind, PluginInfo, PluginManifest,
     PluginSecretStatus, PluginToHost, validate_action_name,
+};
+pub use responder::{
+    DEFAULT_MAX_AUTO_TURNS_PER_MIN, EffectiveResponder, MAX_AUTO_TURNS_PER_MIN, ResponderPolicy,
+    ResponderRule, ResponderScope,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

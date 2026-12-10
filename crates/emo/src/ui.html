@@ -858,6 +858,36 @@
   .btn.danger:hover { background: var(--err); color: #ffffff; }
   .btn.sm { padding: 4.5px 10px; font-size: 12px; border-radius: 7px; }
 
+  /* macOS Native Segmented Control (Settings & Inspector Policy Picker) */
+  .seg-ctrl {
+    display: inline-flex;
+    width: 100%;
+    background: var(--bg-input);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 12px;
+    font-weight: 520;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active {
+    background: var(--bg-surface);
+    color: var(--text);
+    font-weight: 580;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+
   .inp, .sel, .txt {
     width: 100%;
     background: var(--bg-input);
@@ -1128,6 +1158,7 @@ let latestState = null;
 let selectedChat = null; // { channel_id, conversation_id }
 let historyCache = {};   // key -> MessageView[]
 let draftCache = {};     // key -> unsent composer text (browser RAM only)
+let responderDrafts = {}; // "global" | chatKey -> unsaved responder form draft (RAM only)
 let inspectorOpen = false;
 let searchText = "";
 let rosterFilter = { mode: "all", channel: "", groupTag: "" }; // mode: all | ai | group
@@ -1196,7 +1227,12 @@ const CHANNEL_MICRO = {
   email:    { bg: "#f59e0b", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>' },
   mail:     { bg: "#f59e0b", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>' },
   wecom:    { bg: "#2b7bfb", glyph: "W" },
-  qq:       { bg: "#12b7f5", glyph: "Q" }
+  qq:       { bg: "#12b7f5", glyph: "Q" },
+  harness:  { bg: "#4b5563", glyph: "H" },
+  codex:    { bg: "#374151", glyph: "X" },
+  gemini:   { bg: "#4f6d9a", glyph: "G" },
+  "claude-code": { bg: "#8c6d53", glyph: "C" },
+  antigravity: { bg: "#4a6fa5", glyph: "A" }
 };
 
 function resolveChannelMicro(channelId, displayName) {
@@ -1289,6 +1325,106 @@ function pendingApprovalsCountFor(channelId, convId) {
   return (latestState.approvals || []).filter(a =>
     a.meta.state === "pending" && a.meta.channel === channelId && a.meta.target === convId
   ).length;
+}
+
+const KNOWN_HARNESSES = ["claude-code", "codex", "gemini", "antigravity"];
+const POLICY_OPTIONS = [
+  ["require_approval", "需确认"],
+  ["auto_reply", "自动回复"],
+  ["manual_only", "仅人工"]
+];
+
+function policyLabel(policy) {
+  const found = POLICY_OPTIONS.find(p => p[0] === policy);
+  return found ? found[1] : "需确认";
+}
+
+function findResponderRule(scope, channelId, targetId) {
+  const rules = (latestState && latestState.responder_rules) || [];
+  return rules.find(r => {
+    if (r.scope !== scope) return false;
+    if (scope === "global") return true;
+    return r.channel === channelId && r.target_id === targetId;
+  }) || null;
+}
+
+function resolveEffectiveResponderLocal(channelId, convId, kind) {
+  const convRule = findResponderRule("conversation", channelId, convId);
+  if (convRule) return { effective: convRule, matched_scope: "conversation", direct: convRule };
+  const grpRule = findResponderRule("group", channelId, convId);
+  if (grpRule) return { effective: grpRule, matched_scope: "group", direct: grpRule };
+  const ctRule = findResponderRule("contact", channelId, convId);
+  if (ctRule) return { effective: ctRule, matched_scope: "contact", direct: ctRule };
+  const globalRule = findResponderRule("global", null, null);
+  if (globalRule) return { effective: globalRule, matched_scope: "global", direct: null };
+  return {
+    effective: {
+      harness: "",
+      model: "",
+      policy: "require_approval",
+      max_auto_turns_per_min: 6
+    },
+    matched_scope: "global",
+    direct: null
+  };
+}
+
+function buildPolicySegmented(currentPolicy, onChange) {
+  const wrap = el("div", "seg-ctrl");
+  for (const [val, lbl] of POLICY_OPTIONS) {
+    const b = el("button", "seg-btn" + (currentPolicy === val ? " active" : ""), lbl);
+    b.type = "button";
+    b.onclick = () => {
+      for (const sibling of wrap.querySelectorAll(".seg-btn")) sibling.classList.remove("active");
+      b.classList.add("active");
+      onChange(val);
+    };
+    wrap.appendChild(b);
+  }
+  return wrap;
+}
+
+function buildHarnessField(initialHarness, onChange) {
+  const wrap = el("div", "");
+  const sel = el("select", "sel");
+  const isCustom = !!initialHarness && !KNOWN_HARNESSES.includes(initialHarness);
+  const optEmpty = el("option", "", "未指定");
+  optEmpty.value = "";
+  sel.appendChild(optEmpty);
+  for (const h of KNOWN_HARNESSES) {
+    const o = el("option", "", h);
+    o.value = h;
+    if (!isCustom && initialHarness === h) o.selected = true;
+    sel.appendChild(o);
+  }
+  const optCustom = el("option", "", "自定义...");
+  optCustom.value = "__custom__";
+  if (isCustom) optCustom.selected = true;
+  sel.appendChild(optCustom);
+
+  const customInp = el("input", "inp");
+  customInp.placeholder = "输入自定义 Harness 名称";
+  customInp.value = isCustom ? initialHarness : "";
+  customInp.style.marginTop = "6px";
+  customInp.style.display = isCustom ? "block" : "none";
+
+  sel.onchange = () => {
+    if (sel.value === "__custom__") {
+      customInp.style.display = "block";
+      onChange(customInp.value.trim());
+    } else {
+      customInp.style.display = "none";
+      onChange(sel.value);
+    }
+  };
+  customInp.oninput = () => onChange(customInp.value.trim());
+
+  wrap.appendChild(sel);
+  wrap.appendChild(customInp);
+  return {
+    node: wrap,
+    getValue: () => (sel.value === "__custom__" ? customInp.value.trim() : sel.value)
+  };
 }
 
 function latestTimestampFor(entry) {
@@ -2244,6 +2380,117 @@ function renderInspector() {
   }
   root.appendChild(s1);
 
+  // Section 1b: Per-Conversation / Contact AI Responder Override
+  const sResp = el("div", "insp-section");
+  const respHead = el("div", "row-between");
+  respHead.appendChild(el("h3", "insp-title", "此会话 / 联系人 AI 接管覆盖"));
+  const resolved = resolveEffectiveResponderLocal(chId, convId, (entry && entry.kind) || "direct");
+  const isOverride = resolved.direct !== null;
+  respHead.appendChild(el("span", "chip" + (isOverride ? " ok" : ""), isOverride ? "单独指定" : "继承全局"));
+  sResp.appendChild(respHead);
+
+  const effSummary = el("div", "muted");
+  effSummary.style.marginBottom = "10px";
+  const effH = resolved.effective.harness || "未指定";
+  const effM = resolved.effective.model ? (" / " + resolved.effective.model) : "";
+  effSummary.textContent = "当前生效：" + effH + effM + " · " + policyLabel(resolved.effective.policy);
+  sResp.appendChild(effSummary);
+
+  const draftKey = chatKey(chId, convId);
+  const defaultScope = isOverride
+    ? resolved.direct.scope
+    : "conversation";
+  const draft = responderDrafts[draftKey] || {
+    scope: defaultScope,
+    harness: resolved.effective.harness || "",
+    model: resolved.effective.model || "",
+    policy: resolved.effective.policy || "require_approval",
+    max_auto_turns_per_min: resolved.effective.max_auto_turns_per_min || 6
+  };
+  const updateDraft = (patch) => {
+    responderDrafts[draftKey] = Object.assign({}, draft, patch);
+  };
+
+  const secondaryScope = (entry && (entry.kind === "group" || entry.kind === "channel")) ? "group" : "contact";
+  const scopeSel = el("select", "sel");
+  for (const [sv, sl] of [
+    ["conversation", "仅此会话"],
+    [secondaryScope, secondaryScope === "group" ? "此群组" : "此联系人"]
+  ]) {
+    const o = el("option", "", sl);
+    o.value = sv;
+    if (draft.scope === sv) o.selected = true;
+    scopeSel.appendChild(o);
+  }
+  scopeSel.onchange = () => updateDraft({ scope: scopeSel.value });
+  const lfScope = el("label", "fld");
+  lfScope.appendChild(el("span", "", "覆盖层级"));
+  lfScope.appendChild(scopeSel);
+  sResp.appendChild(lfScope);
+
+  const hField = buildHarnessField(draft.harness, (v) => updateDraft({ harness: v }));
+  const lfHarness = el("label", "fld");
+  lfHarness.appendChild(el("span", "", "AI Harness"));
+  lfHarness.appendChild(hField.node);
+  sResp.appendChild(lfHarness);
+
+  const mInp = el("input", "inp");
+  mInp.placeholder = "如 gemini-2.5-pro / claude-sonnet-4-6";
+  mInp.value = draft.model || "";
+  mInp.oninput = () => updateDraft({ model: mInp.value });
+  const lfModel = el("label", "fld");
+  lfModel.appendChild(el("span", "", "模型"));
+  lfModel.appendChild(mInp);
+  sResp.appendChild(lfModel);
+
+  let selectedPolicy = draft.policy || "require_approval";
+  const lfPolicy = el("label", "fld");
+  lfPolicy.appendChild(el("span", "", "回复策略"));
+  lfPolicy.appendChild(buildPolicySegmented(selectedPolicy, (p) => {
+    selectedPolicy = p;
+    updateDraft({ policy: p });
+  }));
+  sResp.appendChild(lfPolicy);
+
+  const respActs = el("div", "row-inline");
+  const saveOverrideBtn = el("button", "btn primary sm", "保存覆盖");
+  saveOverrideBtn.onclick = async () => {
+    try {
+      await api("/api/responder/target", "POST", {
+        scope: scopeSel.value,
+        channel: chId,
+        target_id: convId,
+        harness: hField.getValue(),
+        model: mInp.value.trim(),
+        policy: selectedPolicy,
+        max_auto_turns_per_min: Number(draft.max_auto_turns_per_min || 6)
+      });
+      delete responderDrafts[draftKey];
+      showToast("已保存 AI 接管覆盖");
+      await refresh();
+    } catch (e) { showToast(e.message, true); }
+  };
+  respActs.appendChild(saveOverrideBtn);
+
+  if (isOverride) {
+    const resetBtn = el("button", "btn sm ghost", "恢复继承全局");
+    resetBtn.onclick = async () => {
+      try {
+        await api("/api/responder/clear", "POST", {
+          scope: resolved.direct.scope,
+          channel: chId,
+          target_id: convId
+        });
+        delete responderDrafts[draftKey];
+        showToast("已恢复继承全局默认配置");
+        await refresh();
+      } catch (e) { showToast(e.message, true); }
+    };
+    respActs.appendChild(resetBtn);
+  }
+  sResp.appendChild(respActs);
+  root.appendChild(sResp);
+
   // Section 2: Channel Extension Actions
   const s2 = el("div", "insp-section");
   s2.appendChild(el("h3", "insp-title", "渠道扩展动作"));
@@ -2822,6 +3069,87 @@ function renderChannelsWorkspace(root) {
 
   sysCard.appendChild(grid);
   inner.appendChild(sysCard);
+
+  // Clean Minimal Global Default AI Responder Configuration Card
+  const gRule = findResponderRule("global", null, null) || latestState.responder_global || {
+    harness: "",
+    model: "",
+    policy: "require_approval",
+    max_auto_turns_per_min: 6
+  };
+  const gDraft = responderDrafts["global"] || {
+    harness: gRule.harness || "",
+    model: gRule.model || "",
+    policy: gRule.policy || "require_approval",
+    max_auto_turns_per_min: gRule.max_auto_turns_per_min || 6
+  };
+  const updateGlobalDraft = (patch) => {
+    responderDrafts["global"] = Object.assign({}, gDraft, patch);
+  };
+
+  const respCard = el("div", "ws-card");
+  const respHead = el("div", "row-between");
+  respHead.appendChild(el("h3", "insp-title", "默认 AI 接管配置"));
+  respHead.appendChild(el("span", "chip", policyLabel(gRule.policy || "require_approval")));
+  respCard.appendChild(respHead);
+
+  const rGrid = el("div", "form-grid");
+  const gHarness = buildHarnessField(gDraft.harness, (v) => updateGlobalDraft({ harness: v }));
+  const lfGH = el("label", "fld");
+  lfGH.appendChild(el("span", "", "默认 AI Harness"));
+  lfGH.appendChild(gHarness.node);
+  rGrid.appendChild(lfGH);
+
+  const gModelInp = el("input", "inp");
+  gModelInp.placeholder = "例如 claude-sonnet-4-6 / gemini-2.5-pro";
+  gModelInp.value = gDraft.model || "";
+  gModelInp.oninput = () => updateGlobalDraft({ model: gModelInp.value });
+  const lfGM = el("label", "fld");
+  lfGM.appendChild(el("span", "", "默认模型"));
+  lfGM.appendChild(gModelInp);
+  rGrid.appendChild(lfGM);
+
+  const gTurnsInp = el("input", "inp");
+  gTurnsInp.type = "number";
+  gTurnsInp.min = "0";
+  gTurnsInp.max = "60";
+  gTurnsInp.value = String(gDraft.max_auto_turns_per_min ?? 6);
+  gTurnsInp.oninput = () => updateGlobalDraft({ max_auto_turns_per_min: Number(gTurnsInp.value || 6) });
+  const lfGT = el("label", "fld");
+  lfGT.appendChild(el("span", "", "自动回复防循环上限（次/分）"));
+  lfGT.appendChild(gTurnsInp);
+  rGrid.appendChild(lfGT);
+  respCard.appendChild(rGrid);
+
+  let gPolicy = gDraft.policy || "require_approval";
+  const lfGP = el("label", "fld");
+  lfGP.appendChild(el("span", "", "默认回复策略"));
+  lfGP.appendChild(buildPolicySegmented(gPolicy, (p) => {
+    gPolicy = p;
+    updateGlobalDraft({ policy: p });
+  }));
+  respCard.appendChild(lfGP);
+
+  const gSaveRow = el("div", "row-between");
+  gSaveRow.style.marginTop = "10px";
+  gSaveRow.appendChild(el("span", "muted", "优先级：会话覆盖 > 群组/联系人覆盖 > 全局默认"));
+  const gSaveBtn = el("button", "btn primary sm", "保存默认配置");
+  gSaveBtn.onclick = async () => {
+    try {
+      await api("/api/responder/global", "POST", {
+        harness: gHarness.getValue(),
+        model: gModelInp.value.trim(),
+        policy: gPolicy,
+        max_auto_turns_per_min: Number(gTurnsInp.value || 6)
+      });
+      delete responderDrafts["global"];
+      showToast("已保存默认 AI 接管配置");
+      await refresh();
+    } catch (e) { showToast(e.message, true); }
+  };
+  gSaveRow.appendChild(gSaveBtn);
+  respCard.appendChild(gSaveRow);
+  inner.appendChild(respCard);
 
   // Active Interactive Auth Challenge Slot (QR / Fields / OAuth)
   if (activeAuth) {

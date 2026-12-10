@@ -17,7 +17,8 @@ use emo_daemon::{
     list_installed_plugins, remove_plugin, run_daemon,
 };
 use emo_proto::{
-    Actor, GoalBudget, GoalState, GoalStepSpec, IpcCommand, PluginConversationKind, Visibility,
+    Actor, GoalBudget, GoalState, GoalStepSpec, IpcCommand, PluginConversationKind,
+    ResponderPolicy, ResponderScope, Visibility,
 };
 use emo_store::FactStore;
 use scripting::ScriptError;
@@ -95,7 +96,7 @@ enum Commands {
         #[arg(long, default_value = "rpc-agent")]
         actor: String,
     },
-    /// Stage an outbound message for explicit single-use approval.
+    /// Stage an outbound message for explicit single-use approval (or auto-dispatch under AutoReply policy).
     Send {
         #[arg(long)]
         channel: String,
@@ -112,6 +113,15 @@ enum Commands {
         session: Option<String>,
         #[arg(long)]
         ttl_ms: Option<u64>,
+        /// Optional logical agent actor identifier (omit for local human owner).
+        #[arg(long)]
+        actor: Option<String>,
+        /// Optional contact ID for cascading responder policy resolution.
+        #[arg(long)]
+        contact: Option<String>,
+        /// Optional group ID for cascading responder policy resolution.
+        #[arg(long)]
+        group: Option<String>,
     },
     /// Approve (or reject) a pending outbound send once.
     Approve {
@@ -180,6 +190,11 @@ enum Commands {
     Actor {
         #[command(subcommand)]
         action: ActorCmd,
+    },
+    /// Configure two-level cascading AI Responder rules (Global & per-Conversation/Contact/Group overrides).
+    Responder {
+        #[command(subcommand)]
+        action: ResponderCmd,
     },
     /// Manage out-of-process channel plugins.
     Plugin {
@@ -501,6 +516,100 @@ enum ActorCmd {
     List,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum ResponderPolicyArg {
+    #[value(name = "require-approval", alias = "require_approval")]
+    RequireApproval,
+    #[value(name = "auto-reply", alias = "auto_reply")]
+    AutoReply,
+    #[value(name = "manual-only", alias = "manual_only")]
+    ManualOnly,
+}
+
+impl From<ResponderPolicyArg> for ResponderPolicy {
+    fn from(p: ResponderPolicyArg) -> Self {
+        match p {
+            ResponderPolicyArg::RequireApproval => ResponderPolicy::RequireApproval,
+            ResponderPolicyArg::AutoReply => ResponderPolicy::AutoReply,
+            ResponderPolicyArg::ManualOnly => ResponderPolicy::ManualOnly,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ResponderScopeArg {
+    Conversation,
+    Contact,
+    Group,
+}
+
+impl From<ResponderScopeArg> for ResponderScope {
+    fn from(s: ResponderScopeArg) -> Self {
+        match s {
+            ResponderScopeArg::Conversation => ResponderScope::Conversation,
+            ResponderScopeArg::Contact => ResponderScope::Contact,
+            ResponderScopeArg::Group => ResponderScope::Group,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ResponderCmd {
+    /// Resolve the effective AI responder for a target (Conversation > Group/Contact > Global).
+    Get {
+        #[arg(long)]
+        channel: Option<String>,
+        #[arg(long)]
+        conversation: Option<String>,
+        #[arg(long)]
+        contact: Option<String>,
+        #[arg(long)]
+        group: Option<String>,
+    },
+    /// Configure the global default AI responder harness, model, and reply policy.
+    SetGlobal {
+        #[arg(long)]
+        harness: String,
+        #[arg(long, default_value = "")]
+        model: String,
+        #[arg(long, value_enum, default_value_t = ResponderPolicyArg::RequireApproval)]
+        policy: ResponderPolicyArg,
+        #[arg(long)]
+        max_turns: Option<u32>,
+    },
+    /// Configure a per-conversation, per-contact, or per-group AI responder override.
+    SetTarget {
+        #[arg(long, value_enum)]
+        scope: ResponderScopeArg,
+        #[arg(long)]
+        channel: String,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        harness: String,
+        #[arg(long, default_value = "")]
+        model: String,
+        #[arg(long, value_enum, default_value_t = ResponderPolicyArg::RequireApproval)]
+        policy: ResponderPolicyArg,
+        #[arg(long)]
+        max_turns: Option<u32>,
+    },
+    /// Remove a per-target AI responder override so it inherits the global default.
+    ClearTarget {
+        #[arg(long, value_enum)]
+        scope: ResponderScopeArg,
+        #[arg(long)]
+        channel: String,
+        #[arg(long)]
+        target: String,
+    },
+    /// List configured AI responder rules (global and per-target overrides).
+    List {
+        #[arg(long)]
+        channel: Option<String>,
+    },
+}
+
 fn main() -> ExitCode {
     // Parse CLI synchronously first so `emo --version` / `--help` / `skill` / `schema` never spawn tokio.
     let cli = Cli::parse();
@@ -621,6 +730,9 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
             reply_to,
             session,
             ttl_ms,
+            actor,
+            contact,
+            group,
         } => {
             let body = if text_stdin {
                 let mut buf = String::new();
@@ -637,7 +749,11 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                     )
                 })?
             };
-            let client = IpcClient::new(home, Actor::human());
+            let caller = match actor {
+                Some(id) => scripting::validate_agent_actor_id(&id)?,
+                None => Actor::human(),
+            };
+            let client = IpcClient::new(home, caller);
             let data = client
                 .call(IpcCommand::PrepareSend {
                     channel,
@@ -646,6 +762,8 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                     reply_to,
                     session_id: session,
                     ttl_ms,
+                    contact_id: contact,
+                    group_id: group,
                 })
                 .await
                 .map_err(ScriptError::from_daemon)?;
@@ -920,6 +1038,65 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                     ttl_ms,
                 },
                 ActorCmd::List => IpcCommand::ListActors,
+            };
+            let data = client
+                .call(command)
+                .await
+                .map_err(ScriptError::from_daemon)?;
+            print_json(&data)
+        }
+        Commands::Responder { action } => {
+            let client = IpcClient::new(home, Actor::human());
+            let command = match action {
+                ResponderCmd::Get {
+                    channel,
+                    conversation,
+                    contact,
+                    group,
+                } => IpcCommand::ResponderGet {
+                    channel,
+                    conversation_id: conversation,
+                    contact_id: contact,
+                    group_id: group,
+                },
+                ResponderCmd::SetGlobal {
+                    harness,
+                    model,
+                    policy,
+                    max_turns,
+                } => IpcCommand::ResponderSetGlobal {
+                    harness,
+                    model,
+                    policy: policy.into(),
+                    max_auto_turns_per_min: max_turns,
+                },
+                ResponderCmd::SetTarget {
+                    scope,
+                    channel,
+                    target,
+                    harness,
+                    model,
+                    policy,
+                    max_turns,
+                } => IpcCommand::ResponderSetTarget {
+                    scope: scope.into(),
+                    channel,
+                    target_id: target,
+                    harness,
+                    model,
+                    policy: policy.into(),
+                    max_auto_turns_per_min: max_turns,
+                },
+                ResponderCmd::ClearTarget {
+                    scope,
+                    channel,
+                    target,
+                } => IpcCommand::ResponderClearTarget {
+                    scope: scope.into(),
+                    channel,
+                    target_id: target,
+                },
+                ResponderCmd::List { channel } => IpcCommand::ResponderList { channel },
             };
             let data = client
                 .call(command)

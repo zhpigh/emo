@@ -7,6 +7,7 @@
 pub mod approval;
 pub mod collab;
 pub mod dispatch;
+pub mod responder;
 pub mod ring;
 pub mod roster;
 pub mod security;
@@ -19,6 +20,7 @@ pub use dispatch::{
     DEFAULT_ACTOR_LATENCY_MS, DEFAULT_ACTOR_MAX_CONCURRENCY, DEFAULT_ACTOR_TTL_MS, DispatchEngine,
     DispatchOutcome, MAX_ACTOR_TTL_MS, MAX_GOAL_STEPS, RouteDecision,
 };
+pub use responder::{AUTO_REPLY_WINDOW_MS, ResponderEngine};
 pub use ring::{DEFAULT_MAX_BYTES, DEFAULT_MAX_MESSAGES, RingBuffer, RingEntry};
 pub use roster::{RosterEngine, RosterSyncOutcome, UnpinOutcome};
 pub use security::{
@@ -61,6 +63,8 @@ pub enum CoreError {
     CircuitBroken(String),
     #[error("goal step dependencies contain a cycle")]
     CyclicDependencies,
+    #[error("manual_only: AI replies disabled for this target")]
+    ManualOnly,
 }
 
 impl CoreError {
@@ -83,6 +87,7 @@ impl CoreError {
             Self::NoEligibleChannel => "no_eligible_channel",
             Self::CircuitBroken(_) => "circuit_broken",
             Self::CyclicDependencies => "cyclic_dependencies",
+            Self::ManualOnly => "manual_only",
         }
     }
 }
