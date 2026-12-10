@@ -607,7 +607,12 @@ where
                         }
                     };
                     if let Some(kind) = detected.kind {
-                        let adapter = Arc::new(LocalMailAdapter::new(kind));
+                        let offline_mock = probe_override.is_some();
+                        let adapter = Arc::new(LocalMailAdapter::new_with_options(
+                            kind,
+                            offline_mock,
+                            detected.accounts,
+                        ));
                         *state.local_mail.lock().await = Some(adapter);
                         state.connected.store(true, Ordering::SeqCst);
                         let detail = format!("connected ({})", kind.display_name());
@@ -1431,8 +1436,15 @@ async fn handle_send(
     reply_to: Option<&str>,
 ) -> Result<(String, i64), String> {
     if let Some(local) = state.local_mail.lock().await.clone() {
+        if conversation_id.starts_with("mail:")
+            && let Some((addr, subj)) = local.resolve_thread_reply(conversation_id).await
+        {
+            return local
+                .send_text(&[addr], &[], Some(&subj), text, reply_to)
+                .await;
+        }
         let (to, cc) = parse_email_recipients(conversation_id)?;
-        return local.send_text(&to, &cc, text, reply_to).await;
+        return local.send_text(&to, &cc, None, text, reply_to).await;
     }
     let config = state
         .config

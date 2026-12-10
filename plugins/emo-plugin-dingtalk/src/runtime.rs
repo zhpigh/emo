@@ -232,10 +232,13 @@ pub async fn run_stdio() {
 
                 if prefer_desktop {
                     let probe_override = config.get("desktop_available").and_then(Value::as_bool);
+                    let offline_mock = probe_override.is_some();
                     let det = detect_local_desktop(probe_override).await;
                     if det.detected && det.signed_in {
                         session = Some(RunningSession {
-                            backend: ActiveBackend::Desktop(Arc::new(DesktopAdapter::new())),
+                            backend: ActiveBackend::Desktop(Arc::new(
+                                DesktopAdapter::new_with_mode(offline_mock),
+                            )),
                             stop_tx: None,
                             stream_task: None,
                             pump_task: None,
