@@ -236,6 +236,15 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
     if !constant_time_eq(&req.token, &rt.token) {
         return IpcResponse::err(req_id, "unauthorized", "invalid daemon capability token");
     }
+    if req.actor.kind == ActorKind::Agent
+        && (req.actor.id.trim().is_empty() || req.actor.id.trim().eq_ignore_ascii_case("human"))
+    {
+        return IpcResponse::err(
+            req_id,
+            "forbidden",
+            "agent actor must have a non-empty id and cannot impersonate reserved `human` identity",
+        );
+    }
 
     match req.command {
         IpcCommand::Ping => IpcResponse::ok(

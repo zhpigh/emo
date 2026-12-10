@@ -1,4 +1,6 @@
 mod mcp;
+mod schema;
+mod scripting;
 mod setup;
 mod ui;
 
@@ -13,6 +15,7 @@ use emo_daemon::{
 };
 use emo_proto::{Actor, GoalBudget, GoalState, GoalStepSpec, IpcCommand, Visibility};
 use emo_store::FactStore;
+use scripting::ScriptError;
 use serde_json::{Value, json};
 
 #[derive(Parser)]
@@ -46,7 +49,7 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         port: u16,
     },
-    /// Atomically install $EMO_HOME/bin/emo and register Claude Code / Codex / Antigravity.
+    /// Atomically install $EMO_HOME/bin/emo, register MCP, and install SKILL.md for Claude Code / Codex / Antigravity.
     Setup {
         /// Print planned actions without modifying any files.
         #[arg(long)]
@@ -55,16 +58,39 @@ enum Commands {
         #[arg(long)]
         home_dir: Option<PathBuf>,
     },
+    /// Print the embedded portable AI Harness SKILL.md to stdout.
+    Skill,
+    /// Print machine-readable JSON describing all IpcCommands, emo batch, emo rpc, and script templates.
+    Schema,
+    /// Execute a JSON array or NDJSON batch of IpcCommands over one persistent Unix-socket connection.
+    Batch {
+        /// Path to a JSON array or NDJSON file of IpcCommand steps (reads stdin if omitted).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Logical agent actor identifier enforced server-side (omit only for local human owner).
+        #[arg(long)]
+        actor: Option<String>,
+        /// Continue executing remaining steps after a step fails.
+        #[arg(long)]
+        continue_on_error: bool,
+    },
+    /// Streaming NDJSON stdio <-> daemon Unix-socket bridge for AI custom scripts.
+    Rpc {
+        /// Logical agent actor identifier enforced server-side by the daemon.
+        #[arg(long, default_value = "rpc-agent")]
+        actor: String,
+    },
     /// Stage an outbound message for explicit single-use approval.
     Send {
         #[arg(long)]
         channel: String,
         #[arg(long)]
         to: String,
-        #[arg(long, conflicts_with = "stdin")]
+        #[arg(long, conflicts_with = "text_stdin")]
         text: Option<String>,
-        #[arg(long)]
-        stdin: bool,
+        /// Read message body from stdin so bodies never enter argv or shell history.
+        #[arg(long = "text-stdin", alias = "stdin")]
+        text_stdin: bool,
         #[arg(long)]
         reply_to: Option<String>,
         #[arg(long)]
@@ -266,18 +292,23 @@ enum ActorCmd {
 }
 
 fn main() -> ExitCode {
-    // Parse CLI synchronously first so `emo --version` / `--help` never spawns tokio.
+    // Parse CLI synchronously first so `emo --version` / `--help` / `skill` / `schema` never spawn tokio.
     let cli = Cli::parse();
     let home = EmoHome::resolve(cli.home);
 
-    let result = match cli.command {
-        Commands::Setup { dry_run, home_dir } => {
-            setup::run_setup(&home, home_dir, dry_run).and_then(|report| print_json(&json!(report)))
+    let result: Result<(), ScriptError> = match cli.command {
+        Commands::Skill => {
+            print!("{}", setup::EMBEDDED_SKILL_MD);
+            Ok(())
         }
+        Commands::Schema => print_json(&schema::build_schema()),
+        Commands::Setup { dry_run, home_dir } => setup::run_setup(&home, home_dir, dry_run)
+            .map_err(|msg| ScriptError::new("setup_error", msg, 1))
+            .and_then(|report| print_json(&json!(report))),
         Commands::Plugin {
             action: PluginCmd::Install { path },
         } => install_plugin(&home, &path)
-            .map_err(|e| e.to_string())
+            .map_err(ScriptError::from_daemon)
             .and_then(|info| print_json(&json!({ "installed": info }))),
         other => {
             let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -286,7 +317,14 @@ fn main() -> ExitCode {
             {
                 Ok(rt) => rt,
                 Err(e) => {
-                    eprintln!("failed to start async runtime: {e}");
+                    eprintln!(
+                        "{}",
+                        json!({
+                            "ok": false,
+                            "error_code": "runtime_error",
+                            "error": format!("failed to start async runtime: {e}")
+                        })
+                    );
                     return ExitCode::FAILURE;
                 }
             };
@@ -296,14 +334,23 @@ fn main() -> ExitCode {
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(msg) => {
-            eprintln!("{msg}");
-            ExitCode::FAILURE
+        Err(err) => {
+            if !err.already_printed {
+                eprintln!(
+                    "{}",
+                    json!({
+                        "ok": false,
+                        "error_code": err.code,
+                        "error": err.message
+                    })
+                );
+            }
+            ExitCode::from(err.exit_code)
         }
     }
 }
 
-async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
+async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
     match cmd {
         Commands::Daemon => {
             let _ = tracing_subscriber::fmt()
@@ -312,27 +359,46 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                 .try_init();
             run_daemon(DaemonConfig { home })
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(ScriptError::from_daemon)
         }
-        Commands::Mcp { actor } => mcp::run_mcp(home, actor).await,
-        Commands::Ui { port } => ui::run_ui(home, port).await,
+        Commands::Mcp { actor } => {
+            let validated = scripting::validate_agent_actor_id(&actor)?;
+            mcp::run_mcp(home, validated.id)
+                .await
+                .map_err(|msg| ScriptError::new("mcp_error", msg, 1))
+        }
+        Commands::Ui { port } => ui::run_ui(home, port)
+            .await
+            .map_err(|msg| ScriptError::new("ui_error", msg, 1)),
+        Commands::Batch {
+            file,
+            actor,
+            continue_on_error,
+        } => scripting::run_batch(home, file, actor, continue_on_error).await,
+        Commands::Rpc { actor } => scripting::run_rpc(home, actor).await,
         Commands::Send {
             channel,
             to,
             text,
-            stdin,
+            text_stdin,
             reply_to,
             session,
             ttl_ms,
         } => {
-            let body = if stdin {
+            let body = if text_stdin {
                 let mut buf = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut buf)
-                    .map_err(|e| format!("failed to read stdin: {e}"))?;
+                std::io::stdin().read_to_string(&mut buf).map_err(|e| {
+                    ScriptError::new("io_error", format!("failed to read stdin: {e}"), 1)
+                })?;
                 buf.trim_end_matches(['\r', '\n']).to_string()
             } else {
-                text.ok_or_else(|| "either --text or --stdin is required".to_string())?
+                text.ok_or_else(|| {
+                    ScriptError::new(
+                        "invalid_input",
+                        "either --text or --text-stdin is required",
+                        2,
+                    )
+                })?
             };
             let client = IpcClient::new(home, Actor::human());
             let data = client
@@ -345,7 +411,7 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                     ttl_ms,
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(ScriptError::from_daemon)?;
             print_json(&data)
         }
         Commands::Approve {
@@ -362,7 +428,10 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                     expected_body_sha256: sha256,
                 }
             };
-            let data = client.call(command).await.map_err(|e| e.to_string())?;
+            let data = client
+                .call(command)
+                .await
+                .map_err(ScriptError::from_daemon)?;
             print_json(&data)
         }
         Commands::Recv {
@@ -390,7 +459,10 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                     limit,
                 }
             };
-            let data = client.call(command).await.map_err(|e| e.to_string())?;
+            let data = client
+                .call(command)
+                .await
+                .map_err(ScriptError::from_daemon)?;
             print_json(&data)
         }
         Commands::Session { action } => {
@@ -432,7 +504,10 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                 },
                 SessionCmd::Resolve { session_id } => IpcCommand::ResolveSession { session_id },
             };
-            let data = client.call(command).await.map_err(|e| e.to_string())?;
+            let data = client
+                .call(command)
+                .await
+                .map_err(ScriptError::from_daemon)?;
             print_json(&data)
         }
         Commands::Goal { action } => {
@@ -448,8 +523,14 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                     timeout_ms,
                     dispatch,
                 } => {
-                    let steps: Vec<GoalStepSpec> = serde_json::from_str(&steps_json)
-                        .map_err(|e| format!("invalid --steps-json: {e}"))?;
+                    let steps: Vec<GoalStepSpec> =
+                        serde_json::from_str(&steps_json).map_err(|e| {
+                            ScriptError::new(
+                                "invalid_input",
+                                format!("invalid --steps-json: {e}"),
+                                2,
+                            )
+                        })?;
                     IpcCommand::CreateGoal {
                         description,
                         channel,
@@ -470,7 +551,10 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                 GoalCmd::Dispatch { goal_id } => IpcCommand::DispatchGoal { goal_id },
                 GoalCmd::Cancel { goal_id } => IpcCommand::CancelGoal { goal_id },
             };
-            let data = client.call(command).await.map_err(|e| e.to_string())?;
+            let data = client
+                .call(command)
+                .await
+                .map_err(ScriptError::from_daemon)?;
             print_json(&data)
         }
         Commands::Actor { action } => {
@@ -497,7 +581,10 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                 },
                 ActorCmd::List => IpcCommand::ListActors,
             };
-            let data = client.call(command).await.map_err(|e| e.to_string())?;
+            let data = client
+                .call(command)
+                .await
+                .map_err(ScriptError::from_daemon)?;
             print_json(&data)
         }
         Commands::Plugin { action } => match action {
@@ -506,7 +593,7 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                 if let Ok(data) = client.call(IpcCommand::ListPlugins).await {
                     return print_json(&data);
                 }
-                let installed = list_installed_plugins(&home).map_err(|e| e.to_string())?;
+                let installed = list_installed_plugins(&home).map_err(ScriptError::from_daemon)?;
                 let plugins: Vec<Value> = installed
                     .into_iter()
                     .map(|p| {
@@ -524,19 +611,19 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                 print_json(&json!({ "plugins": plugins }))
             }
             PluginCmd::Enable { id } => {
-                let info = enable_plugin(&home, &id).map_err(|e| e.to_string())?;
+                let info = enable_plugin(&home, &id).map_err(ScriptError::from_daemon)?;
                 let client = IpcClient::new(home, Actor::human());
                 let reloaded = client.call(IpcCommand::ReloadPlugins).await.is_ok();
                 print_json(&json!({ "plugin": info, "daemon_reloaded": reloaded }))
             }
             PluginCmd::Disable { id } => {
-                let info = disable_plugin(&home, &id).map_err(|e| e.to_string())?;
+                let info = disable_plugin(&home, &id).map_err(ScriptError::from_daemon)?;
                 let client = IpcClient::new(home, Actor::human());
                 let reloaded = client.call(IpcCommand::ReloadPlugins).await.is_ok();
                 print_json(&json!({ "plugin": info, "daemon_reloaded": reloaded }))
             }
             PluginCmd::Remove { id } => {
-                remove_plugin(&home, &id).map_err(|e| e.to_string())?;
+                remove_plugin(&home, &id).map_err(ScriptError::from_daemon)?;
                 let client = IpcClient::new(home, Actor::human());
                 let reloaded = client.call(IpcCommand::ReloadPlugins).await.is_ok();
                 print_json(&json!({ "removed": id, "daemon_reloaded": reloaded }))
@@ -566,12 +653,13 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                 "daemon": daemon
             }))
         }
-        Commands::Setup { .. } => unreachable!(),
+        Commands::Skill | Commands::Schema | Commands::Setup { .. } => unreachable!(),
     }
 }
 
-fn print_json(value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+fn print_json(value: &Value) -> Result<(), ScriptError> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| ScriptError::new("serialize_error", e.to_string(), 1))?;
     println!("{text}");
     Ok(())
 }

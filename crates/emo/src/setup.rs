@@ -1,7 +1,8 @@
 //! Atomic Harness configuration registration (`emo setup`).
 //!
-//! Installs a stable copy of `emo` at `$EMO_HOME/bin/emo` (never `/tmp`)
-//! and atomically registers Claude Code, Codex, and Antigravity MCP entries.
+//! Installs a stable copy of `emo` at `$EMO_HOME/bin/emo` (never `/tmp`),
+//! atomically registers Claude Code, Codex, and Antigravity MCP entries,
+//! and installs the portable `SKILL.md` into each Harness skill directory.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,11 +12,22 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
+pub const EMBEDDED_SKILL_MD: &str = include_str!("SKILL.md");
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SetupAction {
     pub harness: String,
     pub config_path: String,
     pub binary_path: String,
+    pub status: String,
+    pub skill_path: String,
+    pub skill_status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillInstallAction {
+    pub harness: String,
+    pub skill_path: String,
     pub status: String,
 }
 
@@ -24,6 +36,7 @@ pub struct SetupReport {
     pub dry_run: bool,
     pub stable_binary: String,
     pub actions: Vec<SetupAction>,
+    pub skills: Vec<SkillInstallAction>,
 }
 
 /// Validates that the installed binary path is stable and NEVER inside `/tmp`.
@@ -67,21 +80,33 @@ pub fn run_setup(
         .or_else(dirs::home_dir)
         .ok_or_else(|| "cannot determine user home directory".to_string())?;
 
+    let claude_dir = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) if !dir.is_empty() && !has_override => PathBuf::from(dir),
+        _ => user_home.join(".claude"),
+    };
     let claude_path = match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() && !has_override => PathBuf::from(dir).join(".claude.json"),
         _ => user_home.join(".claude.json"),
     };
-    let codex_path = match std::env::var_os("CODEX_HOME") {
-        Some(dir) if !dir.is_empty() && !has_override => PathBuf::from(dir).join("config.toml"),
-        _ => user_home.join(".codex").join("config.toml"),
+    let claude_skill_path = claude_dir.join("skills").join("emo").join("SKILL.md");
+
+    let codex_dir = match std::env::var_os("CODEX_HOME") {
+        Some(dir) if !dir.is_empty() && !has_override => PathBuf::from(dir),
+        _ => user_home.join(".codex"),
     };
-    let antigravity_path = user_home
-        .join(".gemini")
-        .join("config")
-        .join("mcp_config.json");
+    let codex_path = codex_dir.join("config.toml");
+    let codex_skill_path = codex_dir.join("skills").join("emo").join("SKILL.md");
+
+    let antigravity_dir = user_home.join(".gemini").join("config");
+    let antigravity_path = antigravity_dir.join("mcp_config.json");
+    let antigravity_skill_path = antigravity_dir.join("skills").join("emo").join("SKILL.md");
 
     let emo_home_str = home.root().to_string_lossy().to_string();
     let bin_str = stable_bin.to_string_lossy().to_string();
+
+    let claude_skill = install_skill("claude-code", &claude_skill_path, dry_run)?;
+    let codex_skill = install_skill("codex", &codex_skill_path, dry_run)?;
+    let agy_skill = install_skill("antigravity", &antigravity_skill_path, dry_run)?;
 
     let actions = vec![
         register_json_harness(
@@ -89,22 +114,37 @@ pub fn run_setup(
             &claude_path,
             &bin_str,
             &emo_home_str,
+            &claude_skill,
             dry_run,
         )?,
-        register_codex_toml(&codex_path, &bin_str, &emo_home_str, dry_run)?,
+        register_codex_toml(&codex_path, &bin_str, &emo_home_str, &codex_skill, dry_run)?,
         register_json_harness(
             "antigravity",
             &antigravity_path,
             &bin_str,
             &emo_home_str,
+            &agy_skill,
             dry_run,
         )?,
     ];
+    let skills = vec![claude_skill, codex_skill, agy_skill];
 
     Ok(SetupReport {
         dry_run,
         stable_binary: bin_str,
         actions,
+        skills,
+    })
+}
+
+fn install_skill(harness: &str, path: &Path, dry_run: bool) -> Result<SkillInstallAction, String> {
+    if !dry_run {
+        atomic_write(path, EMBEDDED_SKILL_MD.as_bytes())?;
+    }
+    Ok(SkillInstallAction {
+        harness: harness.to_string(),
+        skill_path: path.display().to_string(),
+        status: if dry_run { "would_write" } else { "written" }.to_string(),
     })
 }
 
@@ -140,6 +180,7 @@ fn register_json_harness(
     path: &Path,
     bin: &str,
     emo_home: &str,
+    skill: &SkillInstallAction,
     dry_run: bool,
 ) -> Result<SetupAction, String> {
     let mut root: Value = if path.exists() {
@@ -188,6 +229,8 @@ fn register_json_harness(
         config_path: path.display().to_string(),
         binary_path: bin.to_string(),
         status: if dry_run { "would_write" } else { "written" }.to_string(),
+        skill_path: skill.skill_path.clone(),
+        skill_status: skill.status.clone(),
     })
 }
 
@@ -195,6 +238,7 @@ fn register_codex_toml(
     path: &Path,
     bin: &str,
     emo_home: &str,
+    skill: &SkillInstallAction,
     dry_run: bool,
 ) -> Result<SetupAction, String> {
     let mut doc: DocumentMut = if path.exists() {
@@ -238,6 +282,8 @@ fn register_codex_toml(
         config_path: path.display().to_string(),
         binary_path: bin.to_string(),
         status: if dry_run { "would_write" } else { "written" }.to_string(),
+        skill_path: skill.skill_path.clone(),
+        skill_status: skill.status.clone(),
     })
 }
 
@@ -295,12 +341,32 @@ mod tests {
         let dry = run_setup(&emo_home, Some(fake_user_home.clone()), true).unwrap();
         assert!(dry.dry_run);
         assert_eq!(dry.actions.len(), 3);
+        assert_eq!(dry.skills.len(), 3);
+        assert!(dry.skills.iter().all(|s| s.status == "would_write"));
         assert!(!fake_user_home.join(".claude.json").exists());
+        assert!(!fake_user_home.join(".claude/skills/emo/SKILL.md").exists());
+        assert!(!fake_user_home.join(".codex/skills/emo/SKILL.md").exists());
+        assert!(
+            !fake_user_home
+                .join(".gemini/config/skills/emo/SKILL.md")
+                .exists()
+        );
         assert!(!emo_home.bin_dir().join("emo").exists());
 
         let applied = run_setup(&emo_home, Some(fake_user_home.clone()), false).unwrap();
         assert!(!applied.dry_run);
         assert!(emo_home.bin_dir().join("emo").is_file());
+        assert_eq!(applied.skills.len(), 3);
+        assert!(applied.skills.iter().all(|s| s.status == "written"));
+
+        for rel in [
+            ".claude/skills/emo/SKILL.md",
+            ".codex/skills/emo/SKILL.md",
+            ".gemini/config/skills/emo/SKILL.md",
+        ] {
+            let content = fs::read_to_string(fake_user_home.join(rel)).unwrap();
+            assert_eq!(content, EMBEDDED_SKILL_MD, "mismatch for {rel}");
+        }
 
         let claude: Value =
             serde_json::from_str(&fs::read_to_string(fake_user_home.join(".claude.json")).unwrap())

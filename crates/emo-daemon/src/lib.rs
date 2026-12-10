@@ -10,7 +10,7 @@ pub mod plugin_host;
 pub mod plugin_mgmt;
 pub mod server;
 
-pub use client::IpcClient;
+pub use client::{IpcClient, IpcSession};
 pub use paths::EmoHome;
 pub use plugin_mgmt::{
     disable_plugin, enable_plugin, install_plugin, list_installed_plugins, remove_plugin,
