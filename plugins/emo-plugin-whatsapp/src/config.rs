@@ -1,353 +1,347 @@
-use std::fmt;
-use std::net::SocketAddr;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use url::Url;
-use zeroize::Zeroizing;
 
-pub const ENV_ACCESS_TOKEN: &str = "EMO_WHATSAPP_ACCESS_TOKEN";
-pub const ENV_PHONE_NUMBER_ID: &str = "EMO_WHATSAPP_PHONE_NUMBER_ID";
-pub const ENV_APP_SECRET: &str = "EMO_WHATSAPP_APP_SECRET";
-pub const ENV_GRAPH_VERSION: &str = "EMO_WHATSAPP_GRAPH_VERSION";
-pub const ENV_ALLOWED_RECIPIENTS: &str = "EMO_WHATSAPP_ALLOWED_RECIPIENTS";
-pub const ENV_SEND_AUTHORIZED: &str = "EMO_WHATSAPP_SEND_AUTHORIZED";
-pub const ENV_VERIFY_TOKEN: &str = "EMO_WHATSAPP_VERIFY_TOKEN";
-pub const ENV_INGRESS_ADDR: &str = "EMO_WHATSAPP_INGRESS_ADDR";
-pub const ENV_MAX_RETRY_ATTEMPTS: &str = "EMO_WHATSAPP_MAX_RETRY_ATTEMPTS";
+pub const DEFAULT_WHATSAPP_WEB_URL: &str = "https://web.whatsapp.com";
+pub const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 15_000;
+pub const DEFAULT_OP_TIMEOUT_MS: u64 = 12_000;
+pub const DEFAULT_CHROME_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-pub const OFFICIAL_GRAPH_API_BASE: &str = "https://graph.facebook.com";
-pub const DEFAULT_GRAPH_VERSION: &str = "v27.0";
-pub const DEFAULT_MAX_RETRY_ATTEMPTS: u32 = 3;
-pub const DEFAULT_INITIAL_BACKOFF_MS: u64 = 1_000;
-pub const DEFAULT_MAX_BACKOFF_MS: u64 = 30_000;
-const MAX_TOKEN_BYTES: usize = 16 * 1024;
-const MAX_ALLOWED_RECIPIENTS: usize = 128;
-
+/// Transport selection mode (`EMO_WHATSAPP_MODE`, default `auto`).
+/// - `Auto`: Priority 1 uses already-logged-in local `WhatsApp.app` (zero re-login);
+///   Priority 2 falls back to isolated headless CDP WhatsApp Web.
+/// - `Desktop`: Forces local macOS `WhatsApp.app` backend.
+/// - `Web`: Forces isolated headless CDP WhatsApp Web backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetryBudgetConfig {
-    pub max_attempts: u32,
-    pub initial_backoff: Duration,
-    pub max_backoff: Duration,
+pub enum WhatsAppMode {
+    Auto,
+    Desktop,
+    Web,
 }
 
-impl Default for RetryBudgetConfig {
-    fn default() -> Self {
-        Self {
-            max_attempts: DEFAULT_MAX_RETRY_ATTEMPTS,
-            initial_backoff: Duration::from_millis(DEFAULT_INITIAL_BACKOFF_MS),
-            max_backoff: Duration::from_millis(DEFAULT_MAX_BACKOFF_MS),
+impl WhatsAppMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "desktop" | "app" | "local" => Ok(Self::Desktop),
+            "web" | "cdp" | "browser" => Ok(Self::Web),
+            other => Err(format!(
+                "invalid EMO_WHATSAPP_MODE `{other}`; expected auto, desktop, or web"
+            )),
         }
     }
 }
 
-/// WhatsApp Cloud API + signed loopback ingress configuration.
-/// Secrets are zeroized on drop and redacted in Debug output.
-#[derive(Clone)]
-pub struct WhatsAppConfig {
-    access_token: Zeroizing<String>,
-    phone_number_id: String,
-    app_secret: Zeroizing<String>,
-    graph_version: String,
-    api_base: String,
-    verify_token: Option<Zeroizing<String>>,
-    ingress_addr: Option<SocketAddr>,
-    allowed_recipients: Zeroizing<Vec<String>>,
-    send_authorized: bool,
-    retry_budget: RetryBudgetConfig,
+#[derive(Debug, Clone)]
+pub struct WhatsAppWebConfig {
+    pub mode: WhatsAppMode,
+    pub profile_dir: PathBuf,
+    pub browser_bin: Option<PathBuf>,
+    pub web_url: String,
+    pub startup_timeout: Duration,
+    pub op_timeout: Duration,
 }
 
-impl WhatsAppConfig {
-    pub fn new(
-        access_token: impl Into<String>,
-        phone_number_id: impl Into<String>,
-        app_secret: impl Into<String>,
-    ) -> Self {
-        Self {
-            access_token: Zeroizing::new(access_token.into()),
-            phone_number_id: phone_number_id.into(),
-            app_secret: Zeroizing::new(app_secret.into()),
-            graph_version: DEFAULT_GRAPH_VERSION.to_owned(),
-            api_base: OFFICIAL_GRAPH_API_BASE.to_owned(),
-            verify_token: None,
-            ingress_addr: None,
-            allowed_recipients: Zeroizing::new(Vec::new()),
-            send_authorized: true,
-            retry_budget: RetryBudgetConfig::default(),
-        }
-    }
+impl WhatsAppWebConfig {
+    pub fn from_env_and_params(params: &Value) -> Result<Self, String> {
+        let raw_mode = params
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .or_else(|| std::env::var("EMO_WHATSAPP_MODE").ok())
+            .unwrap_or_default();
+        let mode = WhatsAppMode::parse(&raw_mode)?;
 
-    pub fn from_env_and_connect_config(connect_config: &Value) -> Result<Self, String> {
-        let access_token = read_required_env(ENV_ACCESS_TOKEN)?;
-        let phone_number_id = read_required_env(ENV_PHONE_NUMBER_ID)?;
-        let app_secret = read_required_env(ENV_APP_SECRET)?;
+        let param_profile = params
+            .get("profile_dir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let profile_dir = resolve_profile_dir(param_profile);
 
-        let mut cfg = Self::new(access_token, phone_number_id, app_secret);
+        let param_bin = params
+            .get("browser_bin")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let browser_bin = param_bin.or_else(|| {
+            std::env::var("EMO_WHATSAPP_BROWSER_BIN")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        });
 
-        if let Ok(v) = std::env::var(ENV_GRAPH_VERSION)
-            && !v.trim().is_empty()
-        {
-            cfg.graph_version = v.trim().to_owned();
-        }
-        if let Ok(v) = std::env::var(ENV_VERIFY_TOKEN)
-            && !v.trim().is_empty()
-        {
-            cfg.verify_token = Some(Zeroizing::new(v.trim().to_owned()));
-        }
-        if let Ok(v) = std::env::var(ENV_INGRESS_ADDR)
-            && !v.trim().is_empty()
-        {
-            cfg.ingress_addr = Some(parse_loopback_socket_addr(v.trim())?);
-        }
-        if let Ok(v) = std::env::var(ENV_ALLOWED_RECIPIENTS)
-            && !v.trim().is_empty()
-        {
-            cfg.allowed_recipients = Zeroizing::new(parse_allowed_recipients(&v)?);
-        }
-        if let Ok(v) = std::env::var(ENV_SEND_AUTHORIZED)
-            && !v.trim().is_empty()
-        {
-            cfg.send_authorized = parse_bool(&v, ENV_SEND_AUTHORIZED)?;
-        }
-        if let Ok(v) = std::env::var(ENV_MAX_RETRY_ATTEMPTS)
-            && !v.trim().is_empty()
-        {
-            let parsed = v
-                .trim()
-                .parse::<u32>()
-                .map_err(|_| format!("{ENV_MAX_RETRY_ATTEMPTS} must be a positive integer"))?;
-            if parsed == 0 {
-                return Err(format!("{ENV_MAX_RETRY_ATTEMPTS} must be >= 1"));
-            }
-            cfg.retry_budget.max_attempts = parsed;
-        }
-
-        if let Some(obj) = connect_config.as_object() {
-            if let Some(base) = obj.get("api_base").and_then(Value::as_str) {
-                validate_api_base(base)?;
-                cfg.api_base = base.trim_end_matches('/').to_owned();
-            }
-            if let Some(addr_str) = obj.get("ingress_addr").and_then(Value::as_str) {
-                cfg.ingress_addr = Some(parse_loopback_socket_addr(addr_str)?);
-            }
-            if let Some(max_retries) = obj.get("max_retry_attempts").and_then(Value::as_u64) {
-                let bounded = u32::try_from(max_retries)
+        let raw_url = params
+            .get("web_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                std::env::var("EMO_WHATSAPP_WEB_URL")
                     .ok()
-                    .filter(|n| *n >= 1)
-                    .ok_or_else(|| "max_retry_attempts must be >= 1".to_owned())?;
-                cfg.retry_budget.max_attempts = bounded;
-            }
-            if let Some(backoff_ms) = obj.get("initial_backoff_ms").and_then(Value::as_u64) {
-                cfg.retry_budget.initial_backoff = Duration::from_millis(backoff_ms.max(1));
-            }
-            if let Some(max_backoff_ms) = obj.get("max_backoff_ms").and_then(Value::as_u64) {
-                cfg.retry_budget.max_backoff = Duration::from_millis(max_backoff_ms.max(1));
-            }
-        }
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| DEFAULT_WHATSAPP_WEB_URL.to_owned());
+        let web_url = validate_web_url(&raw_url)?;
 
-        cfg.validate()?;
-        Ok(cfg)
-    }
-
-    pub fn validate(&self) -> Result<(), String> {
-        if self.access_token.is_empty()
-            || self.access_token.len() > MAX_TOKEN_BYTES
-            || self.access_token.trim().is_empty()
-        {
-            return Err(format!(
-                "{ENV_ACCESS_TOKEN} must be a non-empty bounded token"
-            ));
-        }
-        if !valid_phone_number_id(&self.phone_number_id) {
-            return Err(format!(
-                "{ENV_PHONE_NUMBER_ID} must be a bounded decimal phone-number id"
-            ));
-        }
-        if self.app_secret.is_empty()
-            || self.app_secret.len() > MAX_TOKEN_BYTES
-            || self.app_secret.trim().is_empty()
-        {
-            return Err(format!(
-                "{ENV_APP_SECRET} must be a non-empty bounded app secret"
-            ));
-        }
-        if !valid_graph_version(&self.graph_version) {
-            return Err(format!(
-                "{ENV_GRAPH_VERSION} must use canonical v<major>.<minor> form"
-            ));
-        }
-        if let Some(addr) = self.ingress_addr
-            && !addr.ip().is_loopback()
-        {
-            return Err("WhatsApp ingress address must strictly be loopback".to_owned());
-        }
-        if self.retry_budget.max_attempts == 0 {
-            return Err("WhatsApp max_retry_attempts must be >= 1".to_owned());
-        }
-        Ok(())
-    }
-
-    pub fn access_token(&self) -> &str {
-        &self.access_token
-    }
-
-    pub fn phone_number_id(&self) -> &str {
-        &self.phone_number_id
-    }
-
-    pub fn app_secret(&self) -> &str {
-        &self.app_secret
-    }
-
-    pub fn graph_version(&self) -> &str {
-        &self.graph_version
-    }
-
-    pub fn api_base(&self) -> &str {
-        &self.api_base
-    }
-
-    pub fn verify_token(&self) -> Option<&str> {
-        self.verify_token.as_ref().map(|s| s.as_str())
-    }
-
-    pub fn ingress_addr(&self) -> Option<SocketAddr> {
-        self.ingress_addr
-    }
-
-    pub fn send_authorized(&self) -> bool {
-        self.send_authorized
-    }
-
-    pub fn allows_explicit_destination(&self, canonical_phone: &str) -> bool {
-        if self.allowed_recipients.is_empty() {
-            return false;
-        }
-        self.allowed_recipients
-            .iter()
-            .any(|allowed| allowed == canonical_phone)
-    }
-
-    pub fn retry_budget(&self) -> RetryBudgetConfig {
-        self.retry_budget
-    }
-}
-
-impl fmt::Debug for WhatsAppConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WhatsAppConfig")
-            .field("access_token", &"<redacted>")
-            .field("app_secret", &"<redacted>")
-            .field(
-                "verify_token",
-                &self.verify_token.as_ref().map(|_| "<redacted>"),
-            )
-            .field("phone_number_id", &self.phone_number_id)
-            .field("graph_version", &self.graph_version)
-            .field("api_base", &self.api_base)
-            .field("ingress_addr", &self.ingress_addr)
-            .field("allowed_recipients_count", &self.allowed_recipients.len())
-            .field("send_authorized", &self.send_authorized)
-            .field("retry_budget", &self.retry_budget)
-            .finish()
-    }
-}
-
-fn read_required_env(name: &str) -> Result<String, String> {
-    match std::env::var(name) {
-        Ok(val) if !val.trim().is_empty() => Ok(val),
-        Ok(_) | Err(std::env::VarError::NotPresent) => {
-            Err(format!("missing required environment variable {name}"))
-        }
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} must contain valid Unicode")),
-    }
-}
-
-pub fn valid_phone_number_id(value: &str) -> bool {
-    (5..=32).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
-}
-
-pub fn valid_graph_version(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix('v') else {
-        return false;
-    };
-    let Some((major, minor)) = rest.split_once('.') else {
-        return false;
-    };
-    !major.is_empty()
-        && major.len() <= 3
-        && major.bytes().all(|b| b.is_ascii_digit())
-        && !minor.is_empty()
-        && minor.len() <= 3
-        && minor.bytes().all(|b| b.is_ascii_digit())
-}
-
-pub fn valid_phone_digits(value: &str) -> bool {
-    (8..=15).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
-}
-
-pub fn parse_canonical_phone(value: &str) -> Option<&str> {
-    let digits = value.strip_prefix("phone:")?;
-    valid_phone_digits(digits).then_some(digits)
-}
-
-fn parse_allowed_recipients(raw: &str) -> Result<Vec<String>, String> {
-    let mut list = Vec::new();
-    for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        if parse_canonical_phone(item).is_none() {
-            return Err(format!(
-                "{ENV_ALLOWED_RECIPIENTS} entries must use canonical phone:<8-15 digits> form"
-            ));
-        }
-        if list.len() >= MAX_ALLOWED_RECIPIENTS {
-            return Err(format!(
-                "{ENV_ALLOWED_RECIPIENTS} exceeds maximum of {MAX_ALLOWED_RECIPIENTS}"
-            ));
-        }
-        if !list.iter().any(|existing| existing == item) {
-            list.push(item.to_owned());
-        }
-    }
-    Ok(list)
-}
-
-fn parse_bool(raw: &str, name: &str) -> Result<bool, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" => Ok(true),
-        "0" | "false" | "no" => Ok(false),
-        _ => Err(format!("{name} must be true or false")),
-    }
-}
-
-/// Strictly validates that an ingress bind address is loopback (`127.0.0.1` or `[::1]`).
-pub fn parse_loopback_socket_addr(raw: &str) -> Result<SocketAddr, String> {
-    let addr: SocketAddr = raw
-        .parse()
-        .map_err(|_| "WhatsApp ingress address must be a valid loopback ip:port".to_owned())?;
-    if !addr.ip().is_loopback() {
-        return Err("WhatsApp ingress address must strictly bind to loopback only".to_owned());
-    }
-    Ok(addr)
-}
-
-pub fn validate_api_base(raw: &str) -> Result<(), String> {
-    if raw == OFFICIAL_GRAPH_API_BASE {
-        return Ok(());
-    }
-    let parsed = Url::parse(raw).map_err(|_| "invalid WhatsApp api_base URL".to_owned())?;
-    let host_ok = matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]" | "::1"));
-    if parsed.scheme() != "http"
-        || !host_ok
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err(
-            "custom WhatsApp api_base is restricted to http://127.0.0.1 loopback".to_owned(),
+        let startup_timeout_ms = parse_u64_env_or_param(
+            params,
+            "startup_timeout_ms",
+            "EMO_WHATSAPP_STARTUP_TIMEOUT_MS",
+            DEFAULT_STARTUP_TIMEOUT_MS,
+            1_000,
+            120_000,
         );
+        let op_timeout_ms = parse_u64_env_or_param(
+            params,
+            "op_timeout_ms",
+            "EMO_WHATSAPP_OP_TIMEOUT_MS",
+            DEFAULT_OP_TIMEOUT_MS,
+            1_000,
+            60_000,
+        );
+
+        Ok(Self {
+            mode,
+            profile_dir,
+            browser_bin,
+            web_url,
+            startup_timeout: Duration::from_millis(startup_timeout_ms),
+            op_timeout: Duration::from_millis(op_timeout_ms),
+        })
     }
+}
+
+fn parse_u64_env_or_param(
+    params: &Value,
+    param_key: &str,
+    env_key: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> u64 {
+    let from_param = params
+        .get(param_key)
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()));
+    let from_env = std::env::var(env_key)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    from_param.or(from_env).unwrap_or(default).clamp(min, max)
+}
+
+/// Resolves the isolated WhatsApp Chromium profile directory:
+/// 1. Explicit override (param or `EMO_WHATSAPP_PROFILE_DIR`)
+/// 2. `$EMO_HOME/browser-profiles/whatsapp`
+/// 3. `$HOME/.emo/browser-profiles/whatsapp`
+pub fn resolve_profile_dir(override_dir: Option<&str>) -> PathBuf {
+    if let Some(dir) = override_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Ok(dir) = std::env::var("EMO_WHATSAPP_PROFILE_DIR")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir.trim());
+    }
+    let emo_home = std::env::var("EMO_HOME")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".emo")
+        });
+    emo_home.join("browser-profiles").join("whatsapp")
+}
+
+/// Creates the isolated browser profile directory with strict `0700` permissions on Unix.
+pub fn ensure_profile_dir_0700(profile_dir: &Path) -> Result<(), String> {
+    if let Some(parent) = profile_dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create profile parent dir: {e}"))?;
+        if parent.file_name().and_then(|n| n.to_str()) == Some("browser-profiles") {
+            set_dir_0700(parent)?;
+        }
+    }
+    fs::create_dir_all(profile_dir).map_err(|e| format!("failed to create profile dir: {e}"))?;
+    set_dir_0700(profile_dir)?;
     Ok(())
+}
+
+fn set_dir_0700(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("failed to set 0700 permissions on {}: {e}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Validates the WhatsApp Web target URL fail-closed:
+/// only `https://web.whatsapp.com` or local loopback HTTP (`127.0.0.1`/`localhost`/`[::1]`)
+/// for automated tests is allowed.
+pub fn validate_web_url(raw: &str) -> Result<String, String> {
+    let parsed = Url::parse(raw).map_err(|e| format!("invalid WhatsApp Web URL: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("WhatsApp Web URL must not embed credentials".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "WhatsApp Web URL must include a host".to_owned())?;
+    match parsed.scheme() {
+        "https" if host.eq_ignore_ascii_case("web.whatsapp.com") => {
+            if let Some(port) = parsed.port()
+                && port != 443
+            {
+                return Err("web.whatsapp.com URL must use standard HTTPS port 443".into());
+            }
+            Ok(parsed.to_string())
+        }
+        "http" if is_loopback_host(host) => Ok(parsed.to_string()),
+        _ => Err(
+            "WhatsApp Web URL must be https://web.whatsapp.com (or http://127.0.0.1 for local tests)"
+                .into(),
+        ),
+    }
+}
+
+pub fn is_loopback_host(host: &str) -> bool {
+    host == "127.0.0.1"
+        || host.eq_ignore_ascii_case("localhost")
+        || host == "[::1]"
+        || host == "::1"
+}
+
+/// Discovers a usable Chromium/Chrome executable without touching any user browser profile.
+pub fn discover_browser_binary(configured: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(path) = configured {
+        if path.is_file() {
+            return Ok(path.to_path_buf());
+        }
+        return Err(format!(
+            "configured browser binary does not exist: {}",
+            path.display()
+        ));
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        candidates.extend([
+            PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            PathBuf::from(
+                "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+            ),
+            PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+            PathBuf::from("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+        ]);
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            candidates
+                .push(home.join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+            candidates.push(home.join("Applications/Chromium.app/Contents/MacOS/Chromium"));
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        candidates.extend([
+            PathBuf::from("/usr/bin/google-chrome"),
+            PathBuf::from("/usr/bin/google-chrome-stable"),
+            PathBuf::from("/usr/bin/chromium"),
+            PathBuf::from("/usr/bin/chromium-browser"),
+            PathBuf::from("/usr/bin/brave-browser"),
+            PathBuf::from("/usr/bin/microsoft-edge"),
+        ]);
+    }
+
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        let names = [
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "brave-browser",
+            "microsoft-edge",
+        ];
+        for dir in std::env::split_paths(&path_var) {
+            for name in names {
+                let full = dir.join(name);
+                if full.is_file() {
+                    return Ok(full);
+                }
+            }
+        }
+    }
+
+    Err(
+        "no Chrome or Chromium binary found; install Google Chrome/Chromium or set EMO_WHATSAPP_BROWSER_BIN"
+            .into(),
+    )
+}
+
+/// Returns a deterministic privacy-preserving `sha256:<hex>` identity hash.
+pub fn hash_identity(raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    format!("sha256:{}", hex::encode(hasher.finalize()))
+}
+
+/// Returns a short 16-hex-char deterministic hash suffix for fallback IDs.
+pub fn short_hash(raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    digest[..16].to_owned()
+}
+
+/// Sanitizes an identifier so it always satisfies `emo_proto::validate_identifier`
+/// (non-empty, <= 512 UTF-8 bytes, no ASCII control characters).
+pub fn sanitize_identifier(raw: &str, fallback_prefix: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|&c| {
+            let u = c as u32;
+            u >= 0x20 && u != 0x7f
+        })
+        .collect();
+    if cleaned.is_empty() {
+        return format!("{fallback_prefix}:{}", short_hash(raw));
+    }
+    if cleaned.len() <= emo_proto::MAX_IDENTIFIER_BYTES {
+        return cleaned;
+    }
+    // Truncate cleanly on a UTF-8 char boundary with hash suffix for uniqueness.
+    let suffix = format!(":{}", short_hash(&cleaned));
+    let max_prefix = emo_proto::MAX_IDENTIFIER_BYTES.saturating_sub(suffix.len());
+    let mut end = 0usize;
+    for (idx, ch) in cleaned.char_indices() {
+        if idx + ch.len_utf8() > max_prefix {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    format!("{}{}", &cleaned[..end], suffix)
 }
 
 #[cfg(test)]
@@ -355,26 +349,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_config_and_redacts_secrets_in_debug() {
-        let mut cfg =
-            WhatsAppConfig::new("EAA_SECRET_CANARY", "106540352242922", "APP_SECRET_CANARY");
-        cfg.verify_token = Some(Zeroizing::new("VERIFY_CANARY".into()));
-        cfg.allowed_recipients = Zeroizing::new(vec!["phone:8613812345678".into()]);
-        cfg.validate().unwrap();
+    fn validates_allowed_whatsapp_web_and_loopback_urls() {
+        assert!(validate_web_url("https://web.whatsapp.com").is_ok());
+        assert!(validate_web_url("https://web.whatsapp.com/").is_ok());
+        assert!(validate_web_url("http://127.0.0.1:18443/mock-wa").is_ok());
+        assert!(validate_web_url("http://localhost:9000/").is_ok());
 
-        let debug = format!("{cfg:?}");
-        assert!(!debug.contains("EAA_SECRET_CANARY"));
-        assert!(!debug.contains("APP_SECRET_CANARY"));
-        assert!(!debug.contains("VERIFY_CANARY"));
-        assert!(!debug.contains("8613812345678"));
+        assert!(validate_web_url("http://web.whatsapp.com").is_err());
+        assert!(validate_web_url("https://evil.example.com").is_err());
+        assert!(validate_web_url("file:///etc/passwd").is_err());
+        assert!(validate_web_url("https://user:pass@web.whatsapp.com").is_err());
     }
 
     #[test]
-    fn rejects_non_loopback_ingress_addresses() {
-        assert!(parse_loopback_socket_addr("127.0.0.1:0").is_ok());
-        assert!(parse_loopback_socket_addr("[::1]:18080").is_ok());
-        assert!(parse_loopback_socket_addr("0.0.0.0:8080").is_err());
-        assert!(parse_loopback_socket_addr("[::]:8080").is_err());
-        assert!(parse_loopback_socket_addr("192.168.1.10:8080").is_err());
+    fn profile_dir_creation_sets_0700_permissions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("browser-profiles").join("whatsapp");
+        ensure_profile_dir_0700(&profile).unwrap();
+        assert!(profile.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&profile).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+            let parent_mode = fs::metadata(profile.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(parent_mode, 0o700);
+        }
+    }
+
+    #[test]
+    fn sanitize_identifier_guarantees_valid_proto_identifiers() {
+        let ctrl = sanitize_identifier("abc\n\r\t123", "wa");
+        assert!(emo_proto::validate_identifier("id", &ctrl).is_ok());
+        assert_eq!(ctrl, "abc123");
+
+        let empty = sanitize_identifier("   \n ", "wa");
+        assert!(emo_proto::validate_identifier("id", &empty).is_ok());
+        assert!(empty.starts_with("wa:"));
+
+        let huge = "x".repeat(1000);
+        let bounded = sanitize_identifier(&huge, "wa");
+        assert!(emo_proto::validate_identifier("id", &bounded).is_ok());
+        assert!(bounded.len() <= emo_proto::MAX_IDENTIFIER_BYTES);
     }
 }

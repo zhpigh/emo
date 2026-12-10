@@ -1,8 +1,11 @@
+pub mod browser;
+pub mod cdp;
+pub mod common;
 pub mod config;
-pub mod contacts;
-pub mod ingress;
+pub mod desktop;
 pub mod protocol;
-pub mod transport;
+pub mod whatsapp;
 
-pub use config::{RetryBudgetConfig, WhatsAppConfig};
+pub use config::{WhatsAppMode, WhatsAppWebConfig};
+pub use desktop::{DesktopProbeSummary, probe_local_desktop};
 pub use protocol::run_protocol;

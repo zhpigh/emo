@@ -6,18 +6,22 @@
   "version": "0.2.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-whatsapp",
-  "capabilities": ["receive_text", "send_text"],
-  "required_env": [
-    "EMO_WHATSAPP_ACCESS_TOKEN",
-    "EMO_WHATSAPP_PHONE_NUMBER_ID",
-    "EMO_WHATSAPP_APP_SECRET"
+  "capabilities": [
+    "receive_text",
+    "send_text",
+    "auth_qr",
+    "list_conversations",
+    "list_contacts",
+    "fetch_messages"
   ],
+  "required_env": [],
   "optional_env": [
-    "EMO_WHATSAPP_GRAPH_VERSION",
-    "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
-    "EMO_WHATSAPP_SEND_AUTHORIZED",
-    "EMO_WHATSAPP_VERIFY_TOKEN",
-    "EMO_WHATSAPP_INGRESS_ADDR",
-    "EMO_WHATSAPP_MAX_RETRY_ATTEMPTS"
+    "EMO_HOME",
+    "EMO_WHATSAPP_MODE",
+    "EMO_WHATSAPP_PROFILE_DIR",
+    "EMO_WHATSAPP_BROWSER_BIN",
+    "EMO_WHATSAPP_WEB_URL",
+    "EMO_WHATSAPP_STARTUP_TIMEOUT_MS",
+    "EMO_WHATSAPP_OP_TIMEOUT_MS"
   ]
 }
