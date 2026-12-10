@@ -1,0 +1,337 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Package emo v2 single binary + 7 standalone channel plugins into release
+# tarballs, generate and verify SHA256SUMS, and smoke-run the extracted binary.
+#
+# Portable across macOS /bin/bash 3.2 and Linux bash 5.x (zero bash arrays).
+
+PLUGINS="wechat feishu dingtalk telegram slack whatsapp email"
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)"
+
+VERSION=""
+TARGET=""
+OUT_DIR="${REPO_ROOT}/target/release-dist"
+EMO_BIN=""
+PLUGINS_TARGET_DIR="${REPO_ROOT}/target/plugins"
+PLUGINS_DIR=""
+DO_BUILD=0
+SKIP_BUILD=0
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/package-release.sh [OPTIONS]
+
+Package emo v2 release artifacts:
+  - emo-<ver>-<target>.tar.gz
+  - emo-plugins-<ver>-<target>.tar.gz
+  - SHA256SUMS
+
+Options:
+  --version <ver>             Release version (default: workspace version in Cargo.toml; leading 'v' stripped)
+  --target <triple>           Target triple (default: rustc host triple)
+  --out-dir <dir>             Output directory (default: target/release-dist)
+  --emo-bin <path>            Path to built emo binary (default: target/release/emo)
+  --plugins-target-dir <dir>  Shared CARGO_TARGET_DIR for plugins (default: target/plugins)
+  --plugins-dir <dir>         Pre-staged plugin packages directory (<dir>/<id>/plugin.json + bin/emo-plugin-<id>)
+  --build                     Build release emo and all 7 plugins before packaging
+  --skip-build                Do not run cargo; require prebuilt binaries
+  -h, --help                  Show this help
+EOF
+}
+
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
+read_workspace_version() {
+  awk '
+    /^\[workspace\.package\]/ { in_ws = 1; next }
+    /^\[/ { in_ws = 0 }
+    in_ws && /^[[:space:]]*version[[:space:]]*=/ {
+      sub(/^[^"]*"/, "")
+      sub(/".*$/, "")
+      print
+      exit
+    }
+  ' "${REPO_ROOT}/Cargo.toml"
+}
+
+detect_target() {
+  if command -v rustc >/dev/null 2>&1; then
+    local host
+    host="$(rustc -vV | awk '/^host: / { print $2; exit }')"
+    if [ -n "${host}" ]; then
+      printf '%s\n' "${host}"
+      return 0
+    fi
+  fi
+  local arch os
+  arch="$(uname -m)"
+  os="$(uname -s)"
+  case "${os}:${arch}" in
+    Darwin:arm64|Darwin:aarch64) printf 'aarch64-apple-darwin\n' ;;
+    Darwin:x86_64)               printf 'x86_64-apple-darwin\n' ;;
+    Linux:x86_64)                printf 'x86_64-unknown-linux-gnu\n' ;;
+    Linux:aarch64|Linux:arm64)   printf 'aarch64-unknown-linux-gnu\n' ;;
+    *) die "unable to detect target triple for ${os}/${arch}; pass --target" ;;
+  esac
+}
+
+validate_token() {
+  local label="$1"
+  local value="$2"
+  if [ -z "${value}" ]; then
+    die "${label} must not be empty"
+  fi
+  case "${value}" in
+    */*|*..*|*[[:space:]]*)
+      die "${label} contains invalid characters: ${value}"
+      ;;
+  esac
+}
+
+compute_sha256() {
+  local file="$1"
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${file}" | awk '{ print $1 }'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${file}" | awk '{ print $1 }'
+  else
+    die "neither shasum nor sha256sum is available on PATH"
+  fi
+}
+
+verify_sha256sums() {
+  local dir="$1"
+  if command -v shasum >/dev/null 2>&1; then
+    (cd "${dir}" && shasum -a 256 -c SHA256SUMS)
+  elif command -v sha256sum >/dev/null 2>&1; then
+    (cd "${dir}" && sha256sum -c SHA256SUMS)
+  else
+    die "neither shasum nor sha256sum is available on PATH"
+  fi
+}
+
+file_bytes() {
+  wc -c < "$1" | tr -d '[:space:]'
+}
+
+format_mib() {
+  awk -v b="$1" 'BEGIN { printf "%.2f MiB", b / 1048576 }'
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ "$#" -ge 2 ] || die "--version requires a value"
+      VERSION="$2"
+      shift 2
+      ;;
+    --target)
+      [ "$#" -ge 2 ] || die "--target requires a value"
+      TARGET="$2"
+      shift 2
+      ;;
+    --out-dir)
+      [ "$#" -ge 2 ] || die "--out-dir requires a value"
+      OUT_DIR="$2"
+      shift 2
+      ;;
+    --emo-bin)
+      [ "$#" -ge 2 ] || die "--emo-bin requires a value"
+      EMO_BIN="$2"
+      shift 2
+      ;;
+    --plugins-target-dir)
+      [ "$#" -ge 2 ] || die "--plugins-target-dir requires a value"
+      PLUGINS_TARGET_DIR="$2"
+      shift 2
+      ;;
+    --plugins-dir)
+      [ "$#" -ge 2 ] || die "--plugins-dir requires a value"
+      PLUGINS_DIR="$2"
+      shift 2
+      ;;
+    --build)
+      DO_BUILD=1
+      shift
+      ;;
+    --skip-build)
+      SKIP_BUILD=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'error: unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ "${DO_BUILD}" -eq 1 ] && [ "${SKIP_BUILD}" -eq 1 ]; then
+  die "--build and --skip-build are mutually exclusive"
+fi
+
+if [ -z "${VERSION}" ]; then
+  VERSION="$(read_workspace_version)"
+fi
+VERSION="${VERSION#v}"
+validate_token "version" "${VERSION}"
+
+if [ -z "${TARGET}" ]; then
+  TARGET="$(detect_target)"
+fi
+validate_token "target" "${TARGET}"
+
+if [ -z "${EMO_BIN}" ]; then
+  if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+    EMO_BIN="${CARGO_TARGET_DIR}/release/emo"
+  else
+    EMO_BIN="${REPO_ROOT}/target/release/emo"
+  fi
+fi
+
+if [ "${DO_BUILD}" -eq 1 ]; then
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+  echo "==> Building release emo single binary (CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS})"
+  cargo build --release --locked --manifest-path "${REPO_ROOT}/Cargo.toml" --bin emo
+
+  echo "==> Building 7 standalone channel plugins (CARGO_TARGET_DIR=${PLUGINS_TARGET_DIR})"
+  for id in ${PLUGINS}; do
+    echo "    building emo-plugin-${id}"
+    CARGO_TARGET_DIR="${PLUGINS_TARGET_DIR}" \
+      cargo build --release --locked --manifest-path "${REPO_ROOT}/plugins/emo-plugin-${id}/Cargo.toml"
+  done
+fi
+
+if [ ! -f "${EMO_BIN}" ] || [ ! -x "${EMO_BIN}" ]; then
+  die "emo binary not found or not executable: ${EMO_BIN} (run with --build or build release first)"
+fi
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/emo-package-release.XXXXXX")"
+cleanup() {
+  rm -rf "${WORK_DIR}"
+}
+trap cleanup EXIT
+
+CORE_PREFIX="emo-${VERSION}-${TARGET}"
+PLUGINS_PREFIX="emo-plugins-${VERSION}-${TARGET}"
+CORE_TARBALL="${CORE_PREFIX}.tar.gz"
+PLUGINS_TARBALL="${PLUGINS_PREFIX}.tar.gz"
+
+echo "==> Staging ${CORE_PREFIX}"
+CORE_STAGE="${WORK_DIR}/stage-core/${CORE_PREFIX}"
+mkdir -p "${CORE_STAGE}"
+cp "${EMO_BIN}" "${CORE_STAGE}/emo"
+chmod 0755 "${CORE_STAGE}/emo"
+
+echo "==> Staging ${PLUGINS_PREFIX}"
+PLUGINS_STAGE="${WORK_DIR}/stage-plugins/${PLUGINS_PREFIX}"
+mkdir -p "${PLUGINS_STAGE}"
+for id in ${PLUGINS}; do
+  if [ -n "${PLUGINS_DIR}" ]; then
+    src_manifest="${PLUGINS_DIR}/${id}/plugin.json"
+    src_bin="${PLUGINS_DIR}/${id}/bin/emo-plugin-${id}"
+  else
+    src_manifest="${REPO_ROOT}/plugins/emo-plugin-${id}/plugin.json"
+    src_bin="${PLUGINS_TARGET_DIR}/release/emo-plugin-${id}"
+  fi
+
+  [ -f "${src_manifest}" ] || die "missing plugin manifest for ${id}: ${src_manifest}"
+  if [ ! -f "${src_bin}" ] || [ ! -x "${src_bin}" ]; then
+    die "missing or non-executable plugin binary for ${id}: ${src_bin} (run with --build or build plugins first)"
+  fi
+
+  pkg_dir="${PLUGINS_STAGE}/${id}"
+  mkdir -p "${pkg_dir}/bin"
+  cp "${src_manifest}" "${pkg_dir}/plugin.json"
+  chmod 0644 "${pkg_dir}/plugin.json"
+  cp "${src_bin}" "${pkg_dir}/bin/emo-plugin-${id}"
+  chmod 0755 "${pkg_dir}/bin/emo-plugin-${id}"
+done
+
+mkdir -p "${OUT_DIR}"
+OUT_DIR="$(CDPATH='' cd -- "${OUT_DIR}" && pwd)"
+
+echo "==> Creating release tarballs in ${OUT_DIR}"
+COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/${CORE_TARBALL}" -C "${WORK_DIR}/stage-core" "${CORE_PREFIX}"
+COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/${PLUGINS_TARBALL}" -C "${WORK_DIR}/stage-plugins" "${PLUGINS_PREFIX}"
+
+echo "==> Writing and verifying SHA256SUMS"
+CORE_SHA="$(compute_sha256 "${OUT_DIR}/${CORE_TARBALL}")"
+PLUGINS_SHA="$(compute_sha256 "${OUT_DIR}/${PLUGINS_TARBALL}")"
+{
+  printf '%s  %s\n' "${CORE_SHA}" "${CORE_TARBALL}"
+  printf '%s  %s\n' "${PLUGINS_SHA}" "${PLUGINS_TARBALL}"
+} | LC_ALL=C sort -k2,2 > "${OUT_DIR}/SHA256SUMS"
+
+verify_sha256sums "${OUT_DIR}"
+
+echo "==> Smoke-testing extracted release artifacts"
+VERIFY_DIR="${WORK_DIR}/verify"
+mkdir -p "${VERIFY_DIR}/core" "${VERIFY_DIR}/plugins" "${VERIFY_DIR}/emo-home"
+chmod 0700 "${VERIFY_DIR}/emo-home"
+
+tar -xzf "${OUT_DIR}/${CORE_TARBALL}" -C "${VERIFY_DIR}/core"
+EXTRACTED_EMO="${VERIFY_DIR}/core/${CORE_PREFIX}/emo"
+[ -x "${EXTRACTED_EMO}" ] || die "extracted emo binary is missing or not executable: ${EXTRACTED_EMO}"
+
+ver_out="$(EMO_HOME="${VERIFY_DIR}/emo-home" "${EXTRACTED_EMO}" --version)"
+case "${ver_out}" in
+  emo\ *) ;;
+  *) die "unexpected emo --version output: ${ver_out}" ;;
+esac
+echo "    emo --version: ${ver_out}"
+
+skill_out="$(EMO_HOME="${VERIFY_DIR}/emo-home" "${EXTRACTED_EMO}" skill)"
+case "${skill_out}" in
+  *"name: emo"*) ;;
+  *) die "emo skill output did not contain expected SKILL.md header" ;;
+esac
+skill_bytes="$(printf '%s' "${skill_out}" | wc -c | tr -d '[:space:]')"
+echo "    emo skill: ok (${skill_bytes} bytes)"
+
+schema_file="${VERIFY_DIR}/schema.json"
+EMO_HOME="${VERIFY_DIR}/emo-home" "${EXTRACTED_EMO}" schema > "${schema_file}"
+schema_bytes="$(file_bytes "${schema_file}")"
+[ "${schema_bytes}" -gt 0 ] || die "emo schema produced empty output"
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c '
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    doc = json.load(f)
+assert isinstance(doc, dict), "schema root must be JSON object"
+for key in ("emo_version", "schema_version", "ipc_commands"):
+    assert key in doc, f"missing schema key: {key}"
+' "${schema_file}"
+else
+  grep -q '"ipc_commands"' "${schema_file}" || die "emo schema output missing ipc_commands"
+fi
+echo "    emo schema: ok (${schema_bytes} bytes, valid JSON)"
+
+tar -xzf "${OUT_DIR}/${PLUGINS_TARBALL}" -C "${VERIFY_DIR}/plugins"
+plugin_count=0
+for id in ${PLUGINS}; do
+  pdir="${VERIFY_DIR}/plugins/${PLUGINS_PREFIX}/${id}"
+  [ -f "${pdir}/plugin.json" ] || die "extracted plugin manifest missing: ${pdir}/plugin.json"
+  [ -x "${pdir}/bin/emo-plugin-${id}" ] || die "extracted plugin binary missing or not executable: ${pdir}/bin/emo-plugin-${id}"
+  plugin_count=$((plugin_count + 1))
+done
+echo "    extracted plugins verified: ${plugin_count}/7"
+
+core_bytes="$(file_bytes "${OUT_DIR}/${CORE_TARBALL}")"
+plugins_bytes="$(file_bytes "${OUT_DIR}/${PLUGINS_TARBALL}")"
+sums_bytes="$(file_bytes "${OUT_DIR}/SHA256SUMS")"
+
+echo "==> Release packaging succeeded"
+printf '  %-52s %12s bytes (%s)\n' "${CORE_TARBALL}" "${core_bytes}" "$(format_mib "${core_bytes}")"
+printf '  %-52s %12s bytes (%s)\n' "${PLUGINS_TARBALL}" "${plugins_bytes}" "$(format_mib "${plugins_bytes}")"
+printf '  %-52s %12s bytes\n' "SHA256SUMS" "${sums_bytes}"
