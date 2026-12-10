@@ -84,7 +84,7 @@ fn schema_contains_no_message_content_identifiers() {
 /// fails here instead of silently making message content persistable.
 #[test]
 fn collaboration_metadata_has_no_body_carrying_field() {
-    let source = include_str!("../../emo-api/src/lib.rs");
+    let source = include_str!("../../emo-collab/src/lib.rs");
     for structure in [
         "pub struct SessionFacts {",
         "pub struct HandoffFacts {",

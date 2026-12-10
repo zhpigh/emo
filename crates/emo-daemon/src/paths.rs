@@ -82,6 +82,21 @@ pub fn set_file_private_permissions(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Make a directory owner-only (`0700`).
+///
+/// A directory that holds collaboration credentials must not be listable or
+/// traversable by another local user.
+#[cfg(unix)]
+pub fn set_private_dir_permissions(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+pub fn set_private_dir_permissions(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

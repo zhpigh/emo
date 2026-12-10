@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use emo_api::session::{APPROVAL_TTL_MS, HANDOFF_TTL_MS, PAYLOAD_TTL_MS, attach_source_body};
-use emo_api::{
+use emo_collab::session::{APPROVAL_TTL_MS, HANDOFF_TTL_MS, PAYLOAD_TTL_MS, attach_source_body};
+use emo_collab::{
     ActorId, ActorKind, CollabError, CollabOperation, CollabRequest, CollabResult, DeliveryId,
     HandoffId, OperationId, PayloadId, SessionId, SourceRef,
 };
@@ -32,14 +32,14 @@ fn operation(value: &str) -> OperationId {
 }
 
 struct Fixture {
-    authority: emo_api::session::CollabAuthority,
+    authority: emo_collab::session::CollabAuthority,
     owner: ActorId,
     claude: ActorId,
     codex: ActorId,
 }
 
 fn fixture() -> Fixture {
-    let mut authority = emo_api::session::CollabAuthority::new();
+    let mut authority = emo_collab::session::CollabAuthority::new();
     let owner = actor("actor-owner");
     let claude = actor("actor-claude");
     let codex = actor("actor-codex");
@@ -65,7 +65,7 @@ fn fixture() -> Fixture {
 
 fn request(actor: &ActorId, operation_id: &str, body: CollabOperation) -> CollabRequest {
     CollabRequest {
-        contract: emo_api::COLLAB_CONTRACT_VERSION,
+        contract: emo_collab::COLLAB_CONTRACT_VERSION,
         operation_id: operation(operation_id),
         actor: actor.clone(),
         expected_revision: None,
@@ -216,13 +216,13 @@ fn a_session_and_a_handoff_carry_references_only() {
 
 #[test]
 fn the_serializable_contract_has_no_body_field() {
-    let facts = emo_api::SessionFacts {
+    let facts = emo_collab::SessionFacts {
         session_id: session("session-1"),
         source: SourceRef::new("feishu", "conv-1", "msg-1"),
         owner: actor("actor-owner"),
         assignee: Some(actor("actor-claude")),
         participants: vec![actor("actor-codex")],
-        state: emo_api::SessionState::Assigned,
+        state: emo_collab::SessionState::Assigned,
         revision: 2,
         created_at: 1_000,
         updated_at: 1_010,
@@ -305,7 +305,7 @@ fn a_harness_cannot_read_a_body_it_was_not_given() {
             .authority
             .visibility(&fixture.codex, &session("session-1"))
             .unwrap(),
-        emo_api::Visibility::Metadata
+        emo_collab::Visibility::Metadata
     );
     assert_eq!(
         fixture
@@ -794,7 +794,7 @@ fn a_restart_drops_the_body_and_the_approval() {
     );
     // Metadata survives the restart.
     let facts = fixture.authority.session(&session("session-1")).unwrap();
-    assert_eq!(facts.state, emo_api::SessionState::AwaitingApproval);
+    assert_eq!(facts.state, emo_collab::SessionState::AwaitingApproval);
 }
 
 #[test]
@@ -869,7 +869,7 @@ fn an_expired_handoff_cannot_be_accepted() {
             .handoff(&handoff("handoff-1"))
             .unwrap()
             .state,
-        emo_api::HandoffState::Expired
+        emo_collab::HandoffState::Expired
     );
     assert_eq!(
         fixture
@@ -991,7 +991,7 @@ fn an_unknown_delivery_outcome_blocks_the_session() {
             .session(&session("session-1"))
             .unwrap()
             .state,
-        emo_api::SessionState::Blocked
+        emo_collab::SessionState::Blocked
     );
     assert_eq!(
         fixture
@@ -1111,7 +1111,7 @@ fn a_recorded_send_lets_the_owner_resolve_the_session() {
             .session(&session("session-1"))
             .unwrap()
             .state,
-        emo_api::SessionState::Resolved
+        emo_collab::SessionState::Resolved
     );
     assert_eq!(
         fixture
