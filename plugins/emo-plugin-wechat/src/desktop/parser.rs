@@ -726,10 +726,7 @@ fn looks_like_time_label(s: &str) -> bool {
         return true;
     }
     // Date formats like 2026/12/10 or 12/10 or 26/12/10
-    if t.contains('/') && t.chars().all(|c| c.is_ascii_digit() || c == '/') {
-        return true;
-    }
-    false
+    t.contains('/') && t.chars().all(|c| c.is_ascii_digit() || c == '/')
 }
 
 fn looks_like_moments_time(s: &str) -> bool {

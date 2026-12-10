@@ -6,19 +6,24 @@
 //! All contacts, conversations, and messages stay strictly in memory.
 
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
 use std::process::Stdio;
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+use emo_proto::PluginConversationKind;
 use emo_proto::{
     Envelope, MessageKind, MessageView, PluginContact, PluginContactKind, PluginConversation,
-    PluginConversationKind,
 };
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::protocol::{CHANNEL_ID, hash_sender, now_unix_ms};
 
+#[cfg(target_os = "macos")]
 const OSASCRIPT_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub const ENV_AUTO_LAUNCH: &str = "EMO_TELEGRAM_AUTO_LAUNCH";
@@ -44,18 +49,13 @@ pub fn auto_launch_enabled(config_override: Option<bool>) -> bool {
 #[cfg(target_os = "macos")]
 fn is_macos_app_installed(app_name: &str) -> bool {
     let bundle = format!("{app_name}.app");
-    if std::path::Path::new("/Applications").join(&bundle).exists() {
-        return true;
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && std::path::Path::new(&home)
-            .join("Applications")
-            .join(&bundle)
-            .exists()
-    {
-        return true;
-    }
-    false
+    std::path::Path::new("/Applications").join(&bundle).exists()
+        || std::env::var("HOME").ok().is_some_and(|home| {
+            std::path::Path::new(&home)
+                .join("Applications")
+                .join(&bundle)
+                .exists()
+        })
 }
 
 /// Silently launches an installed macOS desktop client in the background (`open -g -a`)

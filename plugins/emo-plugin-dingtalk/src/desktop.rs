@@ -3,7 +3,9 @@
 //! Strictly in-memory with zero focus stealing and zero disk persistence.
 
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
 use std::process::Stdio;
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use emo_proto::{
@@ -11,6 +13,7 @@ use emo_proto::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "macos")]
 use tokio::process::Command;
 use tokio::sync::Mutex;
 

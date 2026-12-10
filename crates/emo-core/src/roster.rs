@@ -262,10 +262,7 @@ impl RosterEngine {
                 {
                     return false;
                 }
-                if ai_only && e.active_actor_id.is_none() {
-                    return false;
-                }
-                true
+                !(ai_only && e.active_actor_id.is_none())
             })
             .cloned()
             .collect();
