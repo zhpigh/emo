@@ -31,6 +31,21 @@ Matrix integration or a live account acceptance test.
 
 [api]: https://spec.matrix.org/latest/client-server-api/
 
+## Core compatibility
+
+The host gates every install on the manifest's `core_compatibility` range: a
+package whose range excludes the running core version is refused with
+`CoreVersionIncompatible` and never becomes an available channel. The pilot
+therefore declares the exact core version it ships with
+(`0.2.0..=0.2.0`, the same range the other first-party channel packages
+declare) rather than a range the pilot was never built against.
+
+`tests/core_compatibility.rs` reads the core version from the root workspace
+manifest instead of hardcoding a literal, so a core bump fails that test
+instead of leaving the pilot uninstallable. The same file pins the
+`Cargo.lock` versions of `emo-core` and `emo-plugin-host` to the workspace
+version, which is what keeps the `--locked` builds above working.
+
 ## Package and test without touching the host
 
 Run these commands from the repository root. The standalone manifest keeps the

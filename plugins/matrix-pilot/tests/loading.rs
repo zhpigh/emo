@@ -11,9 +11,11 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+mod support;
+
+use support::{BINARY, PILOT_MANIFEST, core_version};
+
 const ID: &str = "matrix-pilot";
-const BINARY: &str = env!("CARGO_BIN_EXE_emo-plugin-matrix-pilot");
-const PILOT_MANIFEST: &str = include_str!("../plugin.json.in");
 
 struct TraceWriter(Arc<Mutex<Vec<u8>>>);
 
@@ -45,7 +47,10 @@ fn package(root: &Path) -> PathBuf {
 #[tokio::test]
 async fn host_discovers_and_polls_installed_binary_without_a_registration() {
     let temp = tempfile::tempdir().unwrap();
-    let host = PluginManager::new(temp.path().join("plugins"), "0.1.0");
+    // The host gates the install on the running core version, so the test
+    // uses the core the workspace actually ships with. A hardcoded literal
+    // here would hide a manifest whose range excludes the real core.
+    let host = PluginManager::new(temp.path().join("plugins"), core_version());
     assert!(host.enabled_channels().unwrap().is_empty());
     assert!(!host.install(&package(temp.path())).unwrap().enabled);
     assert!(host.enabled_channels().unwrap().is_empty());
@@ -110,7 +115,7 @@ fn host_rejects_manifest_that_does_not_match_entrypoint_hash() {
         .open(source.join("bin/emo-plugin-matrix-pilot"))
         .unwrap();
     std::io::Write::write_all(&mut file, b"x").unwrap();
-    let host = PluginManager::new(temp.path().join("plugins"), "0.1.0");
+    let host = PluginManager::new(temp.path().join("plugins"), core_version());
     assert!(matches!(
         host.install(&source),
         Err(PluginError::InvalidPackage)

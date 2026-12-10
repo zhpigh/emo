@@ -29,5 +29,6 @@ zeroize = "1"
 emo-core = { path = "../../crates/emo-core" }
 sha2 = "0.10"
 tempfile = "3"
+toml_edit = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
