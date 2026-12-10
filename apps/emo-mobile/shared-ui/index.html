@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#f6f6f8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none';">
+<title>emo Mobile — Zero-Disk-Body AI Messaging Plane</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "HarmonyOS Sans SC", "PingFang SC", "Roboto", system-ui, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+    /* WhatsApp-native light palette matching emo desktop ui.html */
+    --bg-app: #f6f6f8;
+    --bg-surface: #ffffff;
+    --bg-header: rgba(255, 255, 255, 0.92);
+    --bg-canvas: #efeae2;
+    --bg-hover: #f5f6f6;
+    --bg-active: #edf7f3;
+    --bg-pill: #f0f2f5;
+    --bg-pill-active: #e2f7f0;
+    --pill-active-text: #007a5e;
+    --pill-active-border: rgba(0, 168, 132, 0.24);
+
+    --bubble-in: #ffffff;
+    --bubble-in-text: #111b21;
+    --bubble-out: #d9fdd3;
+    --bubble-out-text: #111b21;
+    --bubble-shadow: 0 1px 1px rgba(11, 20, 26, 0.08);
+
+    --hairline: rgba(0, 0, 0, 0.08);
+    --text: #111b21;
+    --text-secondary: #54656f;
+    --text-tertiary: #8696a0;
+
+    --accent: #00a884;
+    --accent-hover: #009172;
+    --accent-soft: rgba(0, 168, 132, 0.12);
+    --ai: #6d28d9;
+    --ai-soft: rgba(109, 40, 217, 0.09);
+    --ai-border: rgba(109, 40, 217, 0.20);
+    --ai-auto: #b45309;
+    --ai-auto-soft: #fff4e5;
+    --ai-auto-border: rgba(217, 119, 6, 0.24);
+    --err: #d93025;
+    --err-soft: #fef2f2;
+    --err-border: rgba(217, 48, 37, 0.22);
+
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --tabbar-h: 58px;
+  }
+
+  :root[data-theme="dark"] {
+    --bg-app: #111b21;
+    --bg-surface: #182229;
+    --bg-header: rgba(32, 44, 51, 0.94);
+    --bg-canvas: #0b141a;
+    --bg-hover: rgba(255, 255, 255, 0.05);
+    --bg-active: #2a3942;
+    --bg-pill: #202c33;
+    --bg-pill-active: rgba(0, 168, 132, 0.20);
+    --pill-active-text: #25d366;
+    --pill-active-border: rgba(0, 168, 132, 0.34);
+
+    --bubble-in: #202c33;
+    --bubble-in-text: #e9edef;
+    --bubble-out: #005c4b;
+    --bubble-out-text: #e9edef;
+    --bubble-shadow: 0 1px 1px rgba(0, 0, 0, 0.28);
+
+    --hairline: rgba(255, 255, 255, 0.09);
+    --text: #e9edef;
+    --text-secondary: #aebac1;
+    --text-tertiary: #8696a0;
+    --ai: #c4b5fd;
+    --ai-soft: rgba(167, 139, 250, 0.15);
+    --ai-border: rgba(167, 139, 250, 0.28);
+    --ai-auto: #fdba74;
+    --ai-auto-soft: rgba(251, 146, 60, 0.14);
+    --ai-auto-border: rgba(251, 146, 60, 0.28);
+    --err: #f87171;
+    --err-soft: rgba(248, 113, 113, 0.14);
+    --err-border: rgba(248, 113, 113, 0.28);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.4;
+    background: var(--bg-app);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    width: 100%;
+    padding-top: var(--safe-top);
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+    background: var(--bg-app);
+  }
+
+  /* Top navigation header */
+  .topbar {
+    height: 52px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg-header);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--hairline);
+    flex-shrink: 0;
+    z-index: 15;
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .brand-pill {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: linear-gradient(145deg, #00b890 0%, #009877 100%);
+    color: #fff;
+    font-weight: 700;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .topbar-title {
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar-sub {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .icon-btn {
+    border: 1px solid var(--hairline);
+    background: var(--bg-surface);
+    color: var(--text);
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 550;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-tertiary);
+  }
+  .status-dot.paired {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  /* Main content viewport above bottom tab bar */
+  .viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+  }
+
+  .tab-panel {
+    display: none;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .tab-panel.active {
+    display: flex;
+  }
+
+  /* Chats split/drill-down container */
+  .chats-layout {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    overflow: hidden;
+  }
+  .roster-pane {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-surface);
+    min-height: 0;
+  }
+  .chat-pane {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-canvas);
+    transform: translateX(100%);
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 20;
+    min-height: 0;
+  }
+  .chats-layout.chat-open .chat-pane {
+    transform: translateX(0);
+  }
+
+  @media (min-width: 768px) {
+    .roster-pane {
+      width: 340px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--hairline);
+    }
+    .chat-pane {
+      position: relative;
+      transform: none !important;
+      flex: 1;
+    }
+    .chat-back-btn {
+      display: none !important;
+    }
+  }
+
+  /* Search & filter pills */
+  .search-wrap {
+    padding: 10px 12px 6px;
+    background: var(--bg-surface);
+  }
+  .search-input {
+    width: 100%;
+    height: 36px;
+    border-radius: 10px;
+    border: 1px solid var(--hairline);
+    background: var(--bg-pill);
+    color: var(--text);
+    padding: 0 12px;
+    font-size: 13.5px;
+    outline: none;
+  }
+  .search-input:focus {
+    border-color: var(--accent);
+    background: var(--bg-surface);
+  }
+  .pill-row {
+    display: flex;
+    gap: 6px;
+    padding: 4px 12px 10px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--hairline);
+    flex-shrink: 0;
+    scrollbar-width: none;
+  }
+  .pill-row::-webkit-scrollbar { display: none; }
+  .pill {
+    flex-shrink: 0;
+    border: 1px solid transparent;
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+    border-radius: 999px;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 550;
+    cursor: pointer;
+  }
+  .pill.active {
+    background: var(--bg-pill-active);
+    color: var(--pill-active-text);
+    border-color: var(--pill-active-border);
+  }
+
+  /* Roster list */
+  .roster-list, .approval-list, .security-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .roster-row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--hairline);
+    cursor: pointer;
+    background: var(--bg-surface);
+  }
+  .roster-row:active, .roster-row.selected {
+    background: var(--bg-active);
+  }
+  .avatar {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .row-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .row-title {
+    font-weight: 600;
+    font-size: 14.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row-time {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 3px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1.5px 6.5px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+  }
+  .badge.ch-wecom { background: #e8f1ff; color: #1d5fd1; }
+  .badge.ch-wechat { background: #e6f9ed; color: #078642; }
+  .badge.ch-feishu { background: #e9f5ff; color: #0a6dc2; }
+  .badge.ch-dingtalk { background: #eef4ff; color: #2457c5; }
+  .badge.ai {
+    background: var(--ai-soft);
+    color: var(--ai);
+    border: 1px solid var(--ai-border);
+  }
+  .badge.auto {
+    background: var(--ai-auto-soft);
+    color: var(--ai-auto);
+    border: 1px solid var(--ai-auto-border);
+  }
+  .badge.pending {
+    background: var(--err-soft);
+    color: var(--err);
+    border: 1px solid var(--err-border);
+  }
+  .row-preview {
+    margin-top: 3px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Chat detail pane */
+  .chat-header {
+    height: 52px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: var(--bg-header);
+    border-bottom: 1px solid var(--hairline);
+    flex-shrink: 0;
+  }
+  .chat-back-btn {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-size: 15px;
+    font-weight: 650;
+    padding: 6px 4px;
+    cursor: pointer;
+  }
+  .chat-messages {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px 12px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .msg-bubble {
+    max-width: 84%;
+    padding: 8px 11px;
+    border-radius: 12px;
+    box-shadow: var(--bubble-shadow);
+    word-break: break-word;
+  }
+  .msg-bubble.in {
+    align-self: flex-start;
+    background: var(--bubble-in);
+    color: var(--bubble-in-text);
+    border-top-left-radius: 4px;
+  }
+  .msg-bubble.out {
+    align-self: flex-end;
+    background: var(--bubble-out);
+    color: var(--bubble-out-text);
+    border-top-right-radius: 4px;
+  }
+  .msg-sender {
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--accent);
+    margin-bottom: 2px;
+  }
+  .msg-meta {
+    margin-top: 4px;
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    text-align: right;
+  }
+  .chat-footer-note {
+    padding: 10px 14px;
+    background: var(--bg-surface);
+    border-top: 1px solid var(--hairline);
+    font-size: 12px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  /* Approval cards & bottom sheet */
+  .card {
+    margin: 12px;
+    padding: 14px;
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+  }
+  .draft-box {
+    margin: 10px 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg-canvas);
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 13.5px;
+  }
+  .mono-hash {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-tertiary);
+    word-break: break-all;
+  }
+  .btn-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .btn {
+    flex: 1;
+    height: 40px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-primary {
+    background: var(--accent);
+    color: #fff;
+  }
+  .btn-primary:active { background: var(--accent-hover); }
+  .btn-danger {
+    background: var(--err-soft);
+    color: var(--err);
+    border-color: var(--err-border);
+  }
+  .btn-secondary {
+    background: var(--bg-pill);
+    color: var(--text);
+    border-color: var(--hairline);
+  }
+
+  /* Bottom Sheet for one-tap approval */
+  .sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(11, 20, 26, 0.42);
+    display: none;
+    align-items: flex-end;
+    justify-content: center;
+    z-index: 60;
+  }
+  .sheet-backdrop.open { display: flex; }
+  .sheet {
+    width: 100%;
+    max-width: 520px;
+    background: var(--bg-surface);
+    border-radius: 18px 18px 0 0;
+    padding: 12px 16px calc(16px + var(--safe-bottom));
+    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.16);
+  }
+  .sheet-handle {
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--hairline);
+    margin: 0 auto 12px;
+  }
+
+  /* Pair & Security inputs */
+  .field-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 6px;
+  }
+  .uri-input {
+    width: 100%;
+    min-height: 76px;
+    border-radius: 10px;
+    border: 1px solid var(--hairline);
+    background: var(--bg-pill);
+    color: var(--text);
+    padding: 10px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    resize: vertical;
+  }
+  .kv-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .kv-box {
+    padding: 10px;
+    border-radius: 10px;
+    background: var(--bg-pill);
+  }
+  .kv-val {
+    font-size: 17px;
+    font-weight: 700;
+    margin-top: 2px;
+  }
+  .kv-lbl {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  /* Bottom Tab Bar */
+  .tabbar {
+    height: calc(var(--tabbar-h) + var(--safe-bottom));
+    padding-bottom: var(--safe-bottom);
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    background: var(--bg-header);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-top: 1px solid var(--hairline);
+    flex-shrink: 0;
+    z-index: 30;
+  }
+  .tab-btn {
+    position: relative;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab-btn.active {
+    color: var(--accent);
+  }
+  .tab-badge {
+    position: absolute;
+    top: 6px;
+    right: calc(50% - 26px);
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--err);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+  .tab-badge.show { display: inline-flex; }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 14px);
+    transform: translateX(-50%);
+    background: #111b21;
+    color: #fff;
+    padding: 8px 14px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+    z-index: 80;
+    max-width: 90vw;
+    text-align: center;
+  }
+  .toast.show { opacity: 0.95; }
+
+  .empty {
+    padding: 36px 20px;
+    text-align: center;
+    color: var(--text-tertiary);
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand-pill">emo</div>
+      <div>
+        <div class="topbar-title">emo Mobile</div>
+        <div class="topbar-sub" id="runtimeLabel">RAM-only · 0 B message disk</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button class="icon-btn" id="themeToggle" type="button">Theme</button>
+      <span class="status-dot" id="pairDot" title="Pairing status"></span>
+    </div>
+  </header>
+
+  <main class="viewport">
+    <!-- Tab 1: Chats & AI Takeover Roster -->
+    <section class="tab-panel active" id="tab-chats">
+      <div class="chats-layout" id="chatsLayout">
+        <aside class="roster-pane">
+          <div class="search-wrap">
+            <input class="search-input" id="searchInput" type="search" placeholder="Search conversations, channels, AI actors…">
+          </div>
+          <div class="pill-row" id="filterPills">
+            <button class="pill active" data-channel="all" data-ai="0" type="button">All</button>
+            <button class="pill" data-channel="all" data-ai="1" type="button">AI Takeover</button>
+            <button class="pill" data-channel="feishu" data-ai="0" type="button">飞书</button>
+            <button class="pill" data-channel="wecom" data-ai="0" type="button">企业微信</button>
+            <button class="pill" data-channel="wechat" data-ai="0" type="button">微信</button>
+            <button class="pill" data-channel="dingtalk" data-ai="0" type="button">钉钉</button>
+            <button class="pill" data-channel="telegram" data-ai="0" type="button">Telegram</button>
+          </div>
+          <div class="roster-list" id="rosterList"></div>
+        </aside>
+
+        <section class="chat-pane" id="chatPane">
+          <div class="chat-header">
+            <button class="chat-back-btn" id="chatBackBtn" type="button">‹ Back</button>
+            <div style="min-width:0;flex:1;">
+              <div class="row-title" id="chatTitle">Select a conversation</div>
+              <div class="topbar-sub" id="chatSub">Swipe from left edge to return</div>
+            </div>
+            <button class="icon-btn" id="openApprovalFromChat" type="button" style="display:none;">Approve</button>
+          </div>
+          <div class="chat-messages" id="chatMessages">
+            <div class="empty">Select a conversation from the roster to inspect live RAM messages.</div>
+          </div>
+          <div class="chat-footer-note">
+            <span>Inbound content is untrusted data · RAM ring buffer only</span>
+            <strong id="chatMsgCount">0 msgs</strong>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- Tab 2: Human Approvals Queue -->
+    <section class="tab-panel" id="tab-approvals">
+      <div class="approval-list" id="approvalList"></div>
+    </section>
+
+    <!-- Tab 3: E2EE Pairing & Zero-Disk-Body Security -->
+    <section class="tab-panel" id="tab-security">
+      <div class="security-scroll">
+        <div class="card">
+          <div class="row-title">Desktop Pairing (E2EE)</div>
+          <div class="topbar-sub" style="margin-top:4px;">
+            X25519 + HKDF-SHA256 + ChaCha20-Poly1305 · Paste or scan <code>emo-pair://v1?...</code>
+          </div>
+          <label class="field-label" for="pairUriInput" style="margin-top:12px;">Pairing URI</label>
+          <textarea class="uri-input" id="pairUriInput" placeholder="emo-pair://v1?endpoint=wss%3A%2F%2F192.168.1.10%3A7878%2Fws&amp;pk=...&amp;code=..."></textarea>
+          <div class="btn-row">
+            <button class="btn btn-secondary" id="btnPairParse" type="button">Verify URI</button>
+            <button class="btn btn-primary" id="btnHandshake" type="button">Pair E2EE Session</button>
+          </div>
+          <div id="pairResultBox" class="mono-hash" style="margin-top:10px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="row-title">Zero-Disk-Body RAM Boundary</div>
+          <div class="topbar-sub" style="margin-top:4px;">
+            Message bodies and approval drafts exist only in bounded RAM ring buffers and are zeroized on wipe.
+          </div>
+          <div class="kv-grid">
+            <div class="kv-box">
+              <div class="kv-lbl">Disk Body Bytes</div>
+              <div class="kv-val" id="statDiskBytes">0 B</div>
+            </div>
+            <div class="kv-box">
+              <div class="kv-lbl">Live RAM Messages</div>
+              <div class="kv-val" id="statLiveMsgs">0</div>
+            </div>
+            <div class="kv-box">
+              <div class="kv-lbl">Surfaced Roster</div>
+              <div class="kv-val" id="statRoster">0</div>
+            </div>
+            <div class="kv-box">
+              <div class="kv-lbl">Pending Approvals</div>
+              <div class="kv-val" id="statApprovals">0</div>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-danger" id="btnWipeRam" type="button">Wipe RAM &amp; Session Keys</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="Primary navigation">
+    <button class="tab-btn active" data-tab="chats" type="button">
+      <span>Chats</span>
+    </button>
+    <button class="tab-btn" data-tab="approvals" type="button">
+      <span>Approvals</span>
+      <span class="tab-badge" id="approvalTabBadge">0</span>
+    </button>
+    <button class="tab-btn" data-tab="security" type="button">
+      <span>Pair &amp; RAM</span>
+    </button>
+  </nav>
+</div>
+
+<!-- One-Tap Approval Bottom Sheet -->
+<div class="sheet-backdrop" id="approvalSheet">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Approval Confirmation">
+    <div class="sheet-handle"></div>
+    <div class="row-head">
+      <div class="row-title" id="sheetTitle">Outbound Approval</div>
+      <span class="badge ai" id="sheetActor">AI</span>
+    </div>
+    <div class="badges" id="sheetBadges" style="margin-top:6px;"></div>
+    <div class="draft-box" id="sheetDraft"></div>
+    <div class="mono-hash" id="sheetHash"></div>
+    <div class="btn-row">
+      <button class="btn btn-danger" id="sheetReject" type="button">Reject</button>
+      <button class="btn btn-primary" id="sheetApprove" type="button">Approve &amp; Send</button>
+    </div>
+    <div class="btn-row" style="margin-top:8px;">
+      <button class="btn btn-secondary" id="sheetClose" type="button">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="./mobile-bridge.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  const B = window.EmoMobileBridge;
+  let activeConversationId = null;
+  let activeApproval = null;
+  let filterChannel = "all";
+  let filterAiOnly = false;
+  let currentSnapshot = null;
+
+  const $ = (id) => document.getElementById(id);
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function formatTime(ms) {
+    if (!ms) return "";
+    const d = new Date(ms);
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function channelBadgeClass(channelId) {
+    const id = String(channelId || "").toLowerCase();
+    if (id === "wecom") return "badge ch-wecom";
+    if (id === "wechat") return "badge ch-wechat";
+    if (id === "feishu") return "badge ch-feishu";
+    if (id === "dingtalk") return "badge ch-dingtalk";
+    return "badge";
+  }
+
+  async function refresh() {
+    try {
+      const snap = await B.stateSnapshot(activeConversationId);
+      currentSnapshot = snap;
+      const runtime = B.runtimeInfo();
+      $("runtimeLabel").textContent =
+        runtime.platform + " · " + snap.stats.disk_body_bytes + " B disk";
+      $("pairDot").classList.toggle("paired", Boolean(snap.paired));
+
+      $("statDiskBytes").textContent = snap.stats.disk_body_bytes + " B";
+      $("statLiveMsgs").textContent = String(snap.stats.live_message_count);
+      $("statRoster").textContent = String(snap.stats.roster_count);
+      $("statApprovals").textContent = String(snap.stats.pending_approval_count);
+
+      const badge = $("approvalTabBadge");
+      badge.textContent = String(snap.stats.pending_approval_count);
+      badge.classList.toggle("show", snap.stats.pending_approval_count > 0);
+
+      await renderRoster();
+      renderChat(snap);
+      renderApprovals(snap.approvals || []);
+    } catch (err) {
+      toast(err.message || "Refresh failed");
+    }
+  }
+
+  async function renderRoster() {
+    const query = $("searchInput").value || "";
+    const res = await B.rosterFilter({
+      channel_id: filterChannel === "all" ? null : filterChannel,
+      ai_only: filterAiOnly ? true : null,
+      query: query.trim() || null,
+    });
+    const list = $("rosterList");
+    list.textContent = "";
+
+    if (!res.roster || res.roster.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No surfaced conversations in RAM.";
+      list.appendChild(empty);
+      return;
+    }
+
+    for (const item of res.roster) {
+      const row = document.createElement("div");
+      row.className =
+        "roster-row" +
+        (item.conversation_id === activeConversationId ? " selected" : "");
+      row.addEventListener("click", () => openConversation(item.conversation_id));
+
+      const avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.textContent = (item.title || "?").slice(0, 1).toUpperCase();
+
+      const body = document.createElement("div");
+      body.className = "row-body";
+
+      const head = document.createElement("div");
+      head.className = "row-head";
+      const title = document.createElement("div");
+      title.className = "row-title";
+      title.textContent = item.title;
+      const time = document.createElement("div");
+      time.className = "row-time";
+      time.textContent = formatTime(item.last_activity_ms);
+      head.append(title, time);
+
+      const badges = document.createElement("div");
+      badges.className = "badges";
+      const ch = document.createElement("span");
+      ch.className = channelBadgeClass(item.channel_id);
+      ch.textContent = item.channel_badge;
+      badges.appendChild(ch);
+
+      if (item.ai_takeover) {
+        const ai = document.createElement("span");
+        ai.className = "badge ai";
+        ai.textContent = "AI · " + (item.active_actor_id || "active");
+        badges.appendChild(ai);
+      }
+      if (item.auto_surfaced) {
+        const auto = document.createElement("span");
+        auto.className = "badge auto";
+        auto.textContent = "Auto-Surfaced";
+        badges.appendChild(auto);
+      }
+      if (item.pending_approvals > 0) {
+        const pend = document.createElement("span");
+        pend.className = "badge pending";
+        pend.textContent = item.pending_approvals + " Pending";
+        badges.appendChild(pend);
+      }
+
+      const preview = document.createElement("div");
+      preview.className = "row-preview";
+      preview.textContent = item.last_preview || "";
+
+      body.append(head, badges, preview);
+      row.append(avatar, body);
+      list.appendChild(row);
+    }
+  }
+
+  function renderChat(snap) {
+    const conv = (snap.roster || []).find(
+      (r) => r.conversation_id === activeConversationId
+    );
+    const box = $("chatMessages");
+    box.textContent = "";
+
+    if (!conv) {
+      $("chatTitle").textContent = "Select a conversation";
+      $("chatSub").textContent = "Swipe from left edge to return";
+      $("chatMsgCount").textContent = "0 msgs";
+      $("openApprovalFromChat").style.display = "none";
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent =
+        "Select a conversation from the roster to inspect live RAM messages.";
+      box.appendChild(empty);
+      return;
+    }
+
+    $("chatTitle").textContent = conv.title;
+    $("chatSub").textContent =
+      conv.channel_badge +
+      (conv.ai_takeover ? " · AI: " + (conv.active_actor_id || "active") : "");
+
+    const pendingForConv = (snap.approvals || []).find(
+      (a) => a.conversation_id === conv.conversation_id && a.status === "pending"
+    );
+    const approveBtn = $("openApprovalFromChat");
+    if (pendingForConv) {
+      approveBtn.style.display = "inline-flex";
+      approveBtn.onclick = () => openApprovalSheet(pendingForConv);
+    } else {
+      approveBtn.style.display = "none";
+    }
+
+    const msgs = snap.messages || [];
+    $("chatMsgCount").textContent = msgs.length + " msgs";
+    for (const m of msgs) {
+      const bubble = document.createElement("div");
+      bubble.className =
+        "msg-bubble " + (m.direction === "outbound" ? "out" : "in");
+
+      const sender = document.createElement("div");
+      sender.className = "msg-sender";
+      sender.textContent = m.sender_name || m.sender_id;
+
+      const text = document.createElement("div");
+      // Always use textContent — inbound & outbound bodies are untrusted data.
+      text.textContent = m.body;
+
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      meta.textContent = formatTime(m.timestamp_ms);
+
+      bubble.append(sender, text, meta);
+      box.appendChild(bubble);
+    }
+  }
+
+  function renderApprovals(approvals) {
+    const list = $("approvalList");
+    list.textContent = "";
+
+    if (!approvals.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No approval requests in RAM.";
+      list.appendChild(empty);
+      return;
+    }
+
+    for (const a of approvals) {
+      const card = document.createElement("div");
+      card.className = "card";
+
+      const head = document.createElement("div");
+      head.className = "row-head";
+      const title = document.createElement("div");
+      title.className = "row-title";
+      title.textContent = a.recipient_label || a.conversation_id;
+      const status = document.createElement("span");
+      status.className =
+        "badge " + (a.status === "pending" ? "pending" : "ai");
+      status.textContent = a.status.toUpperCase();
+      head.append(title, status);
+
+      const badges = document.createElement("div");
+      badges.className = "badges";
+      const ch = document.createElement("span");
+      ch.className = channelBadgeClass(a.channel_id);
+      ch.textContent = a.channel_badge;
+      const actor = document.createElement("span");
+      actor.className = "badge ai";
+      actor.textContent = "AI · " + a.actor_id;
+      badges.append(ch, actor);
+
+      const draft = document.createElement("div");
+      draft.className = "draft-box";
+      draft.textContent = a.draft_body;
+
+      const sha = document.createElement("div");
+      sha.className = "mono-hash";
+      sha.textContent = "SHA-256: " + a.body_sha256;
+
+      card.append(head, badges, draft, sha);
+
+      if (a.status === "pending") {
+        const actions = document.createElement("div");
+        actions.className = "btn-row";
+        const reviewBtn = document.createElement("button");
+        reviewBtn.className = "btn btn-primary";
+        reviewBtn.type = "button";
+        reviewBtn.textContent = "One-Tap Review";
+        reviewBtn.addEventListener("click", () => openApprovalSheet(a));
+        actions.appendChild(reviewBtn);
+        card.appendChild(actions);
+      }
+
+      list.appendChild(card);
+    }
+  }
+
+  function openConversation(convId) {
+    activeConversationId = convId;
+    $("chatsLayout").classList.add("chat-open");
+    refresh();
+  }
+
+  function closeConversation() {
+    $("chatsLayout").classList.remove("chat-open");
+  }
+
+  function openApprovalSheet(approval) {
+    activeApproval = approval;
+    $("sheetTitle").textContent =
+      "Approve reply to " + (approval.recipient_label || approval.conversation_id);
+    $("sheetActor").textContent = "AI · " + approval.actor_id;
+    const badges = $("sheetBadges");
+    badges.textContent = "";
+    const ch = document.createElement("span");
+    ch.className = channelBadgeClass(approval.channel_id);
+    ch.textContent = approval.channel_badge;
+    badges.appendChild(ch);
+
+    $("sheetDraft").textContent = approval.draft_body;
+    $("sheetHash").textContent = "Binding SHA-256: " + approval.body_sha256;
+    $("approvalSheet").classList.add("open");
+  }
+
+  function closeApprovalSheet() {
+    activeApproval = null;
+    $("approvalSheet").classList.remove("open");
+  }
+
+  async function decideActiveApproval(decision) {
+    if (!activeApproval) return;
+    try {
+      await B.approvalDecide(
+        activeApproval.approval_id,
+        decision,
+        activeApproval.body_sha256,
+        Boolean(currentSnapshot && currentSnapshot.paired)
+      );
+      closeApprovalSheet();
+      toast(decision === "approve" ? "Approved & bound" : "Rejected");
+      await refresh();
+    } catch (err) {
+      toast(err.message || "Decision failed");
+    }
+  }
+
+  // Edge swipe-back gesture on chat view for touch screens (iOS / Android / HarmonyOS).
+  let touchStartX = null;
+  let touchStartY = null;
+  const chatPane = $("chatPane");
+  chatPane.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length === 1 && e.touches[0].clientX < 36) {
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+      } else {
+        touchStartX = null;
+      }
+    },
+    { passive: true }
+  );
+  chatPane.addEventListener(
+    "touchend",
+    (e) => {
+      if (touchStartX === null || !e.changedTouches.length) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = Math.abs(e.changedTouches[0].clientY - touchStartY);
+      touchStartX = null;
+      if (dx > 64 && dy < 72) {
+        closeConversation();
+      }
+    },
+    { passive: true }
+  );
+
+  // Native back-button hook for Android & HarmonyOS NEXT ArkWeb onBackPress().
+  window.emoMobileHandleBack = function () {
+    if ($("approvalSheet").classList.contains("open")) {
+      closeApprovalSheet();
+      return true;
+    }
+    if ($("chatsLayout").classList.contains("chat-open")) {
+      closeConversation();
+      return true;
+    }
+    return false;
+  };
+
+  // Wire UI controls.
+  $("chatBackBtn").addEventListener("click", closeConversation);
+  $("sheetClose").addEventListener("click", closeApprovalSheet);
+  $("sheetApprove").addEventListener("click", () => decideActiveApproval("approve"));
+  $("sheetReject").addEventListener("click", () => decideActiveApproval("reject"));
+  $("searchInput").addEventListener("input", () => renderRoster());
+
+  $("themeToggle").addEventListener("click", () => {
+    const root = document.documentElement;
+    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+  });
+
+  document.querySelectorAll("#filterPills .pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      document
+        .querySelectorAll("#filterPills .pill")
+        .forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      filterChannel = pill.dataset.channel || "all";
+      filterAiOnly = pill.dataset.ai === "1";
+      renderRoster();
+    });
+  });
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tab;
+      document
+        .querySelectorAll(".tab-btn")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+      document
+        .querySelectorAll(".tab-panel")
+        .forEach((p) => p.classList.toggle("active", p.id === "tab-" + target));
+    });
+  });
+
+  $("btnPairParse").addEventListener("click", async () => {
+    const uri = $("pairUriInput").value.trim();
+    try {
+      const parsed = await B.pairParse(uri, Date.now());
+      $("pairResultBox").textContent =
+        "Verified endpoint: " +
+        parsed.endpoint +
+        " · Fingerprint: " +
+        parsed.key_fingerprint;
+      toast("Pairing URI verified");
+    } catch (err) {
+      $("pairResultBox").textContent = err.message;
+      toast("Invalid pairing URI");
+    }
+  });
+
+  $("btnHandshake").addEventListener("click", async () => {
+    const uri = $("pairUriInput").value.trim();
+    try {
+      const hs = await B.handshakeInit({ uri, now_ms: Date.now() });
+      $("pairResultBox").textContent =
+        "E2EE Active · Session: " +
+        hs.session_id +
+        " · Desktop FP: " +
+        hs.desktop_key_fingerprint;
+      toast("E2EE session established");
+      await refresh();
+    } catch (err) {
+      $("pairResultBox").textContent = err.message;
+      toast("Handshake failed");
+    }
+  });
+
+  $("btnWipeRam").addEventListener("click", async () => {
+    try {
+      await B.clearMemory(false);
+      activeConversationId = null;
+      closeConversation();
+      $("pairResultBox").textContent = "All RAM messages and E2EE keys zeroized.";
+      toast("RAM wiped cleanly");
+      await refresh();
+    } catch (err) {
+      toast(err.message || "Wipe failed");
+    }
+  });
+
+  refresh();
+})();
+</script>
+</body>
+</html>

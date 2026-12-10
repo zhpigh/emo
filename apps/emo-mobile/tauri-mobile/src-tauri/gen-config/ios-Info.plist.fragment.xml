@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Reference Info.plist hardening fragment merged after `cargo tauri ios init`.
+  Restricts WKWebView to local bundled origin and enforces ATS TLS by default.
+-->
+<dict>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key>
+    <false/>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
+  <key>NSCameraUsageDescription</key>
+  <string>Used only to scan the emo-pair://v1 desktop pairing QR code.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Used to connect to your paired desktop emo daemon over end-to-end encrypted LAN transport.</string>
+  <key>WKAppBoundDomains</key>
+  <array>
+    <string>tauri.localhost</string>
+  </array>
+</dict>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Reference Android network_security_config.xml placed under
+  gen/android/app/src/main/res/xml/ after `cargo tauri android init`.
+  Disables cleartext HTTP everywhere; encrypted LAN/relay transport is handled by Rust E2EE.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
