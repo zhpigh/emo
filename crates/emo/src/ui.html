@@ -983,6 +983,7 @@
   .chip {
     display: inline-flex;
     align-items: center;
+    gap: 5px;
     padding: 2px 8px;
     border-radius: 999px;
     font-size: 11px;
@@ -993,6 +994,85 @@
   .chip.ok { background: var(--bg-pill-active); color: var(--pill-active-text); }
   .chip.warn { background: var(--warn-soft); color: var(--warn); }
   .chip.err { background: var(--err-soft); color: var(--err); }
+  .chip.off { background: var(--bg-pill); color: var(--text-tertiary); }
+  .status-dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .status-dot.ok { background: var(--accent); }
+  .status-dot.warn { background: var(--warn); }
+  .status-dot.off { background: var(--text-tertiary); opacity: 0.72; }
+
+  /* Native Apple macOS Toggle Switch (Settings Plugins) */
+  .macos-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 36px;
+    height: 20px;
+    flex-shrink: 0;
+    cursor: pointer;
+    user-select: none;
+  }
+  .macos-switch.busy { opacity: 0.55; cursor: wait; }
+  .macos-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+    margin: 0;
+  }
+  .macos-switch-track {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    border-radius: 999px;
+    background: rgba(120, 130, 140, 0.28);
+    transition: background 0.16s ease;
+  }
+  .macos-switch-track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.20);
+    transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .macos-switch input:checked + .macos-switch-track {
+    background: var(--accent);
+  }
+  .macos-switch input:checked + .macos-switch-track::after {
+    transform: translateX(16px);
+  }
+  .macos-switch input:focus-visible + .macos-switch-track {
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .plugin-card {
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  }
+  .plugin-card.disabled-plugin .hdr-name {
+    color: var(--text-secondary);
+  }
+  .plugin-card.flash-focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .plugins-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .plugins-sec-head .insp-title { margin: 0; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
   /* Collapsible Right Inspector Drawer */
   .inspector {
@@ -1305,6 +1385,77 @@ let activeAuth = null;
 let activePairing = null; // RAM-only ephemeral mobile E2EE pairing offer
 let pairAllowLan = false; // Default false -> safe 127.0.0.1:0 loopback bind
 let pairBusy = false;
+let pluginBusyIds = new Set();
+let pluginBulkBusy = false;
+
+function pluginStatusMeta(p) {
+  if (!p || !p.enabled) {
+    return { state: "disabled", label: "未启用", chipCls: "chip off", dotCls: "status-dot off" };
+  }
+  if (p.connected) {
+    return { state: "connected", label: "已连接", chipCls: "chip ok", dotCls: "status-dot ok" };
+  }
+  return { state: "connecting", label: "连接中", chipCls: "chip warn", dotCls: "status-dot warn" };
+}
+
+function buildStatusChip(p) {
+  const st = pluginStatusMeta(p);
+  const chip = el("span", st.chipCls);
+  chip.setAttribute("data-plugin-status", st.state);
+  chip.appendChild(el("span", st.dotCls));
+  chip.appendChild(el("span", "", st.label));
+  return chip;
+}
+
+function pluginAuthCapabilities(p) {
+  const caps = Array.isArray(p && p.capabilities) ? p.capabilities : [];
+  return caps.filter(c => typeof c === "string" && c.startsWith("auth_"));
+}
+
+async function togglePluginEnabled(p) {
+  if (!p || !p.id || pluginBusyIds.has(p.id) || pluginBulkBusy) return;
+  const targetEnable = !p.enabled;
+  pluginBusyIds.add(p.id);
+  renderAll();
+  try {
+    await api(
+      "/api/plugins/" + encodeURIComponent(p.id) + (targetEnable ? "/enable" : "/disable"),
+      "POST",
+      {}
+    );
+    showToast((targetEnable ? "已启用 " : "已停用 ") + (p.display_name || p.id));
+    await refresh();
+  } catch (e) {
+    showToast(e.message, true);
+  } finally {
+    pluginBusyIds.delete(p.id);
+    renderAll();
+  }
+}
+
+async function enableAllInstalledPlugins() {
+  if (pluginBulkBusy) return;
+  pluginBulkBusy = true;
+  renderAll();
+  try {
+    const resp = await api("/api/plugins/enable-all", "POST", {});
+    const newlyEnabled = Array.isArray(resp.enabled) ? resp.enabled.length : 0;
+    const errs = Array.isArray(resp.errors) ? resp.errors : [];
+    if (errs.length > 0) {
+      showToast("已启用 " + newlyEnabled + " 个渠道，" + errs.length + " 个失败", true);
+    } else if (newlyEnabled > 0) {
+      showToast("已一键启用 " + newlyEnabled + " 个渠道插件");
+    } else {
+      showToast("全部已装渠道均已启用");
+    }
+    await refresh();
+  } catch (e) {
+    showToast("一键启用失败: " + e.message, true);
+  } finally {
+    pluginBulkBusy = false;
+    renderAll();
+  }
+}
 
 function chatKey(ch, conv) { return ch + "\0" + conv; }
 
@@ -2293,12 +2444,20 @@ function renderSidebar() {
       const b = el("div", "chat-body");
       const l1 = el("div", "chat-line1");
       l1.appendChild(el("span", "chat-name", p.display_name || p.id));
-      l1.appendChild(el("span", "chip" + (p.connected ? " ok" : ""), p.connected ? "已连接" : (p.enabled ? "已启用" : "未启用")));
+      l1.appendChild(buildStatusChip(p));
       b.appendChild(l1);
       const l2 = el("div", "chat-line2");
       l2.appendChild(el("span", "chat-sub", "v" + p.version + " · " + p.channel_id));
       b.appendChild(l2);
       r.appendChild(b);
+      r.onclick = () => {
+        const card = document.querySelector('[data-plugin-card="' + CSS.escape(p.id) + '"]');
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+          card.classList.add("flash-focus");
+          setTimeout(() => card.classList.remove("flash-focus"), 1100);
+        }
+      };
       list.appendChild(r);
     }
     if (plugins.length === 0) {
@@ -3390,6 +3549,200 @@ function renderChannelsWorkspace(root) {
   sysCard.appendChild(grid);
   inner.appendChild(sysCard);
 
+  // Active Interactive Auth Challenge Slot (QR / Fields / OAuth)
+  if (activeAuth) {
+    const box = el("div", "qr-panel");
+    const head = el("div", "row-between"); head.style.width = "100%";
+    head.appendChild(el("strong", "", "连接渠道 · " + activeAuth.plugin_id));
+    head.appendChild(el("span", "chip", activeAuth.challenge_status || activeAuth.kind));
+    box.appendChild(head);
+    if (activeAuth.detail) box.appendChild(el("div", "muted", activeAuth.detail));
+    if (activeAuth.kind === "qr" && activeAuth.qr) {
+      const frame = el("div", "qr-frame"); frame.appendChild(buildQrSvg(activeAuth.qr)); box.appendChild(frame);
+    }
+    if (activeAuth.kind === "oauth_url" && activeAuth.oauth_url) {
+      box.appendChild(el("div", "mono", activeAuth.oauth_url));
+    }
+    if (activeAuth.kind === "fields" && (activeAuth.fields || []).length > 0) {
+      const form = el("div", ""); form.style.width = "100%"; form.style.maxWidth = "420px";
+      const inputs = {};
+      for (const f of activeAuth.fields) {
+        const lbl = el("label", "fld"); lbl.appendChild(el("span", "", f.label + (f.required ? " *" : "")));
+        const inp = el("input", "inp"); inp.type = f.secret ? "password" : "text";
+        if (f.default_value) inp.value = f.default_value;
+        if (f.placeholder) inp.placeholder = f.placeholder;
+        inputs[f.key] = inp; lbl.appendChild(inp); form.appendChild(lbl);
+      }
+      const subBtn = el("button", "btn primary sm", "提交并继续");
+      subBtn.onclick = () => {
+        const payload = {};
+        for (const [k, inp] of Object.entries(inputs)) if (inp.value.trim() !== "") payload[k] = inp.value.trim();
+        pollPluginAuth(payload);
+      };
+      form.appendChild(subBtn);
+      box.appendChild(form);
+    }
+    const cancelBtn = el("button", "btn danger sm", "取消");
+    cancelBtn.onclick = () => stopActiveAuth(true);
+    box.appendChild(cancelBtn);
+    inner.appendChild(box);
+  }
+
+  // Out-of-the-Box Channel Plugins (All Installed: Enabled & Disabled-by-Default)
+  const chSec = el("div", "ws-section");
+  chSec.setAttribute("data-plugins-section", "true");
+  const plugins = latestState.plugins || [];
+  const enabledCount = plugins.filter(p => !!p.enabled).length;
+  const disabledCount = plugins.length - enabledCount;
+
+  const chHead = el("div", "plugins-sec-head");
+  const chTitleWrap = el("div", "row-inline");
+  chTitleWrap.appendChild(el("h3", "insp-title", "已安装渠道插件"));
+  if (plugins.length > 0) {
+    chTitleWrap.appendChild(el("span", "chip", "已启用 " + enabledCount + " / " + plugins.length));
+  }
+  chHead.appendChild(chTitleWrap);
+
+  if (plugins.length > 0) {
+    const enableAllBtn = el(
+      "button",
+      disabledCount > 0 ? "btn primary sm" : "btn sm",
+      pluginBulkBusy ? "启用中…" : "一键启用全部已装渠道"
+    );
+    enableAllBtn.setAttribute("data-enable-all-plugins", "true");
+    enableAllBtn.disabled = disabledCount === 0 || pluginBulkBusy;
+    enableAllBtn.title = disabledCount > 0
+      ? ("立即启用剩余 " + disabledCount + " 个未启用渠道插件")
+      : "所有已安装渠道插件均已启用";
+    enableAllBtn.onclick = () => enableAllInstalledPlugins();
+    chHead.appendChild(enableAllBtn);
+  }
+  chSec.appendChild(chHead);
+
+  if (plugins.length === 0) {
+    const emp = el("div", "ws-card");
+    emp.appendChild(el("div", "muted", "尚未安装渠道插件。可使用 `emo plugin install <dir>` 安装。"));
+    chSec.appendChild(emp);
+  }
+  for (const p of plugins) {
+    const isBusy = pluginBusyIds.has(p.id) || pluginBulkBusy;
+    const card = el("div", "ws-row-item plugin-card" + (p.enabled ? "" : " disabled-plugin"));
+    card.setAttribute("data-plugin-card", p.id);
+
+    const top = el("div", "row-between");
+    const lhs = el("div", "row-inline");
+    lhs.appendChild(makeAvatar(p.display_name || p.id, p.channel_id, p.channel_id, p.display_name || p.id, "sm"));
+    const info = el("div", "");
+    info.appendChild(el("div", "hdr-name", p.display_name || p.id));
+    info.appendChild(el("div", "muted", p.id + " · v" + p.version));
+    lhs.appendChild(info);
+    top.appendChild(lhs);
+
+    const rhs = el("div", "row-inline");
+    rhs.appendChild(buildStatusChip(p));
+    if (p.configured) rhs.appendChild(el("span", "chip", (p.configured_keys || []).length + " 项凭据"));
+
+    const swLabel = el("label", "macos-switch" + (isBusy ? " busy" : ""));
+    swLabel.title = p.enabled ? ("停用 " + (p.display_name || p.id)) : ("启用 " + (p.display_name || p.id));
+    const swInput = document.createElement("input");
+    swInput.type = "checkbox";
+    swInput.setAttribute("role", "switch");
+    swInput.setAttribute("aria-label", (p.enabled ? "停用 " : "启用 ") + (p.display_name || p.id));
+    swInput.setAttribute("data-plugin-switch", p.id);
+    swInput.checked = !!p.enabled;
+    swInput.disabled = isBusy;
+    swInput.onchange = () => togglePluginEnabled(p);
+    swLabel.appendChild(swInput);
+    swLabel.appendChild(el("span", "macos-switch-track"));
+    rhs.appendChild(swLabel);
+
+    top.appendChild(rhs);
+    card.appendChild(top);
+
+    if (p.last_error) {
+      const err = el("div", "mono", p.last_error); err.style.color = "var(--err)"; err.style.marginTop = "6px"; card.appendChild(err);
+    }
+
+    const acts = el("div", "row-inline"); acts.style.marginTop = "10px";
+    const tog = el(
+      "button",
+      p.enabled ? "btn sm danger" : "btn sm primary",
+      isBusy ? (p.enabled ? "停用中…" : "启用中…") : (p.enabled ? "停用" : "启用")
+    );
+    tog.disabled = isBusy;
+    tog.setAttribute("data-plugin-toggle", p.id);
+    tog.setAttribute("data-plugin-action", p.enabled ? "disable" : "enable");
+    tog.onclick = () => togglePluginEnabled(p);
+    acts.appendChild(tog);
+
+    const authCaps = pluginAuthCapabilities(p);
+    if (p.enabled && authCaps.length > 0) {
+      const authBtn = el("button", p.connected ? "btn sm" : "btn sm primary", "连接 / 配对");
+      authBtn.setAttribute("data-plugin-auth", p.id);
+      authBtn.disabled = isBusy;
+      authBtn.onclick = () => startPluginAuth(p.id, {});
+      acts.appendChild(authBtn);
+    }
+    if (p.configured) {
+      const cB = el("button", "btn sm ghost", "清除凭据");
+      cB.onclick = async () => { try { await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets/clear", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
+      acts.appendChild(cB);
+    }
+    card.appendChild(acts);
+
+    const envKeys = [...(p.required_env || []), ...(p.optional_env || [])];
+    if (envKeys.length > 0) {
+      const det = document.createElement("details");
+      det.appendChild(el("summary", "", "配置凭据（只写）"));
+      const wrap = el("div", ""); wrap.style.marginTop = "8px";
+      const inputs = {};
+      for (const k of envKeys) {
+        const lbl = el("label", "fld"); lbl.appendChild(el("span", "", k + ((p.required_env || []).includes(k) ? " *" : "")));
+        const inp = el("input", "inp"); inp.type = "password";
+        inp.placeholder = (p.configured_keys || []).includes(k) ? "（已配置，输入新值可覆盖）" : "输入值";
+        inputs[k] = inp; lbl.appendChild(inp); wrap.appendChild(lbl);
+      }
+      const sB = el("button", "btn primary sm", "保存并启用");
+      sB.onclick = async () => {
+        const secrets = {};
+        for (const [k, inp] of Object.entries(inputs)) if (inp.value.trim() !== "") secrets[k] = inp.value.trim();
+        if (Object.keys(secrets).length === 0) return;
+        try {
+          await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets", "POST", { secrets, merge: true, enable: true });
+          for (const inp of Object.values(inputs)) inp.value = "";
+          showToast("凭据已保存");
+          await refresh();
+        } catch (e) { showToast(e.message, true); }
+      };
+      wrap.appendChild(sB); det.appendChild(wrap); card.appendChild(det);
+    }
+
+    if ((p.actions || []).length > 0) {
+      const aDet = document.createElement("details");
+      aDet.appendChild(el("summary", "", "扩展动作 (" + p.actions.length + ")"));
+      for (const act of p.actions) {
+        const ab = el("div", "ws-row-item"); ab.style.marginTop = "6px";
+        ab.appendChild(el("strong", "", act.name + (act.requires_approval ? " · 需确认" : "")));
+        if (act.description) ab.appendChild(el("div", "muted", act.description));
+        const pi = el("input", "inp mono"); pi.value = "{}"; pi.style.marginTop = "5px"; ab.appendChild(pi);
+        const out = el("div", "mono");
+        const rb = el("button", "btn primary sm", act.requires_approval ? "确认并执行" : "执行");
+        rb.style.marginTop = "5px";
+        rb.onclick = async () => {
+          let po = {}; try { po = JSON.parse(pi.value || "{}"); } catch (e) { showToast(e.message, true); return; }
+          try {
+            const r = await api("/api/actions/invoke", "POST", { channel: p.channel_id, action: act.name, params: po, approved: !!act.requires_approval });
+            out.textContent = JSON.stringify(r.data);
+          } catch (e) { showToast(e.message, true); }
+        };
+        ab.appendChild(rb); ab.appendChild(out); aDet.appendChild(ab);
+      }
+      card.appendChild(aDet);
+    }
+    chSec.appendChild(card);
+  }
+  inner.appendChild(chSec);
+
   // Clean Minimal Global Default AI Responder Configuration Card
   const gRule = findResponderRule("global", null, null) || latestState.responder_global || {
     harness: "",
@@ -3610,152 +3963,6 @@ function renderChannelsWorkspace(root) {
   }
 
   inner.appendChild(pairCard);
-
-  // Active Interactive Auth Challenge Slot (QR / Fields / OAuth)
-  if (activeAuth) {
-    const box = el("div", "qr-panel");
-    const head = el("div", "row-between"); head.style.width = "100%";
-    head.appendChild(el("strong", "", "连接渠道 · " + activeAuth.plugin_id));
-    head.appendChild(el("span", "chip", activeAuth.challenge_status || activeAuth.kind));
-    box.appendChild(head);
-    if (activeAuth.detail) box.appendChild(el("div", "muted", activeAuth.detail));
-    if (activeAuth.kind === "qr" && activeAuth.qr) {
-      const frame = el("div", "qr-frame"); frame.appendChild(buildQrSvg(activeAuth.qr)); box.appendChild(frame);
-    }
-    if (activeAuth.kind === "oauth_url" && activeAuth.oauth_url) {
-      box.appendChild(el("div", "mono", activeAuth.oauth_url));
-    }
-    if (activeAuth.kind === "fields" && (activeAuth.fields || []).length > 0) {
-      const form = el("div", ""); form.style.width = "100%"; form.style.maxWidth = "420px";
-      const inputs = {};
-      for (const f of activeAuth.fields) {
-        const lbl = el("label", "fld"); lbl.appendChild(el("span", "", f.label + (f.required ? " *" : "")));
-        const inp = el("input", "inp"); inp.type = f.secret ? "password" : "text";
-        if (f.default_value) inp.value = f.default_value;
-        if (f.placeholder) inp.placeholder = f.placeholder;
-        inputs[f.key] = inp; lbl.appendChild(inp); form.appendChild(lbl);
-      }
-      const subBtn = el("button", "btn primary sm", "提交并继续");
-      subBtn.onclick = () => {
-        const payload = {};
-        for (const [k, inp] of Object.entries(inputs)) if (inp.value.trim() !== "") payload[k] = inp.value.trim();
-        pollPluginAuth(payload);
-      };
-      form.appendChild(subBtn);
-      box.appendChild(form);
-    }
-    const cancelBtn = el("button", "btn danger sm", "取消");
-    cancelBtn.onclick = () => stopActiveAuth(true);
-    box.appendChild(cancelBtn);
-    inner.appendChild(box);
-  }
-
-  // Channel Plugins
-  const chSec = el("div", "ws-section");
-  chSec.appendChild(el("h3", "insp-title", "已安装渠道插件"));
-  const plugins = latestState.plugins || [];
-  if (plugins.length === 0) {
-    const emp = el("div", "ws-card");
-    emp.appendChild(el("div", "muted", "尚未安装渠道插件。可使用 `emo plugin install <dir>` 安装。"));
-    chSec.appendChild(emp);
-  }
-  for (const p of plugins) {
-    const card = el("div", "ws-row-item");
-    const top = el("div", "row-between");
-    const lhs = el("div", "row-inline");
-    lhs.appendChild(makeAvatar(p.display_name || p.id, p.channel_id, p.channel_id, p.display_name || p.id, "sm"));
-    const info = el("div", "");
-    info.appendChild(el("div", "hdr-name", p.display_name || p.id));
-    info.appendChild(el("div", "muted", p.id + " · v" + p.version));
-    lhs.appendChild(info);
-    top.appendChild(lhs);
-
-    const rhs = el("div", "row-inline");
-    rhs.appendChild(el("span", "chip" + (p.connected ? " ok" : ""), p.connected ? "已连接" : (p.enabled ? "已启用" : "未启用")));
-    if (p.configured) rhs.appendChild(el("span", "chip", (p.configured_keys || []).length + " 项凭据"));
-    top.appendChild(rhs);
-    card.appendChild(top);
-
-    if (p.last_error) {
-      const err = el("div", "mono", p.last_error); err.style.color = "var(--err)"; err.style.marginTop = "6px"; card.appendChild(err);
-    }
-
-    const acts = el("div", "row-inline"); acts.style.marginTop = "10px";
-    const tog = el("button", p.enabled ? "btn sm danger" : "btn sm primary", p.enabled ? "停用" : "启用");
-    tog.onclick = async () => {
-      try {
-        await api("/api/plugins/" + encodeURIComponent(p.id) + (p.enabled ? "/disable" : "/enable"), "POST", {});
-        showToast((p.enabled ? "已停用 " : "已启用 ") + (p.display_name || p.id));
-        await refresh();
-      } catch (e) { showToast(e.message, true); }
-    };
-    acts.appendChild(tog);
-    const caps = p.capabilities || [];
-    if (caps.includes("auth_qr")) {
-      const qB = el("button", "btn sm primary", "扫码登录"); qB.onclick = () => startPluginAuth(p.id, {}); acts.appendChild(qB);
-    }
-    if (caps.includes("auth_discover") || caps.includes("auth_oauth")) {
-      const gB = el("button", "btn sm primary", "引导连接"); gB.onclick = () => startPluginAuth(p.id, { mode: "fields" }); acts.appendChild(gB);
-    }
-    if (p.configured) {
-      const cB = el("button", "btn sm ghost", "清除凭据");
-      cB.onclick = async () => { try { await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets/clear", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
-      acts.appendChild(cB);
-    }
-    card.appendChild(acts);
-
-    const envKeys = [...(p.required_env || []), ...(p.optional_env || [])];
-    if (envKeys.length > 0) {
-      const det = document.createElement("details");
-      det.appendChild(el("summary", "", "配置凭据（只写）"));
-      const wrap = el("div", ""); wrap.style.marginTop = "8px";
-      const inputs = {};
-      for (const k of envKeys) {
-        const lbl = el("label", "fld"); lbl.appendChild(el("span", "", k + ((p.required_env || []).includes(k) ? " *" : "")));
-        const inp = el("input", "inp"); inp.type = "password";
-        inp.placeholder = (p.configured_keys || []).includes(k) ? "（已配置，输入新值可覆盖）" : "输入值";
-        inputs[k] = inp; lbl.appendChild(inp); wrap.appendChild(lbl);
-      }
-      const sB = el("button", "btn primary sm", "保存并启用");
-      sB.onclick = async () => {
-        const secrets = {};
-        for (const [k, inp] of Object.entries(inputs)) if (inp.value.trim() !== "") secrets[k] = inp.value.trim();
-        if (Object.keys(secrets).length === 0) return;
-        try {
-          await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets", "POST", { secrets, merge: true, enable: true });
-          for (const inp of Object.values(inputs)) inp.value = "";
-          showToast("凭据已保存");
-          await refresh();
-        } catch (e) { showToast(e.message, true); }
-      };
-      wrap.appendChild(sB); det.appendChild(wrap); card.appendChild(det);
-    }
-
-    if ((p.actions || []).length > 0) {
-      const aDet = document.createElement("details");
-      aDet.appendChild(el("summary", "", "扩展动作 (" + p.actions.length + ")"));
-      for (const act of p.actions) {
-        const ab = el("div", "ws-row-item"); ab.style.marginTop = "6px";
-        ab.appendChild(el("strong", "", act.name + (act.requires_approval ? " · 需确认" : "")));
-        if (act.description) ab.appendChild(el("div", "muted", act.description));
-        const pi = el("input", "inp mono"); pi.value = "{}"; pi.style.marginTop = "5px"; ab.appendChild(pi);
-        const out = el("div", "mono");
-        const rb = el("button", "btn primary sm", act.requires_approval ? "确认并执行" : "执行");
-        rb.style.marginTop = "5px";
-        rb.onclick = async () => {
-          let po = {}; try { po = JSON.parse(pi.value || "{}"); } catch (e) { showToast(e.message, true); return; }
-          try {
-            const r = await api("/api/actions/invoke", "POST", { channel: p.channel_id, action: act.name, params: po, approved: !!act.requires_approval });
-            out.textContent = JSON.stringify(r.data);
-          } catch (e) { showToast(e.message, true); }
-        };
-        ab.appendChild(rb); ab.appendChild(out); aDet.appendChild(ab);
-      }
-      card.appendChild(aDet);
-    }
-    chSec.appendChild(card);
-  }
-  inner.appendChild(chSec);
 
   ws.appendChild(inner);
   root.appendChild(ws);

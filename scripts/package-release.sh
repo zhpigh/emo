@@ -394,9 +394,17 @@ if [ "${PACKAGE_APP}" -eq 1 ]; then
   tar -xzf "${OUT_DIR}/${APP_TARBALL}" -C "${VERIFY_DIR}/app"
   EXTRACTED_APP="${VERIFY_DIR}/app/${APP_PREFIX}/emo.app"
   [ -f "${EXTRACTED_APP}/Contents/Info.plist" ] || die "extracted emo.app missing Info.plist"
-  [ -x "${EXTRACTED_APP}/Contents/MacOS/emo-desktop" ] || die "extracted emo.app missing executable emo-desktop"
+  [ -x "${EXTRACTED_APP}/Contents/MacOS/emo-desktop" ] || die "extracted emo-desktop missing or not executable"
   [ -f "${EXTRACTED_APP}/Contents/Resources/AppIcon.icns" ] || die "extracted emo.app missing AppIcon.icns"
-  echo "    extracted macOS emo.app verified: ${APP_TARBALL}"
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "${EXTRACTED_APP}/Contents/Info.plist" >/dev/null || die "extracted emo.app Info.plist failed plutil -lint"
+  fi
+  desktop_ver="$("${EXTRACTED_APP}/Contents/MacOS/emo-desktop" --version)"
+  case "${desktop_ver}" in
+    emo-desktop\ *) ;;
+    *) die "unexpected emo-desktop --version output: ${desktop_ver}" ;;
+  esac
+  echo "    extracted macOS emo.app verified: ${APP_TARBALL} (${desktop_ver}, Info.plist OK)"
 fi
 
 core_bytes="$(file_bytes "${OUT_DIR}/${CORE_TARBALL}")"

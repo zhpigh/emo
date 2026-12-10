@@ -2,7 +2,8 @@
 
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange?logo=rust)](Cargo.toml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue)](Cargo.toml)
-[![Core Binary](https://img.shields.io/badge/Core%20Binary-2.76%20MiB-brightgreen)](#实测性能基准)
+[![Core Binary](https://img.shields.io/badge/Core%20Binary-2.79%20MiB%20(1.57%20MiB%20gz)-brightgreen)](#实测性能基准)
+[![macOS App](https://img.shields.io/badge/macOS%20emo.app-4.26%20MiB%20(2.54%20MiB%20gz)-teal)](#实测性能基准)
 [![Zero Disk Body](https://img.shields.io/badge/Disk%20Message%20Body-0%20Bytes-success)](#五条永不妥协的硬边界)
 [![7 Platforms](https://img.shields.io/badge/Native%20Clients-4%20Desktop%20%2B%203%20Mobile-blueviolet)](#7-端独立原生客户端矩阵)
 
@@ -67,13 +68,14 @@
 
 | 指标维度 | 实测结果 | 说明 |
 | :--- | :---: | :--- |
-| **`emo` 核心单二进制体积** | **2.76 MiB** | 纯 Rust 单可执行文件（较 5.15 MiB 精简 **46.4%**，含 CLI / Daemon / MCP / UI / Batch / RPC / RSI Bench / E2EE 传输） |
-| **冷启动延迟** | **2.94 ms** (p50) / **3.77 ms** (p95) | 进程启动到命令完成返回 |
-| **`emo-daemon` 空载常驻内存** | **4.91 MiB** | 唯一常驻本地守护进程 RSS |
-| **5 步 `emo batch` 端到端延迟** | **0.87 ms** | 复用单条 Unix Socket 连续执行 5 个 IPC 步骤 |
-| **独立原生桌面 App `emo.app`** | **4.5 MiB** | 含完整 `emo` 核心（`2.8 MiB`）+ 纯 Rust 桌面壳 `emo-desktop`（`1.2 MiB`），零 Electron |
+| **`emo` 核心单二进制体积** | **2.79 MiB** 裸 / **1.57 MiB** `tar.gz` | 纯 Rust 单可执行文件（较 5.15 MiB 精简 **45.8%**，含 CLI / Daemon / MCP / UI / Batch / RPC / RSI Bench / E2EE 传输） |
+| **桌面原生壳 `emo-desktop`** | **0.97 MiB** | 纯 Rust `tao` + `wry`（含原生系统托盘与点击穿透闪烁高亮框，零 Electron） |
+| **独立原生桌面 App `emo.app`** | **4.26 MiB** / **2.54 MiB** `tar.gz` | 开箱即用 macOS `.app` 包（含完整 `emo` 核心 + `emo-desktop` + 图标，磁盘占 `4,364 KiB`） |
+| **8 个独立插件合计（含 AI Harness）** | **14.14 MiB** 裸 / **7.69 MiB** `tar.gz` | 7 大个人号渠道插件 + 双向 AI Harness 插件（`emo-plugin-harness` **0.55 MiB**），较优化前精简 **45%** 裸体积 / **30%** 压缩包 |
+| **冷启动延迟** | **2.94–3.32 ms** (p50) / **3.50 ms** (p95) | 进程启动到命令完成返回（预算 `≤ 50 ms`） |
+| **`emo-daemon` 空载常驻内存** | **4.75–5.03 MiB** | 唯一常驻本地守护进程 RSS（预算 `≤ 32 MiB`） |
+| **5 步 `emo batch` 端到端延迟** | **0.81–1.33 ms** | 复用单条 Unix Socket 连续执行 5 个 IPC 步骤（预算 `≤ 50 ms`） |
 | **手机三端共享 Rust 加密核心** | **508 KiB** | `libemo_mobile_core.dylib`（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） |
-| **8 个独立插件（含 AI Harness）** | `emo-plugin-harness` **0.65 MiB** | 7 大个人号渠道插件 + 双向 AI Harness 插件（本机活跃会话自动发现） |
 | **磁盘消息正文落盘** | **0 字节** | `facts.db` 仅存元数据，含自动化零正文落盘门禁；实机只读后全盘扫描 `199` 文件 `0` 命中 |
 
 ---
@@ -99,7 +101,7 @@
 
 | 类别 | 平台 | 实现路径与壳层 | 连接与安全机制 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **桌面 (1/4)** | **macOS** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WKWebView`，`emo.app`） | 本机回环随机 Token + Unix Socket | **已本机打包并运行验证**（`4.5 MiB`） |
+| **桌面 (1/4)** | **macOS** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WKWebView` + 原生系统托盘，`emo.app`） | 本机回环随机 Token + Unix Socket | **已本机打包并运行验证**（`4.26 MiB` / `2.54 MiB tar.gz`） |
 | **桌面 (2/4)** | **Windows** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebView2`） | 本机回环随机 Token + 本地 IPC | 共享桌面代码已就绪；待 Windows 工具链打包与真机验证 |
 | **桌面 (3/4)** | **Linux** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebKitGTK`） | 本机回环随机 Token + Unix Socket | 共享桌面代码已就绪；待 Linux 桌面环境打包与真机验证 |
 | **桌面 (4/4)** | **HarmonyOS PC (`2in1`)** | [`apps/emo-mobile/harmonyos`](apps/emo-mobile/harmonyos/AppScope/app.json5)（ArkTS + `ArkWeb` + Rust NAPI `libemo_mobile_core.so`，`>= 900px` 三栏桌面态与自由窗口） | `emo pair` E2EE 直连电脑 `emo-daemon` | 源码与 NAPI 桥接已落地；待 DevEco / 鸿蒙 SDK 签名构建 |
@@ -133,7 +135,7 @@
 
 | 类别 | 具体状态（100% 实事求是） |
 | :--- | :--- |
-| **已合入 `master` 并通过验证** | • 单二进制核心 `emo 0.2.0`（**2.76 MiB**，冷启动 p50 **2.94 ms** / 空载 RSS **4.91 MiB** / 5 步 batch **0.87 ms**）与 5 维 `emo rsi bench` 基准门禁<br>• 全部 **8 个独立插件**：7 大个人号渠道插件 + 双向 AI Harness 插件 `emo-plugin-harness`（`0.65 MiB`，支持本机活跃 Harness 会话自动发现）<br>• 两级层叠接管配置引擎（全局默认 + 单会话/联系人/群覆盖）与授权自动回复防死循环熔断<br>• `locate_target` 一键溯源定位与原生透明闪烁高亮框浮层，已覆盖全部 6 个桌面渠道（微信、飞书、钉钉、Slack、邮件、AI Harness）<br>• 按需实时 E2EE 跨端传输（`emo pair --listen` 命令行 + Settings 一键扫码配对与随时停止监听，默认零监听端口）<br>• AI 四件套（CLI / 17 工具 MCP / `SKILL.md` / `emo batch` & `emo rpc` & `emo schema`）与多 Harness 协作单次人类审批 E2E（[`docs/stage2-acceptance.md`](docs/stage2-acceptance.md)）<br>• 独立 macOS 原生客户端 `emo.app`（**4.5 MiB**，含 `emo` 2.8M + `emo-desktop` 1.2M）与 7 端客户端源码骨架 + `emo-mobile-core`（`508 KiB`）<br>• Stage 3 目标 DAG 调度、Actor 注册与熔断器基础能力<br>• 本机只读实机验证：微信、飞书、钉钉、Slack、邮件 5 渠道已连通验证 + 199 文件零正文落盘字节审计（[`docs/live-verification-checklist.md`](docs/live-verification-checklist.md)） |
+| **已合入 `master` 并通过验证** | • 单二进制核心 `emo 0.2.0`（**2.79 MiB** 裸 / **1.57 MiB** `tar.gz`，冷启动 p50 **2.94–3.32 ms** / 空载 RSS **4.75–5.03 MiB** / 5 步 batch **0.81–1.33 ms**）与 5 维 `emo rsi bench` 基准门禁<br>• 全部 **8 个独立插件**（合计 **14.14 MiB** 裸 / **7.69 MiB** `tar.gz`，精简 45% 裸体积 / 30% 压缩包）：7 大个人号渠道插件 + 双向 AI Harness 插件 `emo-plugin-harness`（**0.55 MiB**，支持本机活跃 Harness 会话自动发现）<br>• Settings 开箱即用一键渠道插件启停开关（支持显示所有已装含默认停用插件、一键启用全部已装渠道、原生状态指示与渠道无关「连接 / 配对」入口）<br>• 两级层叠接管配置引擎（全局默认 + 单会话/联系人/群覆盖）与授权自动回复防死循环熔断<br>• `locate_target` 一键溯源定位与原生透明闪烁高亮框浮层，已覆盖全部 6 个桌面渠道（微信、飞书、钉钉、Slack、邮件、AI Harness）<br>• 按需实时 E2EE 跨端传输（`emo pair --listen` 命令行 + Settings 一键扫码配对与随时停止监听，默认零监听端口）<br>• AI 四件套（CLI / 17 工具 MCP / `SKILL.md` / `emo batch` & `emo rpc` & `emo schema`）与多 Harness 协作单次人类审批 E2E（[`docs/stage2-acceptance.md`](docs/stage2-acceptance.md)）<br>• 独立 macOS 原生客户端 `emo.app`（**4.26 MiB** / **2.54 MiB** `tar.gz`，含 `emo` 2.79 MiB + 原生托盘 `emo-desktop` 0.97 MiB）与 7 端客户端源码骨架 + `emo-mobile-core`（`508 KiB`）<br>• Stage 3 目标 DAG 调度、Actor 注册与熔断器基础能力，以及 `scripts/package-release.sh` 全套 Release Tarball + `SHA256SUMS` 打包与自检流水线<br>• 本机只读实机验证：微信、飞书、钉钉、Slack、邮件 5 渠道已连通验证 + 199 文件零正文落盘字节审计（[`docs/live-verification-checklist.md`](docs/live-verification-checklist.md)） |
 | **第三阶段 RSI 持续演进中** | • 持续通过 `emo rsi bench` 递归压降体积、冷启动、内存、延迟与 AI Token 消耗<br>• 目标驱动的多 AI 自主编排与跨端实机联动深化 |
 | **待外部条件 / 真机签名（未宣称实网已验）** | • **Telegram / WhatsApp**：本机客户端尚未登录账号，插件已验证干净识别未登录态且不抢焦点，待所有者登录后实网验证<br>• **全部渠道真实外发写入**：自主验证阶段严守只读，所有实网外发需人类逐条显式审批验证<br>• **Windows / Linux / iOS / Android / HarmonyOS 安装包**：待对应平台 SDK 与开发者证书完成真机签名构建 |
 
@@ -149,7 +151,7 @@
 # 核心完成门禁：fmt + clippy (-D warnings) + 全部单测/集成测试 + 零正文落盘架构测试
 CARGO_BUILD_JOBS=2 just check
 
-# 编译单二进制 release 版本（target/release/emo，约 2.76 MiB）
+# 编译单二进制 release 版本（target/release/emo，约 2.79 MiB）
 CARGO_BUILD_JOBS=2 cargo build --release
 
 # 共享构建目录编译并打包 8 个独立插件（7 个人号渠道 + harness -> target/dist/plugins/<id>/）

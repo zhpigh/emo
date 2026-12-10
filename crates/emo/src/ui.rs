@@ -258,6 +258,9 @@ async fn handle_http(
             )
             .await
         }
+        ("GET", "/api/status") => {
+            forward_ipc(&mut write_half, client, IpcCommand::DaemonStatus).await
+        }
         ("GET", "/api/rsi") => {
             let daemon = client
                 .call(IpcCommand::DaemonStatus)
@@ -449,11 +452,132 @@ async fn handle_http(
         }
 
         // ---- Generic Channels / Plugins / Secrets / Interactive Auth ----
+        ("GET", "/api/plugins") => {
+            forward_ipc(&mut write_half, client, IpcCommand::ListPlugins).await
+        }
+        ("POST", "/api/plugins/enable-all") => {
+            let listed = match client.call(IpcCommand::ListPlugins).await {
+                Ok(v) => v,
+                Err(err) => return write_daemon_err(&mut write_half, err).await,
+            };
+            let plugins_arr = listed
+                .get("plugins")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut enabled_ids: Vec<String> = Vec::new();
+            let mut already_enabled: Vec<String> = Vec::new();
+            let mut errors: Vec<Value> = Vec::new();
+            for item in &plugins_arr {
+                let Some(plugin_id) = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    continue;
+                };
+                if item
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    already_enabled.push(plugin_id.to_string());
+                    continue;
+                }
+                match client
+                    .call(IpcCommand::EnablePlugin {
+                        plugin_id: plugin_id.to_string(),
+                    })
+                    .await
+                {
+                    Ok(_) => enabled_ids.push(plugin_id.to_string()),
+                    Err(err) => errors.push(json!({
+                        "plugin_id": plugin_id,
+                        "error": err.to_string(),
+                    })),
+                }
+            }
+            let refreshed = client
+                .call(IpcCommand::ListPlugins)
+                .await
+                .map(|v| v["plugins"].clone())
+                .unwrap_or_else(|_| json!([]));
+            write_json(
+                &mut write_half,
+                200,
+                &json!({
+                    "ok": errors.is_empty(),
+                    "enabled": enabled_ids,
+                    "already_enabled": already_enabled,
+                    "errors": errors,
+                    "plugins": refreshed,
+                }),
+            )
+            .await
+        }
+        ("POST", "/api/plugins/enable") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(plugin_id) = req_body
+                .get("plugin_id")
+                .or_else(|| req_body.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing plugin_id"}))
+                    .await;
+            };
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::EnablePlugin {
+                    plugin_id: plugin_id.to_string(),
+                },
+            )
+            .await
+        }
+        ("POST", "/api/plugins/disable") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(plugin_id) = req_body
+                .get("plugin_id")
+                .or_else(|| req_body.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing plugin_id"}))
+                    .await;
+            };
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::DisablePlugin {
+                    plugin_id: plugin_id.to_string(),
+                },
+            )
+            .await
+        }
         ("POST", p) if p.starts_with("/api/plugins/") && p.ends_with("/enable") => {
             let plugin_id = decode_segment(
                 p.trim_start_matches("/api/plugins/")
                     .trim_end_matches("/enable"),
             );
+            if plugin_id.trim().is_empty() {
+                return write_json(&mut write_half, 400, &json!({"error": "missing plugin_id"}))
+                    .await;
+            }
             forward_ipc(
                 &mut write_half,
                 client,
@@ -466,6 +590,10 @@ async fn handle_http(
                 p.trim_start_matches("/api/plugins/")
                     .trim_end_matches("/disable"),
             );
+            if plugin_id.trim().is_empty() {
+                return write_json(&mut write_half, 400, &json!({"error": "missing plugin_id"}))
+                    .await;
+            }
             forward_ipc(
                 &mut write_half,
                 client,
