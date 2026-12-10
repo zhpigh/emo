@@ -7,7 +7,7 @@ use crate::overlay::{
 };
 use crate::security::parse_loopback_origin;
 
-pub const DEFAULT_TITLE: &str = "Emo";
+pub const DEFAULT_TITLE: &str = "emo";
 pub const DEFAULT_WIDTH: u32 = 1180;
 pub const DEFAULT_HEIGHT: u32 = 780;
 pub const MIN_INNER_WIDTH: u32 = 860;
@@ -66,7 +66,7 @@ pub fn usage_text() -> &'static str {
         "    emo-desktop --flash-rect X,Y,W,H [--flash-label TEXT] [--flashes N] [--flash-ms MS]\n\n",
         "OPTIONS:\n",
         "    --url <URL>              Connect to an existing loopback emo ui URL (http://127.0.0.1:<port>/...)\n",
-        "    --title <NAME>           Window title [default: Emo]\n",
+        "    --title <NAME>           Window title [default: emo]\n",
         "    --width <PX>             Initial inner width in logical pixels [default: 1180]\n",
         "    --height <PX>            Initial inner height in logical pixels [default: 780]\n",
         "    --smoke-exit-ms <MS>     Auto-close after MS milliseconds (for automated smoke tests)\n",
@@ -252,7 +252,7 @@ mod tests {
             action,
             CliAction::Run(LaunchOptions {
                 url: None,
-                title: "Emo".to_string(),
+                title: "emo".to_string(),
                 width: 1180,
                 height: 780,
                 smoke_exit_ms: None,

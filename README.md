@@ -71,7 +71,7 @@
 | **冷启动延迟** | **2.91 ms** (p50) / **3.62 ms** (p95) | 进程启动到命令完成返回 |
 | **`emo-daemon` 空载常驻内存** | **5.42 MiB** | 唯一常驻本地守护进程 RSS |
 | **5 步 `emo batch` 端到端延迟** | **0.82 ms** | 复用单条 Unix Socket 连续执行 5 个 IPC 步骤 |
-| **独立原生桌面 App `Emo.app`** | **6.6 MiB** | 含完整 `emo` 核心，零 Electron（裸桌面壳约 `1.2 MiB`） |
+| **独立原生桌面 App `emo.app`** | **6.6 MiB** | 含完整 `emo` 核心，零 Electron（裸桌面壳约 `1.2 MiB`） |
 | **手机三端共享 Rust 加密核心** | **508 KiB** | `libemo_mobile_core.dylib`（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） |
 | **磁盘消息正文落盘** | **0 字节** | `facts.db` 仅存元数据，含自动化零正文落盘门禁；实机只读后全盘扫描 `199` 文件 `0` 命中 |
 
@@ -98,7 +98,7 @@
 
 | 类别 | 平台 | 实现路径与壳层 | 连接与安全机制 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **桌面 (1/4)** | **macOS** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WKWebView`，`Emo.app`） | 本机回环随机 Token + Unix Socket | **已本机打包并运行验证**（`6.6 MiB`） |
+| **桌面 (1/4)** | **macOS** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WKWebView`，`emo.app`） | 本机回环随机 Token + Unix Socket | **已本机打包并运行验证**（`6.6 MiB`） |
 | **桌面 (2/4)** | **Windows** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebView2`） | 本机回环随机 Token + 本地 IPC | 共享桌面代码已就绪；待 Windows 工具链打包与真机验证 |
 | **桌面 (3/4)** | **Linux** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebKitGTK`） | 本机回环随机 Token + Unix Socket | 共享桌面代码已就绪；待 Linux 桌面环境打包与真机验证 |
 | **桌面 (4/4)** | **HarmonyOS PC (`2in1`)** | [`apps/emo-mobile/harmonyos`](apps/emo-mobile/harmonyos/AppScope/app.json5)（ArkTS + `ArkWeb` + Rust NAPI `libemo_mobile_core.so`，`>= 900px` 三栏桌面态与自由窗口） | `emo pair` E2EE 直连电脑 `emo-daemon` | 源码与 NAPI 桥接已落地；待 DevEco / 鸿蒙 SDK 签名构建 |
@@ -132,7 +132,7 @@
 
 | 类别 | 具体状态（100% 实事求是） |
 | :--- | :--- |
-| **已合入 `master` 并通过验证** | • 单二进制核心 `emo 0.2.0` 与 5 维 `emo rsi bench` 基准门禁<br>• 全部 7 个独立渠道插件（20 项平台扩展能力）与 **146 项**离线/回环自动化测试（核心 37 + 插件 109）<br>• AI 四件套（CLI / 17 工具 MCP / `SKILL.md` / `emo batch` & `emo rpc` & `emo schema`）<br>• 多 Harness 协作与单次人类审批 E2E 验收（[`docs/stage2-acceptance.md`](docs/stage2-acceptance.md)）<br>• 独立 macOS 原生客户端 `Emo.app`（`6.6 MiB`）与 7 端客户端源码骨架 + `emo-mobile-core` E2EE 配对（`emo pair`）<br>• Stage 3 目标 DAG 调度、Actor 注册与熔断器基础能力<br>• 本机只读实机验证：微信、飞书、钉钉、Slack、邮件 5 渠道已连通验证 + 199 文件零正文落盘字节审计（[`docs/live-verification-checklist.md`](docs/live-verification-checklist.md)） |
+| **已合入 `master` 并通过验证** | • 单二进制核心 `emo 0.2.0` 与 5 维 `emo rsi bench` 基准门禁<br>• 全部 7 个独立渠道插件（20 项平台扩展能力）与 **146 项**离线/回环自动化测试（核心 37 + 插件 109）<br>• AI 四件套（CLI / 17 工具 MCP / `SKILL.md` / `emo batch` & `emo rpc` & `emo schema`）<br>• 多 Harness 协作与单次人类审批 E2E 验收（[`docs/stage2-acceptance.md`](docs/stage2-acceptance.md)）<br>• 独立 macOS 原生客户端 `emo.app`（`6.6 MiB`）与 7 端客户端源码骨架 + `emo-mobile-core` E2EE 配对（`emo pair`）<br>• Stage 3 目标 DAG 调度、Actor 注册与熔断器基础能力<br>• 本机只读实机验证：微信、飞书、钉钉、Slack、邮件 5 渠道已连通验证 + 199 文件零正文落盘字节审计（[`docs/live-verification-checklist.md`](docs/live-verification-checklist.md)） |
 | **第二阶段收口迭代中** | • Codex / Claude Code / Gemini 双向 Harness 渠道插件<br>• 两级层叠接管配置引擎（全局默认 + 单会话/联系人/群覆盖）与授权自动回复防死循环熔断<br>• `LocateInSourceApp` 跨渠道一键溯源定位与原生透明闪烁高亮框浮层 |
 | **待外部条件 / 真机签名（未宣称实网已验）** | • **Telegram / WhatsApp**：本机客户端尚未登录账号，插件已验证干净识别未登录态且不抢焦点，待所有者登录后实网验证<br>• **全部渠道真实外发写入**：自主验证阶段严守只读，所有实网外发需人类逐条显式审批验证<br>• **Windows / Linux / iOS / Android / HarmonyOS 安装包**：待对应平台 SDK 与开发者证书完成真机签名构建 |
 
@@ -192,7 +192,7 @@ printf '%s\n' '{"cmd":"list_channels"}' '{"cmd":"list_plugin_actions"}' | emo ba
 printf '%s' '待人工审批的回复正文' | emo send --channel feishu --to '<chat_id>' --text-stdin
 emo approve <approval_id>
 
-# 打包并安装独立原生 macOS 桌面客户端到 ~/Applications/Emo.app（零 Electron）
+# 打包并安装独立原生 macOS 桌面客户端到 ~/Applications/emo.app（零 Electron）
 scripts/package-desktop-app.sh --install
 
 # 生成一次性内存 X25519 E2EE 手机配对码与终端二维码
@@ -226,7 +226,7 @@ emo/
 │       ├── tauri-mobile/   #   iOS & Android 薄壳
 │       └── harmonyos/      #   HarmonyOS NEXT 单 .hap 跨端壳（phone / tablet / 2in1）
 ├── examples/scripts/       # AI 自定义脚本范例（batch_multi_target.sh / triage_unread.py 等）
-├── scripts/                # 发布与 macOS Emo.app 打包脚本（package-desktop-app.sh 等）
+├── scripts/                # 发布与 macOS emo.app 打包脚本（package-desktop-app.sh 等）
 └── docs/                   # 架构决策（ADR）、安全模型、插件契约与实机验证清单
 ```
 

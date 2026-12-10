@@ -652,3 +652,201 @@ fn e2e_dotted_actions_roster_curation_ai_auto_surface_and_telegram_ui() {
     assert!(emo_home.join("facts.db").is_file());
     scan_dir_for_canaries(&emo_home, &[BODY_CANARY_MCP, BODY_CANARY_UI]);
 }
+
+#[cfg(unix)]
+fn package_mock_locate_plugin(dest_dir: &Path, id: &str, display_name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::create_dir_all(dest_dir.join("bin")).unwrap();
+    let entry_rel = format!("bin/emo-plugin-{id}");
+    let script_path = dest_dir.join(&entry_rel);
+    let script = format!(
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"hello"'*)
+      printf '%s\n' '{{"type":"hello","protocol_version":1,"plugin_id":"{id}","channel_id":"{id}","display_name":"{display_name}","capabilities":["receive_text","send_text"],"actions":[{{"name":"locate_target","description":"Locate target row","input_schema":{{"type":"object"}},"requires_approval":false}}]}}'
+      ;;
+    *'"type":"connect"'*)
+      printf '%s\n' '{{"type":"status","connected":true,"detail":"connected"}}'
+      ;;
+    *'"type":"invoke_action"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      printf '{{"type":"action_result","request_id":"%s","ok":true,"data":{{"located":true,"precision":"row","app":"MockDesktop","rect":{{"x":140.0,"y":220.0,"width":280.0,"height":64.0}},"detail":"matched row in MockDesktop"}}}}\n' "$req_id"
+      ;;
+    *'"type":"shutdown"'*)
+      printf '%s\n' '{{"type":"shutdown","ok":true}}'
+      exit 0
+      ;;
+  esac
+done
+"#
+    );
+    fs::write(&script_path, script).unwrap();
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let manifest = json!({
+        "manifest_version": 1,
+        "id": id,
+        "channel_id": id,
+        "display_name": display_name,
+        "version": "0.2.0",
+        "protocol_version": 1,
+        "entrypoint": entry_rel,
+        "capabilities": ["receive_text", "send_text"],
+        "actions": [
+            {
+                "name": "locate_target",
+                "description": "Locate target row in source desktop app",
+                "input_schema": { "type": "object" },
+                "requires_approval": false
+            }
+        ]
+    });
+    fs::write(
+        dest_dir.join("plugin.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn e2e_ui_locate_api_is_channel_agnostic_and_graceful() {
+    let emo_bin = PathBuf::from(env!("CARGO_BIN_EXE_emo"));
+    let plugin_bin = find_or_build_loopback_plugin(&emo_bin);
+
+    let temp_root = tempfile::tempdir().unwrap();
+    let emo_home = temp_root.path().join("emo-home");
+
+    // 1. Install one plugin that supports `locate_target` and one that does NOT.
+    let pkg_loc = temp_root.path().join("pkg-loc-app");
+    let pkg_noloc = temp_root.path().join("pkg-no-loc");
+    package_mock_locate_plugin(&pkg_loc, "mock-loc", "MockDesktop");
+    package_channel_with_dotted_actions(&plugin_bin, &pkg_noloc, "no-loc", "PlainChan");
+
+    let (ok, r1, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["plugin", "install", pkg_loc.to_str().unwrap()],
+        None,
+    );
+    assert!(ok, "install locate plugin failed: {r1}");
+    let (ok, r2, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["plugin", "install", pkg_noloc.to_str().unwrap()],
+        None,
+    );
+    assert!(ok, "install plain plugin failed: {r2}");
+
+    let (ok, started, stderr) = run_emo(&emo_bin, &emo_home, &["daemon", "start"], None);
+    assert!(ok, "daemon start failed: {started} {stderr}");
+
+    let (ok, en1, _) = run_emo(&emo_bin, &emo_home, &["plugin", "enable", "mock-loc"], None);
+    assert!(ok, "enable mock-loc failed: {en1}");
+    let (ok, en2, _) = run_emo(&emo_bin, &emo_home, &["plugin", "enable", "no-loc"], None);
+    assert!(ok, "enable no-loc failed: {en2}");
+
+    // Launch `emo ui --port 0` and read the token-gated URL.
+    let mut ui_child = Command::new(&emo_bin)
+        .args(["ui", "--port", "0"])
+        .env("EMO_HOME", &emo_home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn emo ui");
+    let mut ui_out = BufReader::new(ui_child.stdout.take().unwrap());
+    let mut url_line = String::new();
+    ui_out.read_line(&mut url_line).unwrap();
+    let _ui_guard = ChildGuard(ui_child);
+    let url = url_line.trim();
+    let (base, token_part) = url.split_once("?token=").expect("ui url has token");
+    let ui_addr = base.strip_prefix("http://").unwrap().trim_end_matches('/');
+    let ui_token = token_part.trim();
+
+    // 2. Verify embedded HTML wires `/api/locate`, `locateInSourceApp`, `flashRect`, avatar & row triggers.
+    let (st_html, html_body) =
+        http_request(ui_addr, "GET", &format!("/?token={ui_token}"), None, None);
+    assert_eq!(st_html, 200);
+    assert!(html_body.contains("/api/locate"));
+    assert!(html_body.contains("locateInSourceApp"));
+    assert!(html_body.contains("window.__EMO_DESKTOP__"));
+    assert!(html_body.contains("flashRect"));
+    assert!(html_body.contains("data-locate-avatar"));
+    assert!(html_body.contains("data-locate-btn"));
+
+    // 3. Reject unauthorized or malformed requests fail-closed.
+    let (st_unauth, _) = http_request(
+        ui_addr,
+        "POST",
+        "/api/locate",
+        None,
+        Some(r#"{"channel":"mock-loc","target_id":"alice"}"#),
+    );
+    assert_eq!(st_unauth, 401);
+
+    let (st_bad_ch, _) = http_request(
+        ui_addr,
+        "POST",
+        "/api/locate",
+        Some(ui_token),
+        Some(r#"{"target_id":"alice"}"#),
+    );
+    assert_eq!(st_bad_ch, 400);
+
+    let (st_bad_tgt, _) = http_request(
+        ui_addr,
+        "POST",
+        "/api/locate",
+        Some(ui_token),
+        Some(r#"{"channel":"mock-loc"}"#),
+    );
+    assert_eq!(st_bad_tgt, 400);
+
+    // 4. Channel plugin supporting `locate_target` returns coordinates cleanly.
+    let (st_ok, loc_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/locate",
+        Some(ui_token),
+        Some(
+            r#"{"channel":"mock-loc","target_kind":"conversation","target_id":"conv_alice","display_name":"Alice"}"#,
+        ),
+    );
+    assert_eq!(st_ok, 200, "POST /api/locate failed: {loc_raw}");
+    let loc_json: Value = serde_json::from_str(&loc_raw).unwrap();
+    assert_eq!(loc_json["ok"], json!(true));
+    assert_eq!(loc_json["located"], json!(true));
+    assert_eq!(loc_json["precision"], json!("row"));
+    assert_eq!(loc_json["app"], json!("MockDesktop"));
+    assert_eq!(loc_json["rect"]["x"], json!(140.0));
+    assert_eq!(loc_json["rect"]["y"], json!(220.0));
+    assert_eq!(loc_json["rect"]["width"], json!(280.0));
+    assert_eq!(loc_json["rect"]["height"], json!(64.0));
+    assert_eq!(loc_json["message"], json!("matched row in MockDesktop"));
+
+    // 5. Channel plugin NOT declaring `locate_target` returns graceful 200 `{ ok: true, located: false, message }`.
+    let (st_graceful, grace_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/locate",
+        Some(ui_token),
+        Some(
+            r#"{"channel":"no-loc","target_kind":"contact","target_id":"bob","display_name":"Bob"}"#,
+        ),
+    );
+    assert_eq!(st_graceful, 200, "graceful /api/locate failed: {grace_raw}");
+    let grace_json: Value = serde_json::from_str(&grace_raw).unwrap();
+    assert_eq!(grace_json["ok"], json!(true));
+    assert_eq!(grace_json["located"], json!(false));
+    assert!(grace_json["rect"].is_null());
+    assert!(
+        !grace_json["message"].as_str().unwrap_or("").is_empty(),
+        "graceful message should be non-empty: {grace_json}"
+    );
+
+    drop(_ui_guard);
+    let (ok, stopped, _) = run_emo(&emo_bin, &emo_home, &["daemon", "stop"], None);
+    assert!(ok, "daemon stop failed: {stopped}");
+}

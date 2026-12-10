@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>emo</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2300a884'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-family='-apple-system,sans-serif' font-size='38' font-weight='700' fill='%23ffffff'%3Ee%3C/text%3E%3C/svg%3E">
 <style>
   :root {
     --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
@@ -445,6 +446,77 @@
   }
   .av-wrap.hdr .avatar { font-size: 15px; }
   .av-wrap.sm .avatar { font-size: 14px; }
+  .av-wrap.locatable {
+    cursor: pointer;
+    transition: transform 0.14s ease, filter 0.14s ease;
+  }
+  .av-wrap.locatable:hover {
+    transform: scale(1.04);
+    filter: brightness(0.97);
+  }
+  .av-wrap.locatable:active { transform: scale(0.96); }
+
+  /* Whisper-quiet Row Hover Locate Button (hidden at rest, never shifts text) */
+  .row-locate-btn {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: none;
+    background: var(--bg-row-hover);
+    color: var(--text-secondary);
+    box-shadow: -8px 0 8px var(--bg-row-hover);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease, background 0.12s ease, color 0.12s ease;
+    z-index: 2;
+  }
+  .chat-row.selected .row-locate-btn {
+    background: var(--bg-row-active);
+    box-shadow: -8px 0 8px var(--bg-row-active);
+  }
+  .chat-row:hover .row-locate-btn,
+  .chat-row:focus-within .row-locate-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .row-locate-btn:hover {
+    background: var(--bg-pill-hover);
+    color: var(--accent);
+  }
+  .row-locate-btn svg { width: 14px; height: 14px; stroke-width: 1.75; }
+  .row-tail {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .row-tail .row-locate-btn {
+    right: calc(100% + 4px);
+  }
+  .insp-identity {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    margin-bottom: 12px;
+  }
+  .insp-identity-meta { min-width: 0; flex: 1; }
+  .insp-identity-name {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .ch-micro {
     position: absolute;
     right: -2px;
@@ -1297,6 +1369,68 @@ function makeAvatar(label, seed, channelId, channelName, variant = "") {
   return wrap;
 }
 
+const LOCATE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><line x1="12" y1="2.5" x2="12" y2="5.5"/><line x1="12" y1="18.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="5.5" y2="12"/><line x1="18.5" y1="12" x2="21.5" y2="12"/></svg>';
+
+async function locateInSourceApp({ channel, target_kind = "conversation", target_id = "", display_name = "" }) {
+  if (!channel) return;
+  try {
+    const res = await api("/api/locate", "POST", {
+      channel,
+      target_kind,
+      target_id: target_id || undefined,
+      display_name: display_name || undefined
+    });
+    const appName = res.app || channelDisplayName(channel);
+    if (res.located && res.rect) {
+      const label = appName + (display_name ? (" · " + display_name) : "");
+      if (window.__EMO_DESKTOP__ && typeof window.__EMO_DESKTOP__.flashRect === "function") {
+        window.__EMO_DESKTOP__.flashRect(res.rect, label);
+      }
+      showToast("已在 " + appName + " 中定位并高亮");
+    } else if (res.located) {
+      showToast(res.message || ("已在 " + appName + " 中定位"));
+    } else {
+      showToast(res.message || ("当前渠道（" + appName + "）暂不支持原应用定位"));
+    }
+  } catch (e) {
+    showToast("定位失败: " + e.message, true);
+  }
+}
+
+function attachLocateToAvatar(avWrap, target) {
+  avWrap.classList.add("locatable");
+  avWrap.setAttribute("data-locate-avatar", "1");
+  avWrap.setAttribute("role", "button");
+  avWrap.tabIndex = 0;
+  avWrap.title = "在原应用中定位并高亮";
+  avWrap.onclick = (ev) => {
+    ev.stopPropagation();
+    locateInSourceApp(target);
+  };
+  avWrap.onkeydown = (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      locateInSourceApp(target);
+    }
+  };
+  return avWrap;
+}
+
+function makeRowLocateButton(target) {
+  const btn = el("button", "row-locate-btn");
+  btn.type = "button";
+  btn.setAttribute("data-locate-btn", "1");
+  btn.title = "在原应用中定位并高亮";
+  btn.setAttribute("aria-label", "在原应用中定位并高亮");
+  btn.innerHTML = LOCATE_ICON_SVG;
+  btn.onclick = (ev) => {
+    ev.stopPropagation();
+    locateInSourceApp(target);
+  };
+  return btn;
+}
+
 function channelDisplayName(channelId) {
   if (!latestState) return channelId;
   const ch = (latestState.channels || []).find(c => c.channel_id === channelId);
@@ -1790,6 +1924,12 @@ function renderSidebar() {
       }
       body.appendChild(line2);
       row.appendChild(body);
+      row.appendChild(makeRowLocateButton({
+        channel: entry.channel_id,
+        target_kind: "conversation",
+        target_id: entry.conversation_id,
+        display_name: entry.title || entry.conversation_id
+      }));
 
       row.onclick = () => {
         selectedChat = { channel_id: entry.channel_id, conversation_id: entry.conversation_id };
@@ -1917,7 +2057,15 @@ function renderSidebar() {
           await refresh();
         } catch (e) { showToast(e.message, true); }
       };
-      row.appendChild(actBtn);
+      const tail = el("div", "row-tail");
+      tail.appendChild(makeRowLocateButton({
+        channel: item.channel_id,
+        target_kind: item.kind === "group" ? "group_owner" : "contact",
+        target_id: item.conversation_id,
+        display_name: item.title
+      }));
+      tail.appendChild(actBtn);
+      row.appendChild(tail);
 
       row.onclick = () => {
         selectedChat = { channel_id: item.channel_id, conversation_id: item.conversation_id };
@@ -2057,7 +2205,15 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   // 1. Translucent 58px Frosted Header
   const hdr = el("div", "pane-header");
   const left = el("div", "hdr-left");
-  left.appendChild(makeAvatar(title, chId + ":" + convId, chId, chName, "hdr"));
+  left.appendChild(attachLocateToAvatar(
+    makeAvatar(title, chId + ":" + convId, chId, chName, "hdr"),
+    {
+      channel: chId,
+      target_kind: "conversation",
+      target_id: convId,
+      display_name: title
+    }
+  ));
 
   const meta = el("div", "hdr-meta");
   meta.appendChild(el("div", "hdr-name", title));
@@ -2320,13 +2476,25 @@ function renderInspector() {
   s1Head.appendChild(closeBtn);
   s1.appendChild(s1Head);
 
-  const metaInfo = el("div", "muted");
-  metaInfo.style.marginBottom = "10px";
+  const inspTitle = (entry && entry.title) || convId;
   const statusDesc = entry && entry.active_actor_id
     ? ((entry.source === "ai_takeover" ? "AI 自动纳入 · " : "AI 接管中 · ") + entry.active_actor_id)
     : "人工管理";
-  metaInfo.textContent = chName + " · " + statusDesc;
-  s1.appendChild(metaInfo);
+  const ident = el("div", "insp-identity");
+  ident.appendChild(attachLocateToAvatar(
+    makeAvatar(inspTitle, chId + ":" + convId, chId, chName, "hdr"),
+    {
+      channel: chId,
+      target_kind: (entry && (entry.kind === "group" || entry.kind === "channel")) ? "group_owner" : "contact",
+      target_id: convId,
+      display_name: inspTitle
+    }
+  ));
+  const identMeta = el("div", "insp-identity-meta");
+  identMeta.appendChild(el("div", "insp-identity-name", inspTitle));
+  identMeta.appendChild(el("div", "muted", chName + " · " + statusDesc));
+  ident.appendChild(identMeta);
+  s1.appendChild(ident);
 
   const titleInp = el("input", "inp");
   titleInp.value = (entry && entry.title) || convId;

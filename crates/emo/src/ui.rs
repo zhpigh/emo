@@ -633,6 +633,130 @@ async fn handle_http(
             )
             .await
         }
+        ("POST", "/api/locate") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(channel) = req_body
+                .get("channel")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing channel"}))
+                    .await;
+            };
+            let target_kind = req_body
+                .get("target_kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("conversation");
+            let target_id = req_body
+                .get("target_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let display_name = req_body
+                .get("display_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if target_id.is_none() && display_name.is_none() {
+                return write_json(
+                    &mut write_half,
+                    400,
+                    &json!({"error": "missing target_id or display_name"}),
+                )
+                .await;
+            }
+
+            let mut params = serde_json::Map::new();
+            params.insert("target_kind".into(), json!(target_kind));
+            if let Some(tid) = target_id {
+                params.insert("target_id".into(), json!(tid));
+            }
+            if let Some(name) = display_name {
+                params.insert("display_name".into(), json!(name));
+            }
+
+            match client
+                .call(IpcCommand::InvokePluginAction {
+                    channel: channel.to_string(),
+                    action: "locate_target".to_string(),
+                    params: Value::Object(params),
+                    approved: false,
+                })
+                .await
+            {
+                Ok(resp) => {
+                    let data = resp.get("data").unwrap_or(&resp);
+                    let located = data.get("located").and_then(Value::as_bool).unwrap_or(true);
+                    let precision = data.get("precision").cloned().unwrap_or(Value::Null);
+                    let app = data.get("app").cloned().unwrap_or(Value::Null);
+                    let rect = data.get("rect").cloned().unwrap_or(Value::Null);
+                    let message = data
+                        .get("message")
+                        .or_else(|| data.get("detail"))
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| {
+                            if located {
+                                if let Some(app_name) = app.as_str() {
+                                    format!("已在 {app_name} 中定位并高亮")
+                                } else {
+                                    "已在原应用中定位并高亮".to_string()
+                                }
+                            } else {
+                                format!("未能在 {channel} 中定位目标")
+                            }
+                        });
+                    write_json(
+                        &mut write_half,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "located": located,
+                            "precision": precision,
+                            "app": app,
+                            "rect": rect,
+                            "message": message
+                        }),
+                    )
+                    .await
+                }
+                Err(emo_daemon::DaemonError::Ipc { code, message }) => {
+                    let unsupported = code == "not_found"
+                        || message.contains("does not declare extension action")
+                        || message.contains("has no active plugin");
+                    let user_msg = if unsupported {
+                        format!("当前渠道（{channel}）暂不支持在原应用中定位并高亮")
+                    } else {
+                        message
+                    };
+                    write_json(
+                        &mut write_half,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "located": false,
+                            "precision": Value::Null,
+                            "app": Value::Null,
+                            "rect": Value::Null,
+                            "message": user_msg
+                        }),
+                    )
+                    .await
+                }
+                Err(err) => {
+                    write_json(&mut write_half, 502, &json!({"error": err.to_string()})).await
+                }
+            }
+        }
 
         // ---- Conversations, Contacts, On-Demand History & Compose ----
         ("GET", "/api/contacts") => {
