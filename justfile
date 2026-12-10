@@ -81,10 +81,13 @@ verify-selftest:
 # These controls extract it BYTE FOR BYTE and judge it, so what is tested
 # is what ships. The mutant suite breaks one property of the criterion at
 # a time and asserts that the controls catch every break, so a control
-# that never fails proves nothing.
+# that never fails proves nothing. The oracle then checks every control
+# against the RUNTIME, so a control cannot assert something the runtime
+# disagrees with.
 guard-criterion-test:
     scripts/dev/test-guard-criterion.sh
     scripts/dev/test-guard-criterion-mutants.sh
+    scripts/dev/measure-guard-controls.sh scripts/dev/test-guard-criterion.sh
 
 # Offline contract test for the read-only release-package content check.
 release-package-test:

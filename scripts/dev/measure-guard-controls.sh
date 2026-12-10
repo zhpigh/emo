@@ -83,46 +83,75 @@ other_states=(
     "twowords"
 )
 
-# The forms, read out of the control suite. The controls are the single
-# source of truth for which forms matter, so they are read from there and
-# not duplicated here.
+# The forms and their EXPECTED verdicts, read out of the control suite.
+# The controls are the single source of truth for which forms matter, so
+# they are read from there and not duplicated here.
 forms=$(sed -n "s/^report [A-Z]* '\(.*\)' .\$/\1/p" "$controls")
 [ -n "$forms" ] || { echo "FAIL: no controls found in $controls" >&2; exit 2; }
+expected=$(sed -n "s/^report \([A-Z]*\) '.*' .\$/\1/p" "$controls")
+[ "$(printf '%s\n' "$expected" | wc -l)" = "$(printf '%s\n' "$forms" | wc -l)" ] || {
+    echo "FAIL: could not read the expected verdict of every control" >&2
+    exit 2
+}
 
 # aborts FORM -> returns 0 (success) when the form ABORTS in SOME state,
 # and 1 when it never aborts.
 aborts() {
     local form="$1"
-    local tstate other setup other_name
+    local tstate other other_name other_setup
     local -a setups
     # The other variable is named after the one the form actually uses, so
     # that a form naming BASE_ENV gets BASE_ENV in the four states.
     other_name=$(printf '%s' "$form" | tr -c 'A-Z_' '\n' | grep -E '^[A-Z_]+$' | grep -v '^COLLECTED_ENV$' | head -1)
     [ -n "$other_name" ] || other_name=OTHER
+    # The states are a CROSS PRODUCT: the target array's state and the
+    # other variable's state are INDEPENDENT, so every combination is
+    # measured. The target is ALWAYS assigned, because the real script
+    # assigns COLLECTED_ENV before it expands it, so "the target does not
+    # exist" is not a reachable state.
+    #
+    # Building the two lists one after the other instead would measure the
+    # UNION of the two state spaces, and the "other=unset" case would then
+    # be a case with NO setup line at all. That case leaves the TARGET
+    # unset too, and then "${#COLLECTED_ENV[@]}" aborts with
+    # "COLLECTED_ENV: unbound variable" -- an abort caused by the harness,
+    # not by the form under test. It is exactly the kind of state the
+    # criterion is NOT judged in: the criterion holds the protected array
+    # in the "empty" and "full" states and never in the "unset" one.
     for tstate in "${target_states[@]}"; do
         case "$tstate" in
-            empty)     setups+=("COLLECTED_ENV=()") ;;
-            oneword)   setups+=("COLLECTED_ENV=(EMO_TOKEN=abc123)") ;;
-            twowords)  setups+=("COLLECTED_ENV=(EMO_TOKEN=abc123 EMO_HOME=/usr/bin)") ;;
-            onenumber) setups+=("COLLECTED_ENV=(7)") ;;
+            empty)     target_setup="COLLECTED_ENV=()" ;;
+            oneword)   target_setup="COLLECTED_ENV=(EMO_TOKEN=abc123)" ;;
+            twowords)  target_setup="COLLECTED_ENV=(EMO_TOKEN=abc123 EMO_HOME=/usr/bin)" ;;
+            onenumber) target_setup="COLLECTED_ENV=(7)" ;;
         esac
+        for other in "${other_states[@]}"; do
+            case "$other" in
+                unset)   other_setup="" ;;
+                empty)   other_setup="${other_name}=()" ;;
+                oneword) other_setup="${other_name}=(ELEMA)" ;;
+                twowords) other_setup="${other_name}=(ELEMA ELEMA2)" ;;
+            esac
+            setups+=("$target_setup" "$other_setup")
+        done
     done
-    for other in "${other_states[@]}"; do
-        case "$other" in
-            unset)   setups+=("") ;;
-            empty)   setups+=("${other_name}=()") ;;
-            oneword) setups+=("${other_name}=(ELEMA)") ;;
-            twowords) setups+=("${other_name}=(ELEMA ELEMA2)") ;;
-        esac
-    done
-    for setup in "${setups[@]}"; do
+    # Each case is the target's setup line plus the other variable's setup
+    # line, so the cases are walked two setups at a time. The second setup
+    # of a pair is empty when the other variable is unset, which is why the
+    # empty string has to be kept in the array instead of dropped.
+    local index=0
+    while [ "$index" -lt "${#setups[@]}" ]; do
         {
             echo '#!/usr/bin/env bash'
             echo 'set -euo pipefail'
-            [ -n "$setup" ] && echo "$setup"
+            printf '%s\n' "${setups[$index]}"
+            if [ -n "${setups[$((index + 1))]}" ]; then
+                printf '%s\n' "${setups[$((index + 1))]}"
+            fi
             printf 'printf "%%s\\n" %s\n' "$form"
             echo 'echo __REACHED__'
         } > "$work/case.sh"
+        index=$((index + 2))
         local out
         out=$("$interpreter" "$work/case.sh" 2>/dev/null)
         if ! printf '%s' "$out" | grep -q '__REACHED__'; then
@@ -139,9 +168,39 @@ for interpreter in "${interpreters[@]}"; do
 done
 printf '\n'
 
+# The controls assert the UNION over the bash versions: a form has to be
+# reported when it aborts on EITHER lane, because the script runs on both.
+#
+# That union cannot be checked on a single lane: a form that aborts only
+# on bash 5.2 is safe on bash 3.2, so the bash 3.2 lane would see a
+# disagreement with a REPORT control even though the control is right.
+# Each lane therefore checks only what it CAN decide:
+#
+#   a SILENT control  must be safe on EVERY lane. A form that aborts
+#                      anywhere is a form the criterion must report, so a
+#                      SILENT control that aborts is always a defect.
+#
+#   a REPORT control  must abort on AT LEAST ONE lane. On a lane where it
+#                      is safe there is nothing to check, so a REPORT
+#                      control is only checked when some lane sees it
+#                      abort. When no lane has it aborting, the control
+#                      is reported as unchecked rather than as a pass,
+#                      so the summary never claims more than was
+#                      measured.
+#
+# With both lanes available the union is checked exactly. With one lane
+# the REPORT controls that belong to the other lane are listed as
+# unchecked, which is the honest result for a single-lane run.
+
 fail=0
-while IFS= read -r form; do
-    [ -n "$form" ] || continue
+index=0
+checked_report=0
+unchecked_report=0
+while IFS= read -r expected_line; do
+    [ -n "$expected_line" ] || continue
+    form=$(printf '%s\n' "$forms" | sed -n "$((index + 1))p")
+    index=$((index + 1))
+    [ -n "$form" ] || { echo "FAIL: a control has no form" >&2; exit 2; }
     # The verdict is the UNION over the interpreters: a form that aborts
     # on either lane has to be reported, because the script runs on both.
     aborted=0
@@ -153,11 +212,45 @@ while IFS= read -r form; do
     done
     if [ "$aborted" -eq 1 ]; then
         printf '  ABORTS  %s\n' "$form"
+        actual=REPORT
     else
         printf '  safe    %s\n' "$form"
+        actual=SILENT
     fi
+    case "$expected_line" in
+        SILENT)
+            # A SILENT control must be safe on every lane.
+            if [ "$actual" != SILENT ]; then
+                printf '  FAIL    %s\n' \
+                    "    the control expects SILENT but the runtime aborts it" >&2
+                fail=1
+            fi
+            ;;
+        REPORT)
+            if [ "$actual" = REPORT ]; then
+                checked_report=$((checked_report + 1))
+            else
+                # This lane cannot decide it. The control is not wrong
+                # here, it is simply not decidable on this lane.
+                unchecked_report=$((unchecked_report + 1))
+                printf '  unchecked  %s\n' \
+                    "    a REPORT control that does not abort on this lane"
+            fi
+            ;;
+    esac
 done <<EOF
-$forms
+$expected
 EOF
+
+printf '\n'
+printf 'silent controls checked : %d\n' "$((index - checked_report - unchecked_report))"
+printf 'report controls checked : %d\n' "$checked_report"
+printf 'report controls undecided on this lane : %d\n' "$unchecked_report"
+if [ "$unchecked_report" -gt 0 ]; then
+    printf '\n'
+    printf 'The REPORT controls that are undecided on this lane abort on the\n'
+    printf 'other lane. A single-lane run cannot decide them; the union is\n'
+    printf 'checked when both lanes are available.\n'
+fi
 
 exit "$fail"

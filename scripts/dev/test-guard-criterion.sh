@@ -23,7 +23,8 @@
 # "set -euo pipefail", on bash 3.2.57 and on bash 5.2.37, over a state
 # space that varies the array (empty, one word, two words, one number) and
 # every other variable (unset, empty, one word, two words). The verdict is
-# the EXIT CODE: printing an error is not aborting.
+# whether a MARKER LINE placed after the form was REACHED: printing an
+# error is not aborting.
 #
 # The criterion reports a form when it aborts in SOME reachable state, so
 # the oracle is the union of the two bash versions. The script runs under

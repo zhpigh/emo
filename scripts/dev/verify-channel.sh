@@ -663,11 +663,12 @@ run_selftest() {
         #
         # Both facts are MEASURED, not assumed. Every cell was executed as
         # a script file under "set -euo pipefail", on bash 3.2.57 and on
-        # bash 5.2.37, and the verdict was the EXIT CODE: printing an
-        # error is not aborting. The masks below are the union of the two
-        # versions, because the script runs under bash 3.2 on the macOS CI
-        # lane and under bash 5 on the ubuntu lane, so a form that aborts
-        # in either version has to be reported.
+        # bash 5.2.37, and the verdict was whether a MARKER LINE placed
+        # after the form was REACHED: printing an error is not aborting.
+        # The masks below are the union of the two versions, because the
+        # script runs under bash 3.2 on the macOS CI lane and under bash 5
+        # on the ubuntu lane, so a form that aborts in either version has
+        # to be reported.
         #
         #   S  the states in which the SUBJECT itself aborts
         #   O  the states in which the OPERAND is evaluated
