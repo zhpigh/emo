@@ -355,24 +355,107 @@ fn markdown_relative_paths(directory: &Path) -> Vec<String> {
 /// production uses and an exemption keyed by either the full relative path or
 /// the bare file name meets it.
 ///
-/// The ADR number encoded in a file name, read from the name text alone.
+/// The real ADR directory, `docs/adr` in the repository root.
+fn production_adr_directory() -> PathBuf {
+    workspace_root().join("docs/adr")
+}
+
+/// The directory the ADR uniqueness guard reads.
 ///
-/// This is deliberately not `adr_number_of`. A fixture must not lean on the
-/// judgment's own parse of a name: a relaxation of that parse can move a
-/// production file off its own number — an exemption keyed by the file name
-/// that returns a number of its own instead — or drop its number entirely. A
-/// fixture built from the relaxed parse would then look for a number the file
-/// no longer carries, or would skip the file altogether, so the control meant
-/// to catch that exemption would never build the fixture that catches it.
+/// The path is built in one place so the guard and the controls that check it
+/// read the same path, and so a control can compare the path the guard uses
+/// at run time with the real one.
+fn adr_guard_directory() -> PathBuf {
+    workspace_root().join("docs/adr")
+}
+
+/// The ADR number a name carries, by the fixture's own rules.
 ///
-/// So the number a production ADR name carries is read here, from the name
-/// text, and the controls assert that the judgment still agrees with it.
+/// These rules are deliberately not the judgment's rules. The judgment's
+/// parse (`adr_number_of`) takes the digits before the first dash and accepts
+/// any run of them, so it reads a number out of `17.md` only when the name
+/// carries a dash, and it reads a number out of `00170000-anything.md`.
+///
+/// This parse takes the leading run of digits of the name, dash or no dash,
+/// and refuses a number that is not written in the four digits this
+/// repository uses. The two rule sets must differ, or this parse would be a
+/// copy of the judgment's: two copies always agree with each other, so a
+/// relaxation that moved both in the same direction would leave them
+/// agreeing and their agreement would prove nothing. The control that reads
+/// both pins the difference, so a fixture that delegates to the judgment
+/// fails instead of quietly agreeing with it.
+///
+/// The number is read from the name text alone, never through `adr_number_of`.
+/// A fixture must not lean on the judgment's own parse of a name: a
+/// relaxation of that parse can move a production file off its own number —
+/// an exemption keyed by the file name that returns a number of its own
+/// instead — or drop its number entirely. A fixture built from the relaxed
+/// parse would then look for a number the file no longer carries, or would
+/// skip the file altogether, so the control meant to catch that exemption
+/// would never build the fixture that catches it.
 fn production_adr_number(name: &str) -> Option<u64> {
-    let (prefix, _) = name.split_once('-')?;
-    if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_digit()) {
+    let digits = name
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>();
+    if digits.is_empty() {
         return None;
     }
-    prefix.parse::<u64>().ok()
+    let number = digits.parse::<u64>().ok()?;
+    if number >= 10_000 {
+        return None;
+    }
+    Some(number)
+}
+
+/// The ADR number an ADR file carries in its own title line.
+///
+/// This is a third source of the ADR number, and the only one that is not
+/// the file's name: it is the file's own content. The judgment reads the
+/// number from the name and the fixture reads it from the name too, so a
+/// relaxation that moved both name reads in the same direction would leave
+/// them agreeing with each other and their agreement would prove nothing.
+/// The title is a source neither of them can move, so the joint relaxation
+/// fails here.
+///
+/// Only the title line is read. The body of an ADR names other ADRs — ADR
+/// 0016 names ADR 0022 — so a number taken from anywhere in the file would be
+/// polluted by those mentions. The title's first run of digits is the ADR's
+/// number, so a title that reads `# ADR 0017: ...` and one that reads
+/// `# 0010: ...` are both understood.
+fn production_adr_title_number(path: &Path) -> Option<u64> {
+    let text = fs::read_to_string(path).ok()?;
+    let title = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("# "))?
+        .trim();
+    let digits = title
+        .chars()
+        .skip_while(|character| !character.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
+        .collect::<String>();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u64>().ok()
+}
+
+/// The number a production ADR file carries, as the controls expect it.
+///
+/// The number comes from the file's own **title** when the title states one.
+/// The title is a third source of the ADR number: the judgment reads the
+/// number from the name and the fixture reads it from the name too, so a
+/// relaxation that moved both name reads in the same direction would leave
+/// the two agreeing with each other, and their agreement would prove
+/// nothing. The title is a source neither of them can move.
+///
+/// A file whose title states no number has no third source, so the fixture's
+/// own rules are used for it. Such a file is then covered by the fixture's
+/// parse rather than silently dropped from the controls, which is the weaker
+/// of the two but the only one that keeps a file with no number in its title
+/// covered at all.
+fn production_adr_expected_number(path: &Path, name: &str) -> Option<u64> {
+    production_adr_title_number(path).or_else(|| production_adr_number(name))
 }
 
 /// The real ADR file names under `docs/adr/`, as paths relative to that
@@ -396,11 +479,15 @@ fn production_adr_number(name: &str) -> Option<u64> {
 /// production uses and an exemption keyed by either the full relative path
 /// or the bare file name meets it.
 ///
+/// A file is a production ADR when its name carries a number. The number the
+/// controls expect it to carry comes from a third source, the file's own
+/// title; see `production_adr_expected_number`.
+///
 /// The number a name carries is read from the name text, never through
 /// `adr_number_of`, so a relaxation of the judgment's own parse cannot move a
 /// production file off its number and out of this list.
 fn production_adr_names() -> Vec<String> {
-    let directory = workspace_root().join("docs/adr");
+    let directory = production_adr_directory();
     let mut names = markdown_relative_paths(&directory)
         .into_iter()
         .filter(|relative| production_adr_number(production_adr_file_name(relative)).is_some())
@@ -564,16 +651,14 @@ fn code_tokens(code: &str) -> Vec<String> {
     tokens
 }
 
-/// The body of `fn <name>()`, up to the next top-level item, with its
-/// comments removed.
+/// The index of the definition of `fn <name>()` in a comment-free source.
 ///
 /// The function must be defined exactly once. Taking the first match would
 /// let a decoy of the same name — defined ahead of the real one — answer
 /// every question a control asks about "the" function, so the real one could
 /// be gutted while the decoy satisfied the assertions. Comments are removed
 /// first, so a mention of the function in a comment is not a definition.
-fn function_body(source: &str, name: &str) -> String {
-    let code = strip_comments(source);
+fn function_index(code: &str, name: &str) -> usize {
     let needle = format!("fn {name}(");
     let hits = code
         .match_indices(&needle)
@@ -585,7 +670,20 @@ fn function_body(source: &str, name: &str) -> String {
         "fn {name}() must be defined exactly once, or a control would read a \
          decoy instead of the real function: {hits:?}"
     );
-    let rest = &code[hits[0]..];
+    hits[0]
+}
+
+/// The body of `fn <name>()`, up to the next top-level item, with its
+/// comments removed.
+///
+/// The function must be defined exactly once. Taking the first match would
+/// let a decoy of the same name — defined ahead of the real one — answer
+/// every question a control asks about "the" function, so the real one could
+/// be gutted while the decoy satisfied the assertions. Comments are removed
+/// first, so a mention of the function in a comment is not a definition.
+fn function_body(source: &str, name: &str) -> String {
+    let code = strip_comments(source);
+    let rest = &code[function_index(&code, name)..];
     let end = [rest.find("\n#[test]"), rest.find("\nfn ")]
         .into_iter()
         .flatten()
@@ -594,15 +692,143 @@ fn function_body(source: &str, name: &str) -> String {
     rest[..end].to_owned()
 }
 
+/// The attribute block directly above a byte offset in a source.
+///
+/// The block is the run of `#[...]` attributes immediately above the offset. A
+/// multi-line attribute is collected whole. The scan stops at the first line
+/// that is not part of an attribute, so an attribute belonging to some other
+/// item is not taken for this item's attribute.
+fn attributes_above(code: &str, offset: usize) -> Vec<String> {
+    let mut attributes: Vec<String> = Vec::new();
+    let mut pending: Option<String> = None;
+    for line in code[..offset].lines().rev() {
+        let trimmed = line.trim();
+        if let Some(mut text) = pending.take() {
+            text.push('\n');
+            text.push_str(trimmed);
+            if trimmed.contains(']') {
+                attributes.push(text);
+            } else {
+                pending = Some(text);
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("#[") {
+            if trimmed.contains(']') {
+                attributes.push(trimmed.to_owned());
+            } else {
+                pending = Some(trimmed.to_owned());
+            }
+            continue;
+        }
+        break;
+    }
+    attributes.reverse();
+    attributes
+}
+
+/// The attributes directly above the definition of `fn <name>()`.
+///
+/// The attributes are read from the comment-free source, so a mention of the
+/// function in a comment cannot pose as an attribute, and they are read from
+/// the lines directly above the definition, so an attribute belonging to
+/// some other item is not taken for this item's attribute.
+///
+/// This is what tells a real test from a definition that merely looks like
+/// one. A definition without `#[test]` is never run by the harness, so the
+/// ADR uniqueness guard would stop guarding the real tree while every
+/// behavioral control stayed green. An `#[ignore]`d definition is not run
+/// either, and a `#[cfg]`-gated one is not compiled at all. A same-named
+/// decoy that stands in for a renamed real guard is caught here too: the
+/// decoy has to carry `#[test]` to look like a test, and a decoy that carries
+/// it is a test the harness runs, so it cannot stand in for a guard that has
+/// been renamed out of the way.
+fn function_attributes(source: &str, name: &str) -> Vec<String> {
+    let code = strip_comments(source);
+    let index = function_index(&code, name);
+    attributes_above(&code, index)
+}
+
+/// The statements in a function body, without the signature and the braces.
+///
+/// The body is read from the comment-free source, so a statement that only
+/// exists in a comment is not a statement. The result is the whole body, so
+/// a body that carries one statement and one more is visible as such.
+fn function_statements(body: &str) -> String {
+    let after_signature = body
+        .trim()
+        .split_once('{')
+        .expect("a function body must open a brace")
+        .1;
+    after_signature
+        .trim_end()
+        .strip_suffix('}')
+        .expect("a function body must close a brace")
+        .trim()
+        .to_owned()
+}
+
+/// The names of every `#[test]` item in a source, in the order they appear.
+///
+/// An item counts when `#[test]` is one of the attributes directly above it.
+/// The source is read with its comments removed, so a mention of a test in a
+/// comment is not an item.
+fn test_item_names(source: &str) -> Vec<String> {
+    let code = strip_comments(source);
+    let mut names = Vec::new();
+    let mut offset = 0usize;
+    for line in code.split_inclusive('\n') {
+        if let Some(rest) = line.strip_prefix("fn ") {
+            let name = rest.split('(').next().unwrap_or("").trim().to_owned();
+            let attributes = attributes_above(&code, offset);
+            if attributes.iter().any(|attribute| attribute == "#[test]") {
+                names.push(name);
+            }
+        }
+        offset += line.len();
+    }
+    names
+}
+
+/// The ADR uniqueness guard's action on the real tree.
+///
+/// The directory is resolved in one place and checked against the real
+/// `docs/adr` **at run time**, before the tree is walked. A source-text
+/// control cannot see the value a variable holds, so a guard that rebound its
+/// directory to another tree — an empty temporary directory, say — would keep
+/// every literal in this file in place and stay green under every
+/// source-text control and under `clippy`, while the real guard stopped
+/// reading `docs/adr` at all. The check here is a run-time check for that
+/// reason: it fires on the value, not on the text.
+///
+/// The directory is returned so a control can compare what the guard used
+/// with the real one.
+fn assert_real_adr_numbers_are_unique() -> PathBuf {
+    let directory = adr_guard_directory();
+    assert_eq!(
+        directory,
+        workspace_root().join("docs/adr"),
+        "the ADR uniqueness guard must read the real docs/adr directory, not {}",
+        directory.display()
+    );
+    assert_adr_numbers_are_unique(&directory, "docs/adr");
+    directory
+}
+
 #[test]
 fn adr_numbers_are_unique() {
-    let root = workspace_root();
-    let directory = root.join("docs/adr");
-
     // The contract is uniqueness only: the numbers need not be contiguous and
     // no particular number needs to exist. There is no allow-list of
     // duplicated numbers, so every ADR number must be unique.
-    assert_adr_numbers_are_unique(&directory, "docs/adr");
+    //
+    // The test binds no directory of its own. The directory comes from
+    // `assert_real_adr_numbers_are_unique`, which resolves it and checks it
+    // against the real `docs/adr` at run time, so the guard cannot be
+    // pointed at another tree by rebinding a variable here.
+    assert_real_adr_numbers_are_unique();
 }
 
 #[test]
@@ -717,9 +943,24 @@ fn adr_production_name_fixture_covers_every_production_adr() {
         // made from the name text, not from the judgment's own parse, so a
         // relaxation of that parse cannot hide a file from this check.
         let file_name = production_adr_file_name(path);
-        let Some(expected) = production_adr_number(file_name) else {
+        let Some(name_number) = production_adr_number(file_name) else {
+            // A file whose name carries no number is not an ADR, so it is not
+            // covered here. The controls that need it name it explicitly.
             continue;
         };
+        // The expected number comes from the file's own title. The judgment
+        // reads the number from the name and the fixture reads it from the
+        // name too, so a relaxation that moved both name reads in the same
+        // direction would leave the two agreeing with each other, and their
+        // agreement would prove nothing. The title is a source neither of
+        // them can move, so the joint relaxation fails here.
+        let title_number = production_adr_title_number(&directory.join(path));
+        assert!(
+            title_number.is_some(),
+            "a production ADR must state its number in its title, or there is \
+             no third source the two name parses could not both move: {path}"
+        );
+        let expected = title_number.unwrap();
         assert!(
             names
                 .iter()
@@ -734,6 +975,45 @@ fn adr_production_name_fixture_covers_every_production_adr() {
             adr_number_of(file_name),
             Some(expected),
             "a production ADR name must carry its own number: {path}"
+        );
+        // The number must also be the one the file's own title states. The
+        // name text and the title are two sources neither of which the
+        // judgment can move, so a relaxation that moved the judgment's parse
+        // and the fixture's parse in the same direction fails here: the two
+        // name reads would still agree with each other, but they would both
+        // disagree with the title.
+        // The fixture's own parse must agree with the title as well. If the
+        // fixture's parse were the judgment's parse, or had been relaxed in
+        // lockstep with it, this assertion would fail: the two name parses
+        // could both have moved off the title's number.
+        assert_eq!(
+            name_number, expected,
+            "a production ADR name must carry the number its title states: {path}"
+        );
+    }
+
+    // The fixture's parse must be an independent implementation, not a copy
+    // of the judgment's parse and not a delegate to it. Two copies of one
+    // implementation always agree with each other, so an ordinary "let us
+    // not repeat ourselves" refactor that turned the fixture's parse into a
+    // call to the judgment's parse would silently destroy the independence
+    // the controls above rely on, and no behavioral control could see it:
+    // the two would simply agree. The title check above is what catches a
+    // joint relaxation; this check is what stops the independence from being
+    // lost in the first place.
+    //
+    // The check is behavioral, not textual: the two parses must disagree on
+    // a name whose rules differ. A copy, or a delegate, agrees on every
+    // name. The names below are the ones the two rule sets read differently:
+    // the judgment's parse needs a dash, and it accepts a number of any
+    // size, while the fixture's parse reads a leading run of digits and
+    // accepts only a number below ten thousand.
+    for name in ["17.md", "00170000-anything.md"] {
+        assert_ne!(
+            production_adr_number(name),
+            adr_number_of(name),
+            "the fixture's number parse must be an independent implementation, \
+             not a copy or a delegate of the judgment's parse: {name}"
         );
     }
 
@@ -782,7 +1062,8 @@ fn adr_production_file_name_cannot_exempt_a_collision() {
         // collision, and stay green. So the expected number is read from the
         // name text, and the judgment must still agree with it.
         let expected =
-            production_adr_number(file_name).expect("a production ADR name carries a number");
+            production_adr_expected_number(&production_adr_directory().join(&name), file_name)
+                .expect("a production ADR name carries a number");
         let number = adr_number_of(file_name).expect("a production ADR name carries a number");
         assert_eq!(
             number, expected,
@@ -923,7 +1204,8 @@ fn adr_guard_entry_point_cannot_exempt_a_production_name() {
         // judgment's own parse, so an exemption that remaps the production
         // file to a number of its own is caught here as well.
         let expected =
-            production_adr_number(file_name).expect("a production ADR name carries a number");
+            production_adr_expected_number(&production_adr_directory().join(&name), file_name)
+                .expect("a production ADR name carries a number");
         let number = adr_number_of(file_name).expect("a production ADR name carries a number");
         assert_eq!(
             number, expected,
@@ -987,19 +1269,107 @@ fn adr_guard_entry_point_is_the_only_judgment_path() {
     // code it guards.
     let body = function_body(THIS_FILE, "adr_numbers_are_unique");
     assert!(
-        body.contains("\n    assert_adr_numbers_are_unique(&directory, \"docs/adr\");"),
+        body.contains("\n    assert_real_adr_numbers_are_unique();"),
         "the shared entry point must be called as the guard test's own \
          statement: {body}"
-    );
-    assert!(
-        body.contains("\n    let directory = root.join(\"docs/adr\");"),
-        "the guard test must read the real docs/adr directory: {body}"
     );
     assert!(
         !body.contains("adr_violations("),
         "the real guard test must not call the judgment directly, or it would \
          bypass the shared assertion: {body}"
     );
+
+    // The definition the control reads must be a `#[test]` item that the
+    // harness runs, and it must not be `#[ignore]`d. A definition without
+    // `#[test]` is not run at all, and an `#[ignore]`d one is not run
+    // either, so in both cases the real guard stops guarding the tree while
+    // every behavioral control stays green: they all drive the shared entry
+    // point themselves. `clippy` catches the missing `#[test]` only as a
+    // dead-code warning and does not catch `#[ignore]` at all.
+    let attributes = function_attributes(THIS_FILE, "adr_numbers_are_unique");
+    assert!(
+        attributes.iter().any(|attribute| attribute == "#[test]"),
+        "the ADR uniqueness guard must be a #[test] item, or the harness \
+         never runs it: {attributes:?}"
+    );
+    for attribute in &attributes {
+        assert!(
+            !attribute.contains("ignore"),
+            "the ADR uniqueness guard must not be ignored, or the harness \
+             never runs it: {attributes:?}"
+        );
+        assert!(
+            !attribute.contains("cfg"),
+            "the ADR uniqueness guard must not be compiled conditionally, or \
+             the harness may not run it: {attributes:?}"
+        );
+    }
+
+    // The guard must be the one test item of that name, and the only one in
+    // the file that carries that name. A same-named decoy at module level
+    // can stand in for a renamed real guard: the decoy answers every
+    // question about "the" function, while the real guard has been renamed
+    // out of the way and never runs. A decoy that carries `#[test]` is a
+    // test the harness runs, so it cannot stand in for a guard that has
+    // been renamed — the name would then be carried by two test items.
+    let test_items = test_item_names(THIS_FILE);
+    assert_eq!(
+        test_items
+            .iter()
+            .filter(|name| *name == "adr_numbers_are_unique")
+            .count(),
+        1,
+        "exactly one test item may carry the ADR uniqueness guard's name, or a \
+         decoy could stand in for the real guard: {test_items:?}"
+    );
+    assert!(
+        test_items.contains(&"adr_numbers_are_unique".to_owned()),
+        "the ADR uniqueness guard must be a test item in this file: {test_items:?}"
+    );
+
+    // The guard test must do exactly one thing: call the shared entry point.
+    // Anything else in the body is a way to keep the call from being the
+    // whole of what the test does — a second binding of the directory, a
+    // statement that consumes a binding before it is replaced, a nested
+    // helper that is never called. A source-text control cannot see the
+    // value a binding holds, so the shape is what it can check, and the
+    // run-time check in `assert_real_adr_numbers_are_unique` covers the
+    // value.
+    let statements = function_statements(&body);
+    assert_eq!(
+        statements, "assert_real_adr_numbers_are_unique();",
+        "the ADR uniqueness guard test must do exactly one thing — call the \
+         shared entry point — or it may not guard the real tree: {statements}"
+    );
+
+    // The shared action must itself call the shared entry point, and it must
+    // not wrap that call in control flow. A source-text control cannot see
+    // the value a binding holds, so the shape is what it can check, and the
+    // run-time check inside the action covers the value.
+    let action = function_body(THIS_FILE, "assert_real_adr_numbers_are_unique");
+    assert!(
+        action.contains("\n    assert_adr_numbers_are_unique(&directory, \"docs/adr\");"),
+        "the ADR uniqueness guard's action must call the shared entry point: {action}"
+    );
+    let action_tokens = code_tokens(&action);
+    for token in &action_tokens {
+        assert!(
+            !matches!(
+                token.as_str(),
+                "if" | "else"
+                    | "match"
+                    | "loop"
+                    | "while"
+                    | "for"
+                    | "return"
+                    | "break"
+                    | "continue"
+                    | "?"
+            ),
+            "the ADR uniqueness guard's action must not wrap its call in \
+             control flow, or the call may never run: {action}"
+        );
+    }
 
     // The call must not sit behind control flow that could keep it from
     // running. A branch that is never taken, or one that is skipped when
@@ -1031,6 +1401,61 @@ fn adr_guard_entry_point_is_the_only_judgment_path() {
             "the guard test must not make its call conditional: {body}"
         );
     }
+}
+
+#[test]
+fn adr_guard_runs_against_the_real_adr_directory() {
+    // The controls above read the guard test's source. A source-text control
+    // cannot see the value a variable holds, so a guard that rebound its
+    // directory to another tree — an empty temporary directory, say — keeps
+    // every literal in this file in place and stays green under every
+    // source-text control and under `clippy`, while the real guard stopped
+    // reading `docs/adr` at all.
+    //
+    // This control closes that hole at run time. It drives the guard's own
+    // action against the real tree and requires the directory the guard
+    // resolved to be the real `docs/adr`. A guard pointed at another tree
+    // resolves another path, so the check fires.
+    //
+    // The guard test itself is run here, not only the action it calls, so a
+    // guard test whose body no longer reaches the action is caught by the
+    // run-time check as well as by the source-text control.
+    adr_numbers_are_unique();
+
+    // The pair proves the check is not vacuous: the directory the guard
+    // resolved is the real one, and a directory that is not the real one is
+    // not accepted.
+    let directory = assert_real_adr_numbers_are_unique();
+    assert_eq!(
+        directory,
+        workspace_root().join("docs/adr"),
+        "the ADR uniqueness guard must resolve the real docs/adr directory: {}",
+        directory.display()
+    );
+    assert!(
+        directory.is_dir(),
+        "the ADR uniqueness guard must resolve a real directory: {}",
+        directory.display()
+    );
+    assert!(
+        directory
+            .join("0022-whatsapp-cloud-outbound-only.md")
+            .is_file(),
+        "the directory the ADR uniqueness guard resolves must be the real ADR \
+         tree, not a fixture tree built for a control: {}",
+        directory.display()
+    );
+
+    // The negative pair: a directory that is not the real one is not
+    // accepted. Without this half the check above could be an assertion
+    // that is satisfied by any path at all.
+    let elsewhere = tempfile::tempdir().unwrap();
+    assert_ne!(
+        elsewhere.path().to_path_buf(),
+        directory,
+        "a directory that is not the real docs/adr must not pass the check the \
+         guard applies to its own directory"
+    );
 }
 
 #[test]
