@@ -1,8 +1,13 @@
 //! CLI argument parser for `emo-desktop` (zero external parser crates).
 
+use crate::overlay::{
+    DEFAULT_FLASH_COUNT, DEFAULT_FLASH_DURATION_MS, FlashRequest, MAX_FLASH_COUNT,
+    MAX_FLASH_DURATION_MS, MIN_FLASH_COUNT, MIN_FLASH_DURATION_MS, ScreenRect,
+    parse_flash_rect_arg,
+};
 use crate::security::parse_loopback_origin;
 
-pub const DEFAULT_TITLE: &str = "Emo";
+pub const DEFAULT_TITLE: &str = "emo";
 pub const DEFAULT_WIDTH: u32 = 1180;
 pub const DEFAULT_HEIGHT: u32 = 780;
 pub const MIN_INNER_WIDTH: u32 = 860;
@@ -42,9 +47,10 @@ impl LaunchOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CliAction {
     Run(LaunchOptions),
+    FlashOverlay(FlashRequest),
     PrintVersion,
     PrintHelp,
 }
@@ -56,13 +62,18 @@ pub fn usage_text() -> &'static str {
         "\n",
         "Ultra-lightweight standalone native window for emo (pure Rust tao + wry).\n\n",
         "USAGE:\n",
-        "    emo-desktop [OPTIONS]\n\n",
+        "    emo-desktop [OPTIONS]\n",
+        "    emo-desktop --flash-rect X,Y,W,H [--flash-label TEXT] [--flashes N] [--flash-ms MS]\n\n",
         "OPTIONS:\n",
         "    --url <URL>              Connect to an existing loopback emo ui URL (http://127.0.0.1:<port>/...)\n",
-        "    --title <NAME>           Window title [default: Emo]\n",
+        "    --title <NAME>           Window title [default: emo]\n",
         "    --width <PX>             Initial inner width in logical pixels [default: 1180]\n",
         "    --height <PX>            Initial inner height in logical pixels [default: 780]\n",
         "    --smoke-exit-ms <MS>     Auto-close after MS milliseconds (for automated smoke tests)\n",
+        "    --flash-rect <X,Y,W,H>   Show a click-through emerald highlight overlay at screen rect and exit\n",
+        "    --flash-label <TEXT>     Optional compact corner label for --flash-rect\n",
+        "    --flashes <N>            Number of flash pulses (1..=10) [default: 3]\n",
+        "    --flash-ms <MS>          Total flash duration in milliseconds (150..=10000) [default: 1800]\n",
         "    -V, --version            Print version and exit\n",
         "    -h, --help               Print this help and exit\n",
     )
@@ -78,6 +89,10 @@ where
     let _program = iter.next();
 
     let mut opts = LaunchOptions::default();
+    let mut flash_rect: Option<ScreenRect> = None;
+    let mut flash_label: Option<String> = None;
+    let mut flashes: Option<u8> = None;
+    let mut flash_ms: Option<u64> = None;
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -107,6 +122,22 @@ where
                 let val = next_value(&mut iter, "--smoke-exit-ms")?;
                 opts.smoke_exit_ms = Some(parse_smoke_ms(&val)?);
             }
+            "--flash-rect" => {
+                let val = next_value(&mut iter, "--flash-rect")?;
+                flash_rect = Some(parse_flash_rect_arg(&val)?);
+            }
+            "--flash-label" => {
+                let val = next_value(&mut iter, "--flash-label")?;
+                flash_label = Some(val);
+            }
+            "--flashes" => {
+                let val = next_value(&mut iter, "--flashes")?;
+                flashes = Some(parse_flashes(&val)?);
+            }
+            "--flash-ms" => {
+                let val = next_value(&mut iter, "--flash-ms")?;
+                flash_ms = Some(parse_flash_ms(&val)?);
+            }
             other => {
                 if let Some(val) = other.strip_prefix("--url=") {
                     parse_loopback_origin(val).map_err(|e| format!("invalid --url value: {e}"))?;
@@ -122,6 +153,14 @@ where
                     opts.height = parse_dimension(val, "--height", MIN_ALLOWED_HEIGHT)?;
                 } else if let Some(val) = other.strip_prefix("--smoke-exit-ms=") {
                     opts.smoke_exit_ms = Some(parse_smoke_ms(val)?);
+                } else if let Some(val) = other.strip_prefix("--flash-rect=") {
+                    flash_rect = Some(parse_flash_rect_arg(val)?);
+                } else if let Some(val) = other.strip_prefix("--flash-label=") {
+                    flash_label = Some(val.to_string());
+                } else if let Some(val) = other.strip_prefix("--flashes=") {
+                    flashes = Some(parse_flashes(val)?);
+                } else if let Some(val) = other.strip_prefix("--flash-ms=") {
+                    flash_ms = Some(parse_flash_ms(val)?);
                 } else {
                     return Err(format!(
                         "unrecognized argument `{other}` (use --help for usage)"
@@ -129,6 +168,23 @@ where
                 }
             }
         }
+    }
+
+    if let Some(rect) = flash_rect {
+        let req = FlashRequest::new(
+            rect,
+            flash_label.as_deref(),
+            flashes.unwrap_or(DEFAULT_FLASH_COUNT),
+            flash_ms.unwrap_or(DEFAULT_FLASH_DURATION_MS),
+        )?;
+        return Ok(CliAction::FlashOverlay(req));
+    }
+
+    if flash_label.is_some() || flashes.is_some() || flash_ms.is_some() {
+        return Err(
+            "`--flash-label`, `--flashes`, and `--flash-ms` require `--flash-rect X,Y,W,H`"
+                .to_string(),
+        );
     }
 
     Ok(CliAction::Run(opts))
@@ -161,6 +217,30 @@ fn parse_smoke_ms(raw: &str) -> Result<u64, String> {
     Ok(val)
 }
 
+fn parse_flashes(raw: &str) -> Result<u8, String> {
+    let val: u8 = raw
+        .parse()
+        .map_err(|_| format!("invalid integer for `--flashes`: `{raw}`"))?;
+    if !(MIN_FLASH_COUNT..=MAX_FLASH_COUNT).contains(&val) {
+        return Err(format!(
+            "`--flashes` must be between {MIN_FLASH_COUNT} and {MAX_FLASH_COUNT}, got {val}"
+        ));
+    }
+    Ok(val)
+}
+
+fn parse_flash_ms(raw: &str) -> Result<u64, String> {
+    let val: u64 = raw
+        .parse()
+        .map_err(|_| format!("invalid integer for `--flash-ms`: `{raw}`"))?;
+    if !(MIN_FLASH_DURATION_MS..=MAX_FLASH_DURATION_MS).contains(&val) {
+        return Err(format!(
+            "`--flash-ms` must be between {MIN_FLASH_DURATION_MS} and {MAX_FLASH_DURATION_MS}, got {val}"
+        ));
+    }
+    Ok(val)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,7 +252,7 @@ mod tests {
             action,
             CliAction::Run(LaunchOptions {
                 url: None,
-                title: "Emo".to_string(),
+                title: "emo".to_string(),
                 width: 1180,
                 height: 780,
                 smoke_exit_ms: None,
@@ -237,5 +317,72 @@ mod tests {
         assert!(parse_args(["emo-desktop", "--title", "   "]).is_err());
         assert!(parse_args(["emo-desktop", "--unknown"]).is_err());
         assert!(parse_args(["emo-desktop", "--url"]).is_err());
+        assert!(parse_args(["emo-desktop", "--flashes", "2"]).is_err());
+        assert!(parse_args(["emo-desktop", "--flash-rect", "10,10,0,50"]).is_err());
+        assert!(
+            parse_args([
+                "emo-desktop",
+                "--flash-rect",
+                "10,10,50,50",
+                "--flashes",
+                "0"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args([
+                "emo-desktop",
+                "--flash-rect",
+                "10,10,50,50",
+                "--flash-ms",
+                "50"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parses_flash_rect_cli_mode_with_defaults_and_overrides() {
+        let minimal = parse_args(["emo-desktop", "--flash-rect", "120,120,360,72"])
+            .expect("parse minimal flash-rect");
+        assert_eq!(
+            minimal,
+            CliAction::FlashOverlay(FlashRequest {
+                rect: ScreenRect {
+                    x: 120.0,
+                    y: 120.0,
+                    width: 360.0,
+                    height: 72.0,
+                },
+                label: None,
+                flashes: DEFAULT_FLASH_COUNT,
+                duration_ms: DEFAULT_FLASH_DURATION_MS,
+            })
+        );
+
+        let full = parse_args([
+            "emo-desktop",
+            "--flash-rect=100,200,320,64",
+            "--flash-label",
+            "WeChat · 已接管",
+            "--flashes=2",
+            "--flash-ms",
+            "400",
+        ])
+        .expect("parse full flash-rect");
+        assert_eq!(
+            full,
+            CliAction::FlashOverlay(FlashRequest {
+                rect: ScreenRect {
+                    x: 100.0,
+                    y: 200.0,
+                    width: 320.0,
+                    height: 64.0,
+                },
+                label: Some("WeChat · 已接管".to_string()),
+                flashes: 2,
+                duration_ms: 400,
+            })
+        );
     }
 }

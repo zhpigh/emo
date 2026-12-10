@@ -88,4 +88,10 @@ impl WeChatDesktopBackend for WindowsWeChatBackend {
             "Windows UIA WeChat backend seam is stubbed".into(),
         ))
     }
+
+    fn activate_for_locate(&self) -> Result<DesktopReadiness, DesktopError> {
+        Err(DesktopError::UnsupportedPlatform(
+            "Windows UIA WeChat backend seam is stubbed".into(),
+        ))
+    }
 }

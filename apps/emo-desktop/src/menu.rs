@@ -18,7 +18,7 @@ pub struct MacMenu {
 
 pub fn install_macos_menu(proxy: EventLoopProxy<UserEvent>) -> Result<MacMenu, String> {
     let quit_item = MenuItem::new(
-        "Quit Emo",
+        "Quit emo",
         true,
         Some(Accelerator::new(Some(Modifiers::META), Code::KeyQ)),
     );
@@ -32,19 +32,19 @@ pub fn install_macos_menu(proxy: EventLoopProxy<UserEvent>) -> Result<MacMenu, S
     let close_id: MenuId = close_item.id().clone();
 
     let about_meta = AboutMetadata {
-        name: Some("Emo".to_string()),
+        name: Some("emo".to_string()),
         version: Some(env!("CARGO_PKG_VERSION").to_string()),
         comments: Some("Local-first, zero-message-storage AI messaging plane".to_string()),
         ..Default::default()
     };
 
     let app_menu = Submenu::with_items(
-        "Emo",
+        "emo",
         true,
         &[
-            &PredefinedMenuItem::about(Some("About Emo"), Some(about_meta)),
+            &PredefinedMenuItem::about(Some("About emo"), Some(about_meta)),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::hide(Some("Hide Emo")),
+            &PredefinedMenuItem::hide(Some("Hide emo")),
             &PredefinedMenuItem::hide_others(Some("Hide Others")),
             &PredefinedMenuItem::show_all(Some("Show All")),
             &PredefinedMenuItem::separator(),

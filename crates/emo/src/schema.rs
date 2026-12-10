@@ -32,6 +32,11 @@ pub fn build_schema() -> Value {
             "schema": "emo schema",
             "setup": "emo setup [--dry-run] [--home-dir <path>]",
             "pair": "emo pair [--endpoint <url>] [--relay <url>] [--name <label>] [--ttl-secs <u64>] [--json]",
+            "responder_get": "emo responder get [--channel <c> --conversation <conv> --contact <id> --group <id>]",
+            "responder_set_global": "emo responder set-global --harness <h> --model <m> [--policy require-approval|auto-reply|manual-only] [--max-turns <n>]",
+            "responder_set_target": "emo responder set-target --scope conversation|contact|group --channel <c> --target <id> --harness <h> --model <m> [--policy ...]",
+            "responder_clear_target": "emo responder clear-target --scope conversation|contact|group --channel <c> --target <id>",
+            "responder_list": "emo responder list [--channel <c>]",
             "rsi_bench": "emo rsi bench [--budget-binary-mib <f64>] [--budget-startup-ms <f64>] [--budget-rss-mib <f64>] [--budget-batch-ms <f64>]"
         },
         "batch": {
@@ -230,15 +235,18 @@ fn ipc_core_command_schemas() -> Value {
         },
         {
             "cmd": "prepare_send",
-            "actor_requirement": "assigned_agent_or_human",
-            "description": "Stage an outbound message pending explicit single-use human approval.",
+            "aliases": ["send", "auto_reply"],
+            "actor_requirement": "assigned_agent_or_human_or_configured_responder",
+            "description": "Stage an outbound message pending explicit single-use human approval (or auto-dispatch directly when the target resolves to AutoReply for the matching AI harness and passes the anti-loop circuit breaker; fails closed on ManualOnly).",
             "fields": {
                 "channel": { "type": "string", "required": true },
                 "target": { "type": "string", "required": true },
                 "text": { "type": "string", "required": true },
                 "reply_to": { "type": "string", "optional": true },
                 "session_id": { "type": "string", "optional": true },
-                "ttl_ms": { "type": "integer", "optional": true }
+                "ttl_ms": { "type": "integer", "optional": true },
+                "contact_id": { "type": "string", "optional": true },
+                "group_id": { "type": "string", "optional": true }
             }
         },
         {
@@ -547,6 +555,60 @@ fn ipc_management_and_stage3_schemas() -> Value {
                 "approval_id": { "type": "string", "optional": true },
                 "error_code": { "type": "string", "optional": true }
             }
+        },
+        {
+            "cmd": "responder_get",
+            "actor_requirement": "any",
+            "description": "Resolve effective cascading AI responder (Conversation > Group/Contact > Global) and policy for a target.",
+            "fields": {
+                "channel": { "type": "string", "optional": true },
+                "conversation_id": { "type": "string", "optional": true },
+                "contact_id": { "type": "string", "optional": true },
+                "group_id": { "type": "string", "optional": true }
+            }
+        },
+        {
+            "cmd": "responder_set_global",
+            "actor_requirement": "any",
+            "description": "Set the global default AI responder harness, model, reply policy, and max_auto_turns_per_min.",
+            "fields": {
+                "harness": { "type": "string", "required": true },
+                "model": { "type": "string", "required": true },
+                "policy": { "type": "string", "enum": ["require_approval", "auto_reply", "manual_only"], "optional": true, "default": "require_approval" },
+                "max_auto_turns_per_min": { "type": "integer", "optional": true, "default": 6 }
+            }
+        },
+        {
+            "cmd": "responder_set_target",
+            "actor_requirement": "any",
+            "description": "Set a per-conversation, per-contact, or per-group AI responder override.",
+            "fields": {
+                "scope": { "type": "string", "enum": ["contact", "group", "conversation"], "required": true },
+                "channel": { "type": "string", "required": true },
+                "target_id": { "type": "string", "required": true },
+                "harness": { "type": "string", "required": true },
+                "model": { "type": "string", "required": true },
+                "policy": { "type": "string", "enum": ["require_approval", "auto_reply", "manual_only"], "optional": true, "default": "require_approval" },
+                "max_auto_turns_per_min": { "type": "integer", "optional": true, "default": 6 }
+            }
+        },
+        {
+            "cmd": "responder_clear_target",
+            "actor_requirement": "any",
+            "description": "Remove a per-target AI responder override so it inherits the global rule.",
+            "fields": {
+                "scope": { "type": "string", "enum": ["contact", "group", "conversation"], "required": true },
+                "channel": { "type": "string", "required": true },
+                "target_id": { "type": "string", "required": true }
+            }
+        },
+        {
+            "cmd": "responder_list",
+            "actor_requirement": "any",
+            "description": "List all configured global and per-target AI responder rules.",
+            "fields": {
+                "channel": { "type": "string", "optional": true }
+            }
         }
     ])
 }
@@ -660,6 +722,11 @@ mod tests {
             "cancel_goal",
             "claim_goal_step",
             "report_step_receipt",
+            "responder_get",
+            "responder_set_global",
+            "responder_set_target",
+            "responder_clear_target",
+            "responder_list",
         ]
         .into_iter()
         .collect();

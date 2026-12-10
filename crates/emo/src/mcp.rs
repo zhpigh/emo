@@ -3,7 +3,10 @@
 //! server-side by `emo-daemon`.
 
 use emo_daemon::{EmoHome, IpcClient};
-use emo_proto::{Actor, GoalState, IpcCommand, PluginConversationKind, ReceiptStatus, Visibility};
+use emo_proto::{
+    Actor, GoalState, IpcCommand, PluginConversationKind, ReceiptStatus, ResponderPolicy,
+    ResponderScope, Visibility,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -175,6 +178,8 @@ async fn dispatch_tool(
                 reply_to: opt_str(&args, "reply_to"),
                 session_id: opt_str(&args, "session_id"),
                 ttl_ms: args.get("ttl_ms").and_then(Value::as_u64),
+                contact_id: opt_str(&args, "contact_id"),
+                group_id: opt_str(&args, "group_id"),
             }
         }
         "list_sessions" => IpcCommand::ListSessions,
@@ -328,6 +333,76 @@ async fn dispatch_tool(
                 approved: false,
             }
         }
+        "get_responder_config" => IpcCommand::ResponderGet {
+            channel: opt_str(&args, "channel"),
+            conversation_id: opt_str(&args, "conversation_id"),
+            contact_id: opt_str(&args, "contact_id"),
+            group_id: opt_str(&args, "group_id"),
+        },
+        "set_responder_config" => {
+            let scope_raw = opt_str(&args, "scope").unwrap_or_else(|| "global".to_string());
+            let scope = ResponderScope::parse(&scope_raw).ok_or_else(|| {
+                (
+                    "invalid_input".into(),
+                    format!("invalid responder scope: {scope_raw}"),
+                )
+            })?;
+            let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+            if clear {
+                if scope == ResponderScope::Global {
+                    return Err((
+                        "invalid_input".into(),
+                        "cannot clear global scope; specify conversation, contact, or group".into(),
+                    ));
+                }
+                let channel = req_str(&args, "channel")?;
+                let target_id = req_str(&args, "target_id")?;
+                IpcCommand::ResponderClearTarget {
+                    scope,
+                    channel,
+                    target_id,
+                }
+            } else {
+                let harness = req_str(&args, "harness")?;
+                let model = opt_str(&args, "model").unwrap_or_default();
+                let policy = match opt_str(&args, "policy") {
+                    None => ResponderPolicy::RequireApproval,
+                    Some(raw) => ResponderPolicy::parse(&raw).ok_or_else(|| {
+                        (
+                            "invalid_input".into(),
+                            format!("invalid responder policy: {raw}"),
+                        )
+                    })?,
+                };
+                let max_auto_turns_per_min = args
+                    .get("max_auto_turns_per_min")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32);
+                if scope == ResponderScope::Global {
+                    IpcCommand::ResponderSetGlobal {
+                        harness,
+                        model,
+                        policy,
+                        max_auto_turns_per_min,
+                    }
+                } else {
+                    let channel = req_str(&args, "channel")?;
+                    let target_id = req_str(&args, "target_id")?;
+                    IpcCommand::ResponderSetTarget {
+                        scope,
+                        channel,
+                        target_id,
+                        harness,
+                        model,
+                        policy,
+                        max_auto_turns_per_min,
+                    }
+                }
+            }
+        }
+        "list_responder_rules" => IpcCommand::ResponderList {
+            channel: opt_str(&args, "channel"),
+        },
         _ => {
             return Err(("unknown_tool".into(), format!("unknown tool: {name}")));
         }
@@ -493,7 +568,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "prepare_send",
-            "description": "Stage an outbound message pending explicit single-use human approval.",
+            "description": "Stage an outbound message pending explicit single-use human approval (or auto-dispatch directly when the target resolves to AutoReply for this harness and passes the anti-loop circuit breaker).",
             "inputSchema": {
                 "type": "object",
                 "required": ["channel", "target", "text"],
@@ -503,7 +578,9 @@ fn tool_definitions() -> Value {
                     "text": { "type": "string" },
                     "reply_to": { "type": "string" },
                     "session_id": { "type": "string" },
-                    "ttl_ms": { "type": "integer", "minimum": 1000, "maximum": 1800000 }
+                    "ttl_ms": { "type": "integer", "minimum": 1000, "maximum": 1800000 },
+                    "contact_id": { "type": "string" },
+                    "group_id": { "type": "string" }
                 },
                 "additionalProperties": false
             }
@@ -661,6 +738,49 @@ fn tool_definitions() -> Value {
                     "channel": { "type": "string" },
                     "action": { "type": "string" },
                     "params": { "type": "object" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "get_responder_config",
+            "description": "Resolve the effective cascading AI responder (Conversation > Group/Contact > Global) and policy for a target.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string" },
+                    "conversation_id": { "type": "string" },
+                    "contact_id": { "type": "string" },
+                    "group_id": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "set_responder_config",
+            "description": "Set or clear a global or per-target (conversation/contact/group) cascading AI responder rule (harness, model, policy, max_auto_turns_per_min).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "enum": ["global", "contact", "group", "conversation"] },
+                    "channel": { "type": "string" },
+                    "target_id": { "type": "string" },
+                    "harness": { "type": "string" },
+                    "model": { "type": "string" },
+                    "policy": { "type": "string", "enum": ["require_approval", "auto_reply", "manual_only"] },
+                    "max_auto_turns_per_min": { "type": "integer", "minimum": 0, "maximum": 60 },
+                    "clear": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_responder_rules",
+            "description": "List all configured cascading AI responder rules (global default and per-target overrides).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string" }
                 },
                 "additionalProperties": false
             }

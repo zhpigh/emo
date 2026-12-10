@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     Actor, GoalBudget, GoalState, GoalStepSpec, PROTOCOL_VERSION, PluginConversationKind,
-    ReceiptStatus, Visibility,
+    ReceiptStatus, ResponderPolicy, ResponderScope, Visibility,
 };
 
 /// Authenticated IPC request sent by stateless clients (`emo`, `emo mcp`, `emo ui`)
@@ -99,6 +99,7 @@ pub enum IpcCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
+    #[serde(alias = "send", alias = "auto_reply")]
     PrepareSend {
         channel: String,
         target: String,
@@ -109,6 +110,10 @@ pub enum IpcCommand {
         session_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ttl_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contact_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_id: Option<String>,
     },
     ListApprovals {
         #[serde(default)]
@@ -299,6 +304,44 @@ pub enum IpcCommand {
         approval_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error_code: Option<String>,
+    },
+    ResponderGet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contact_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_id: Option<String>,
+    },
+    ResponderSetGlobal {
+        harness: String,
+        model: String,
+        #[serde(default)]
+        policy: ResponderPolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_auto_turns_per_min: Option<u32>,
+    },
+    ResponderSetTarget {
+        scope: ResponderScope,
+        channel: String,
+        target_id: String,
+        harness: String,
+        model: String,
+        #[serde(default)]
+        policy: ResponderPolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_auto_turns_per_min: Option<u32>,
+    },
+    ResponderClearTarget {
+        scope: ResponderScope,
+        channel: String,
+        target_id: String,
+    },
+    ResponderList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
     },
 }
 

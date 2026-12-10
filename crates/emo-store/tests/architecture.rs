@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use emo_proto::{
     ApprovalMetadata, ApprovalState, DeliveryStatus, Envelope, Goal, GoalBudget, GoalState,
-    GoalStep, Handoff, MessageKind, PluginConversationKind, ReceiptStatus, RosterEntry,
-    RosterSource, Session, SessionState, StepReceipt, StepState, Visibility,
+    GoalStep, Handoff, MessageKind, PluginConversationKind, ReceiptStatus, ResponderPolicy,
+    ResponderRule, ResponderScope, RosterEntry, RosterSource, Session, SessionState, StepReceipt,
+    StepState, Visibility,
 };
 use emo_store::{
     APPROVAL_FACT_COLUMNS, FactStore, GOAL_FACT_COLUMNS, GOAL_STEP_FACT_COLUMNS,
-    HANDOFF_FACT_COLUMNS, ROSTER_FACT_COLUMNS, SESSION_FACT_COLUMNS, STEP_RECEIPT_FACT_COLUMNS,
-    TASK_FACT_COLUMNS,
+    HANDOFF_FACT_COLUMNS, RESPONDER_RULE_COLUMNS, ROSTER_FACT_COLUMNS, SESSION_FACT_COLUMNS,
+    STEP_RECEIPT_FACT_COLUMNS, TASK_FACT_COLUMNS,
 };
 
 #[test]
@@ -29,6 +30,10 @@ fn persisted_schema_matches_exact_metadata_only_allowlist() {
         (
             "handoff_facts",
             HANDOFF_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "responder_rules",
+            RESPONDER_RULE_COLUMNS.iter().copied().collect(),
         ),
         (
             "roster_facts",
@@ -120,6 +125,14 @@ fn proto_metadata_structs_have_no_body_fields() {
         (
             "RegisteredActor",
             include_str!("../../emo-proto/src/dispatch.rs"),
+        ),
+        (
+            "ResponderRule",
+            include_str!("../../emo-proto/src/responder.rs"),
+        ),
+        (
+            "EffectiveResponder",
+            include_str!("../../emo-proto/src/responder.rs"),
         ),
     ] {
         let marker = format!("pub struct {name} {{");
@@ -311,6 +324,20 @@ fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
         store.upsert_roster_entry(&roster_entry).unwrap();
         let loaded = store.load_roster_entries().unwrap();
         assert_eq!(loaded, vec![roster_entry]);
+
+        let responder_rule = ResponderRule {
+            scope: ResponderScope::Conversation,
+            channel: Some("codex".into()),
+            target_id: Some("conv_1".into()),
+            harness: "gemini".into(),
+            model: "gemini-2.5-pro".into(),
+            policy: ResponderPolicy::AutoReply,
+            max_auto_turns_per_min: 6,
+            updated_at_ms: 1_700_000_003_000,
+        };
+        store.upsert_responder_rule(&responder_rule).unwrap();
+        let loaded_rules = store.load_responder_rules().unwrap();
+        assert_eq!(loaded_rules, vec![responder_rule]);
         store.checkpoint_truncate().unwrap();
     }
 

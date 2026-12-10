@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build and assemble the standalone macOS Emo.app bundle from apps/emo-desktop.
+# Build and assemble the standalone macOS emo.app bundle from apps/emo-desktop.
 # Portable macOS /bin/bash 3.2 safe (zero bash arrays).
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
@@ -9,7 +9,7 @@ REPO_ROOT="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)"
 APP_CRATE_DIR="${REPO_ROOT}/apps/emo-desktop"
 
 OUT_DIR="${REPO_ROOT}/target/dist"
-APP_NAME="Emo.app"
+APP_NAME="emo.app"
 EMO_BIN=""
 BUNDLE_EMO=1
 SKIP_BUILD=0
@@ -21,14 +21,14 @@ usage() {
   cat <<'EOF'
 Usage: scripts/package-desktop-app.sh [OPTIONS]
 
-Build apps/emo-desktop (release) and assemble a standalone macOS Emo.app bundle.
+Build apps/emo-desktop (release) and assemble a standalone macOS emo.app bundle.
 
 Options:
-  --out-dir <dir>       Output directory for Emo.app (default: target/dist)
+  --out-dir <dir>       Output directory for emo.app (default: target/dist)
   --emo-bin <path>      Explicit path to emo CLI binary to bundle into Contents/MacOS/emo
   --no-bundle-emo       Do not copy sibling emo CLI binary into Contents/MacOS/emo
   --skip-build          Skip cargo build; require prebuilt apps/emo-desktop/target/release/emo-desktop
-  --install             Atomically install the built Emo.app into ~/Applications/Emo.app
+  --install             Atomically install the built emo.app into ~/Applications/emo.app
   --install-dir <dir>   Override destination directory for --install (default: ~/Applications)
   -h, --help            Show this help
 EOF
@@ -327,7 +327,7 @@ cat > "${STAGING_APP}/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>Emo</string>
+  <string>emo</string>
   <key>CFBundleExecutable</key>
   <string>emo-desktop</string>
   <key>CFBundleIconFile</key>
@@ -337,7 +337,7 @@ cat > "${STAGING_APP}/Contents/Info.plist" <<EOF
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Emo</string>
+  <string>emo</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -376,14 +376,19 @@ printf '    Bundle disk:  %s KiB\n' "${BUNDLE_KB}"
 if [ "${DO_INSTALL}" -eq 1 ]; then
   mkdir -p "${INSTALL_DIR}"
   INSTALL_TARGET="${INSTALL_DIR}/${APP_NAME}"
+  LEGACY_TARGET="${INSTALL_DIR}/Emo.app"
   INSTALL_STAGE="${INSTALL_DIR}/.${APP_NAME}.staging.$$"
   INSTALL_BACKUP="${INSTALL_DIR}/.${APP_NAME}.old.$$"
-  rm -rf "${INSTALL_STAGE}" "${INSTALL_BACKUP}"
+  LEGACY_BACKUP="${INSTALL_DIR}/.Emo.app.old.$$"
+  rm -rf "${INSTALL_STAGE}" "${INSTALL_BACKUP}" "${LEGACY_BACKUP}"
   cp -R "${FINAL_APP}" "${INSTALL_STAGE}"
   if [ -e "${INSTALL_TARGET}" ]; then
     mv "${INSTALL_TARGET}" "${INSTALL_BACKUP}"
   fi
+  if [ -e "${LEGACY_TARGET}" ]; then
+    mv "${LEGACY_TARGET}" "${LEGACY_BACKUP}"
+  fi
   mv "${INSTALL_STAGE}" "${INSTALL_TARGET}"
-  rm -rf "${INSTALL_BACKUP}"
+  rm -rf "${INSTALL_BACKUP}" "${LEGACY_BACKUP}"
   printf '==> Installed atomically to %s\n' "${INSTALL_TARGET}"
 fi

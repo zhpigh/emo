@@ -696,3 +696,25 @@ int32_t emo_wx_clipboard_restore(const char *prev_text) {
         return 0;
     }
 }
+
+// Explicitly activate/raise WeChat.app ONLY when requested by user-initiated `locate_target`.
+// NEVER called during background polling, reading, or silent auto-launch.
+int32_t emo_wx_activate_app(int32_t pid) {
+    @autoreleasepool {
+        NSRunningApplication *app = nil;
+        if (pid > 0) {
+            app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+        }
+        if (!app) {
+            NSArray<NSRunningApplication *> *apps =
+                [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.tencent.xinWeChat"];
+            app = apps.firstObject;
+        }
+        if (!app) {
+            return -1;
+        }
+        [app unhide];
+        BOOL ok = [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+        return ok ? 0 : -2;
+    }
+}

@@ -162,6 +162,13 @@ fn manifest_declares_all_mandatory_desktop_capabilities_and_extension_actions() 
         .find(|a| a.name == "miniprogram_open")
         .expect("miniprogram_open action");
     assert!(mp.requires_approval);
+
+    let locate = manifest
+        .actions
+        .iter()
+        .find(|a| a.name == "locate_target")
+        .expect("locate_target action");
+    assert!(!locate.requires_approval);
 }
 
 #[tokio::test]
@@ -208,7 +215,12 @@ async fn desktop_mock_full_protocol_e2e_capabilities_actions_and_zero_disk_leaka
             ] {
                 assert!(capabilities.iter().any(|c| c == cap));
             }
-            assert_eq!(actions.len(), 3);
+            assert_eq!(actions.len(), 4);
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| a.name == "locate_target" && !a.requires_approval)
+            );
         }
         other => panic!("expected Hello, got {other:?}"),
     }
@@ -418,6 +430,71 @@ async fn desktop_mock_full_protocol_e2e_capabilities_actions_and_zero_disk_leaka
         PluginToHost::ActionResult { ok, data, .. } => {
             assert!(ok);
             assert_eq!(data.unwrap()["opened"], true);
+        }
+        _ => unreachable!(),
+    }
+
+    // 7b. Extension Action: locate_target (exact row match + graceful window fallback)
+    proc.send(&HostToPlugin::InvokeAction {
+        request_id: "act_locate_row".into(),
+        action: "locate_target".into(),
+        params: json!({
+            "target_kind": "conversation",
+            "target_id": alice_conv_id.clone(),
+            "display_name": "Alice"
+        }),
+    })
+    .await;
+    let act_loc_row = proc
+        .recv_until(
+            Duration::from_secs(5),
+            |f| matches!(f, PluginToHost::ActionResult { request_id, .. } if request_id == "act_locate_row"),
+        )
+        .await;
+    match act_loc_row {
+        PluginToHost::ActionResult { ok, data, .. } => {
+            assert!(ok);
+            let d = data.unwrap();
+            assert_eq!(d["located"], true);
+            assert_eq!(d["precision"], "row");
+            assert_eq!(d["app"], "WeChat");
+            let rect = &d["rect"];
+            assert!(rect["x"].as_f64().unwrap() >= 100.0);
+            assert!(rect["y"].as_f64().unwrap() >= 80.0);
+            assert!(rect["width"].as_f64().unwrap() > 100.0);
+            assert!(rect["width"].as_f64().unwrap() < 400.0);
+            assert!(rect["height"].as_f64().unwrap() > 25.0);
+            assert!(rect["height"].as_f64().unwrap() < 120.0);
+        }
+        _ => unreachable!(),
+    }
+
+    proc.send(&HostToPlugin::InvokeAction {
+        request_id: "act_locate_window".into(),
+        action: "locate_target".into(),
+        params: json!({
+            "target_kind": "contact",
+            "display_name": "Carol"
+        }),
+    })
+    .await;
+    let act_loc_win = proc
+        .recv_until(
+            Duration::from_secs(5),
+            |f| matches!(f, PluginToHost::ActionResult { request_id, .. } if request_id == "act_locate_window"),
+        )
+        .await;
+    match act_loc_win {
+        PluginToHost::ActionResult { ok, data, .. } => {
+            assert!(ok);
+            let d = data.unwrap();
+            assert_eq!(d["located"], true);
+            assert_eq!(d["precision"], "window");
+            assert_eq!(d["app"], "WeChat");
+            assert_eq!(d["rect"]["x"], 100.0);
+            assert_eq!(d["rect"]["y"], 80.0);
+            assert_eq!(d["rect"]["width"], 944.0);
+            assert_eq!(d["rect"]["height"], 618.0);
         }
         _ => unreachable!(),
     }

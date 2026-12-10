@@ -58,11 +58,36 @@ pub fn build_init_script(platform: &str, native_titlebar: bool, version: &str) -
     format!(
         r#"(function () {{
   try {{
+    function flashRect(rect, label, opts) {{
+      if (!rect || typeof rect !== "object") return false;
+      if (!window.ipc || typeof window.ipc.postMessage !== "function") return false;
+      var payload = {{
+        type: "flash_rect",
+        rect: {{
+          x: Number(rect.x),
+          y: Number(rect.y),
+          width: Number(rect.width != null ? rect.width : rect.w),
+          height: Number(rect.height != null ? rect.height : rect.h)
+        }}
+      }};
+      if (typeof label === "string" && label.trim()) {{
+        payload.label = label.trim();
+      }}
+      if (opts && typeof opts === "object") {{
+        if (opts.flashes != null) payload.flashes = Number(opts.flashes);
+        if (opts.duration_ms != null) payload.duration_ms = Number(opts.duration_ms);
+        else if (opts.flash_ms != null) payload.duration_ms = Number(opts.flash_ms);
+      }}
+      window.ipc.postMessage(JSON.stringify(payload));
+      return true;
+    }}
+
     Object.defineProperty(window, "__EMO_DESKTOP__", {{
       value: Object.freeze({{
         platform: "{platform}",
         nativeTitlebar: {native_titlebar},
-        version: "{version}"
+        version: "{version}",
+        flashRect: flashRect
       }}),
       writable: false,
       configurable: false
@@ -104,6 +129,9 @@ mod tests {
         assert!(js.contains("window, \"__EMO_DESKTOP__\""));
         assert!(js.contains("platform: \"macos\""));
         assert!(js.contains("nativeTitlebar: true"));
+        assert!(js.contains("flashRect: flashRect"));
+        assert!(js.contains("type: \"flash_rect\""));
+        assert!(js.contains("window.ipc.postMessage"));
         assert!(js.contains("emo-desktop-macos"));
         assert!(js.contains("padding-top: 38px;"));
         assert!(js.contains("grid-template-columns: 76px 332px 1fr;"));

@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 use emo_core::{constant_time_eq, generate_hex_token};
 use emo_daemon::{EmoHome, IpcClient};
-use emo_proto::{Actor, GoalBudget, GoalStepSpec, IpcCommand, PluginConversationKind, Visibility};
+use emo_proto::{
+    Actor, GoalBudget, GoalStepSpec, IpcCommand, PluginConversationKind, ResponderPolicy,
+    ResponderScope, Visibility,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -217,6 +220,21 @@ async fn handle_http(
                 .await
                 .map(|v| v["roster"].clone())
                 .unwrap_or_else(|_| json!([]));
+            let responder_rules = client
+                .call(IpcCommand::ResponderList { channel: None })
+                .await
+                .map(|v| v["rules"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let responder_global = client
+                .call(IpcCommand::ResponderGet {
+                    channel: None,
+                    conversation_id: None,
+                    contact_id: None,
+                    group_id: None,
+                })
+                .await
+                .map(|v| v["effective"].clone())
+                .unwrap_or_else(|_| json!({}));
             let rsi = crate::rsi::collect_live_rsi_health(home, &daemon);
             write_json(
                 &mut write_half,
@@ -233,7 +251,9 @@ async fn handle_http(
                     "approvals": approvals,
                     "goals": goals,
                     "actors": actors,
-                    "roster": roster
+                    "roster": roster,
+                    "responder_rules": responder_rules,
+                    "responder_global": responder_global
                 }),
             )
             .await
@@ -613,6 +633,130 @@ async fn handle_http(
             )
             .await
         }
+        ("POST", "/api/locate") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(channel) = req_body
+                .get("channel")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing channel"}))
+                    .await;
+            };
+            let target_kind = req_body
+                .get("target_kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("conversation");
+            let target_id = req_body
+                .get("target_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let display_name = req_body
+                .get("display_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if target_id.is_none() && display_name.is_none() {
+                return write_json(
+                    &mut write_half,
+                    400,
+                    &json!({"error": "missing target_id or display_name"}),
+                )
+                .await;
+            }
+
+            let mut params = serde_json::Map::new();
+            params.insert("target_kind".into(), json!(target_kind));
+            if let Some(tid) = target_id {
+                params.insert("target_id".into(), json!(tid));
+            }
+            if let Some(name) = display_name {
+                params.insert("display_name".into(), json!(name));
+            }
+
+            match client
+                .call(IpcCommand::InvokePluginAction {
+                    channel: channel.to_string(),
+                    action: "locate_target".to_string(),
+                    params: Value::Object(params),
+                    approved: false,
+                })
+                .await
+            {
+                Ok(resp) => {
+                    let data = resp.get("data").unwrap_or(&resp);
+                    let located = data.get("located").and_then(Value::as_bool).unwrap_or(true);
+                    let precision = data.get("precision").cloned().unwrap_or(Value::Null);
+                    let app = data.get("app").cloned().unwrap_or(Value::Null);
+                    let rect = data.get("rect").cloned().unwrap_or(Value::Null);
+                    let message = data
+                        .get("message")
+                        .or_else(|| data.get("detail"))
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| {
+                            if located {
+                                if let Some(app_name) = app.as_str() {
+                                    format!("已在 {app_name} 中定位并高亮")
+                                } else {
+                                    "已在原应用中定位并高亮".to_string()
+                                }
+                            } else {
+                                format!("未能在 {channel} 中定位目标")
+                            }
+                        });
+                    write_json(
+                        &mut write_half,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "located": located,
+                            "precision": precision,
+                            "app": app,
+                            "rect": rect,
+                            "message": message
+                        }),
+                    )
+                    .await
+                }
+                Err(emo_daemon::DaemonError::Ipc { code, message }) => {
+                    let unsupported = code == "not_found"
+                        || message.contains("does not declare extension action")
+                        || message.contains("has no active plugin");
+                    let user_msg = if unsupported {
+                        format!("当前渠道（{channel}）暂不支持在原应用中定位并高亮")
+                    } else {
+                        message
+                    };
+                    write_json(
+                        &mut write_half,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "located": false,
+                            "precision": Value::Null,
+                            "app": Value::Null,
+                            "rect": Value::Null,
+                            "message": user_msg
+                        }),
+                    )
+                    .await
+                }
+                Err(err) => {
+                    write_json(&mut write_half, 502, &json!({"error": err.to_string()})).await
+                }
+            }
+        }
 
         // ---- Conversations, Contacts, On-Demand History & Compose ----
         ("GET", "/api/contacts") => {
@@ -716,6 +860,16 @@ async fn handle_http(
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
             let ttl_ms = req_body.get("ttl_ms").and_then(Value::as_u64);
+            let contact_id = req_body
+                .get("contact_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let group_id = req_body
+                .get("group_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
             forward_ipc(
                 &mut write_half,
                 client,
@@ -726,6 +880,8 @@ async fn handle_http(
                     reply_to,
                     session_id,
                     ttl_ms,
+                    contact_id,
+                    group_id,
                 },
             )
             .await
@@ -954,6 +1110,226 @@ async fn handle_http(
                     .trim_end_matches("/cancel"),
             );
             forward_ipc(&mut write_half, client, IpcCommand::CancelGoal { goal_id }).await
+        }
+
+        // ---- Two-Level Cascading AI Responder Configuration ----
+        ("GET", "/api/responder") => {
+            let channel = query_params
+                .get("channel")
+                .cloned()
+                .filter(|s| !s.is_empty());
+            let conversation_id = query_params
+                .get("conversation_id")
+                .or_else(|| query_params.get("conversation"))
+                .cloned()
+                .filter(|s| !s.is_empty());
+            let contact_id = query_params
+                .get("contact_id")
+                .or_else(|| query_params.get("contact"))
+                .cloned()
+                .filter(|s| !s.is_empty());
+            let group_id = query_params
+                .get("group_id")
+                .or_else(|| query_params.get("group"))
+                .cloned()
+                .filter(|s| !s.is_empty());
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::ResponderGet {
+                    channel,
+                    conversation_id,
+                    contact_id,
+                    group_id,
+                },
+            )
+            .await
+        }
+        ("GET", "/api/responder/rules") => {
+            let channel = query_params
+                .get("channel")
+                .cloned()
+                .filter(|s| !s.is_empty());
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::ResponderList { channel },
+            )
+            .await
+        }
+        ("POST", "/api/responder/global") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let harness = req_body
+                .get("harness")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let model = req_body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let policy = match req_body.get("policy").and_then(Value::as_str) {
+                None => ResponderPolicy::RequireApproval,
+                Some(raw) => match ResponderPolicy::parse(raw) {
+                    Some(p) => p,
+                    None => {
+                        return write_json(
+                            &mut write_half,
+                            400,
+                            &json!({"error": format!("invalid policy: {raw}")}),
+                        )
+                        .await;
+                    }
+                },
+            };
+            let max_auto_turns_per_min = req_body
+                .get("max_auto_turns_per_min")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::ResponderSetGlobal {
+                    harness,
+                    model,
+                    policy,
+                    max_auto_turns_per_min,
+                },
+            )
+            .await
+        }
+        ("POST", "/api/responder/target") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(scope) = req_body
+                .get("scope")
+                .and_then(Value::as_str)
+                .and_then(ResponderScope::parse)
+            else {
+                return write_json(
+                    &mut write_half,
+                    400,
+                    &json!({"error": "invalid or missing scope (conversation|contact|group)"}),
+                )
+                .await;
+            };
+            let Some(channel) = req_body
+                .get("channel")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing channel"}))
+                    .await;
+            };
+            let Some(target_id) = req_body
+                .get("target_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing target_id"}))
+                    .await;
+            };
+            let harness = req_body
+                .get("harness")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let model = req_body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let policy = match req_body.get("policy").and_then(Value::as_str) {
+                None => ResponderPolicy::RequireApproval,
+                Some(raw) => match ResponderPolicy::parse(raw) {
+                    Some(p) => p,
+                    None => {
+                        return write_json(
+                            &mut write_half,
+                            400,
+                            &json!({"error": format!("invalid policy: {raw}")}),
+                        )
+                        .await;
+                    }
+                },
+            };
+            let max_auto_turns_per_min = req_body
+                .get("max_auto_turns_per_min")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::ResponderSetTarget {
+                    scope,
+                    channel: channel.to_string(),
+                    target_id: target_id.to_string(),
+                    harness,
+                    model,
+                    policy,
+                    max_auto_turns_per_min,
+                },
+            )
+            .await
+        }
+        ("POST", "/api/responder/clear") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(scope) = req_body
+                .get("scope")
+                .and_then(Value::as_str)
+                .and_then(ResponderScope::parse)
+            else {
+                return write_json(
+                    &mut write_half,
+                    400,
+                    &json!({"error": "invalid or missing scope (conversation|contact|group)"}),
+                )
+                .await;
+            };
+            let Some(channel) = req_body
+                .get("channel")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing channel"}))
+                    .await;
+            };
+            let Some(target_id) = req_body
+                .get("target_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing target_id"}))
+                    .await;
+            };
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::ResponderClearTarget {
+                    scope,
+                    channel: channel.to_string(),
+                    target_id: target_id.to_string(),
+                },
+            )
+            .await
         }
 
         _ => write_json(&mut write_half, 404, &json!({"error": "not found"})).await,

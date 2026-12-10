@@ -16,9 +16,10 @@ use std::collections::BTreeSet;
 use emo_proto::{PluginContactKind, PluginConversationKind};
 
 use crate::desktop::{
-    BubbleBg, DesktopSnapshot, MomentsPost, OcrBox, ParsedChatPane, ParsedContact,
-    ParsedConversation, ParsedMessage, ParsedWindow, contact_id_for_name,
-    conversation_id_for_title, short_content_hash, strip_group_count_suffix,
+    BubbleBg, DesktopReadiness, DesktopSnapshot, MomentsPost, OcrBox, ParsedChatPane,
+    ParsedContact, ParsedConversation, ParsedMessage, ParsedWindow, ScreenRect,
+    contact_id_for_name, conversation_id_for_title, header_matches_target, normalize_title,
+    short_content_hash, strip_group_count_suffix,
 };
 
 const SIDEBAR_MAX_X: f64 = 0.068;
@@ -49,6 +50,116 @@ pub fn parse_window_snapshot(snapshot: &DesktopSnapshot) -> ParsedWindow {
         conversations,
         contacts,
         active_chat,
+    }
+}
+
+/// Locate a target conversation, contact, or group row inside a captured WeChat
+/// desktop sidebar snapshot and convert its normalized bounds to screen coordinates
+/// relative to `readiness`'s window frame.
+///
+/// Returns `Some(ScreenRect)` when an exact sidebar row match is isolated; returns
+/// `None` so callers can gracefully fall back to the full WeChat window rectangle.
+pub fn locate_sidebar_row_rect(
+    snapshot: &DesktopSnapshot,
+    parsed: &ParsedWindow,
+    readiness: &DesktopReadiness,
+    target_id: Option<&str>,
+    candidate_titles: &[String],
+) -> Option<ScreenRect> {
+    if parsed.login_screen_detected
+        || readiness.window_width <= 0.0
+        || readiness.window_height <= 0.0
+    {
+        return None;
+    }
+
+    let divider_x = infer_column_divider(&snapshot.boxes);
+    let col_x = SIDEBAR_MAX_X;
+    let col_w = (divider_x - SIDEBAR_MAX_X).clamp(0.14, 0.42);
+
+    // Estimate vertical row pitch from parsed conversations (fallback to WeChat 4.2.1 default ~0.095).
+    let row_step = estimate_row_pitch(&parsed.conversations);
+
+    // 1. Match parsed conversation rows (by opaque conversation_id or normalized title).
+    let matched_conv = parsed.conversations.iter().find(|conv| {
+        if let Some(tid) = target_id
+            && conv.conversation_id == tid
+        {
+            return true;
+        }
+        candidate_titles.iter().any(|cand| {
+            !cand.trim().is_empty()
+                && (header_matches_target(&conv.title, cand)
+                    || normalize_title(&conv.title).eq_ignore_ascii_case(&normalize_title(cand)))
+        })
+    });
+
+    if let Some(conv) = matched_conv {
+        let top = (conv.row_y - row_step * 0.16).clamp(SEARCH_BAR_MAX_Y, 0.94);
+        let height = (row_step * 0.90).clamp(0.055, (0.985 - top).max(0.055));
+        return Some(normalized_to_screen_rect(
+            readiness, col_x, top, col_w, height,
+        ));
+    }
+
+    // 2. Match visible sidebar contact/group OCR rows (e.g. when Contacts tab or search list is visible).
+    if !candidate_titles.is_empty() {
+        let matched_box = snapshot.boxes.iter().find(|b| {
+            b.x >= SIDEBAR_MAX_X
+                && b.x < divider_x
+                && b.y >= SEARCH_BAR_MAX_Y
+                && b.y < 0.985
+                && !is_chrome_noise(&b.text)
+                && !is_section_header_only(&b.text)
+                && candidate_titles.iter().any(|cand| {
+                    !cand.trim().is_empty()
+                        && (header_matches_target(&b.text, cand)
+                            || normalize_title(&b.text)
+                                .eq_ignore_ascii_case(&normalize_title(cand)))
+                })
+        });
+
+        if let Some(b) = matched_box {
+            let row_h = (b.h * 2.4).clamp(0.055, 0.105);
+            let top = (b.y - row_h * 0.22).clamp(SEARCH_BAR_MAX_Y, 0.94);
+            let height = row_h.min((0.985 - top).max(0.045));
+            return Some(normalized_to_screen_rect(
+                readiness, col_x, top, col_w, height,
+            ));
+        }
+    }
+
+    None
+}
+
+fn estimate_row_pitch(conversations: &[ParsedConversation]) -> f64 {
+    if conversations.len() < 2 {
+        return 0.095;
+    }
+    let mut diffs: Vec<f64> = conversations
+        .windows(2)
+        .map(|w| (w[1].row_y - w[0].row_y).abs())
+        .filter(|&d| (0.045..=0.16).contains(&d))
+        .collect();
+    if diffs.is_empty() {
+        return 0.095;
+    }
+    diffs.sort_by(f64::total_cmp);
+    diffs[diffs.len() / 2].clamp(0.062, 0.115)
+}
+
+fn normalized_to_screen_rect(
+    readiness: &DesktopReadiness,
+    nx: f64,
+    ny: f64,
+    nw: f64,
+    nh: f64,
+) -> ScreenRect {
+    ScreenRect {
+        x: (readiness.window_x + nx * readiness.window_width).round(),
+        y: (readiness.window_y + ny * readiness.window_height).round(),
+        width: (nw * readiness.window_width).round().max(16.0),
+        height: (nh * readiness.window_height).round().max(16.0),
     }
 }
 

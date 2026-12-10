@@ -32,7 +32,7 @@ immersive titlebar, and keyboard shortcuts).
          │                                                                     │
 ┌────────┴──────────────────────────┐           ┌──────────────────────────────┴────────┐
 │ Desktop Surfaces (4 OSes)         │           │ Mobile Surfaces (3 OSes)              │
-│ • macOS        — tao+wry Emo.app  │           │ • iOS (WKWebView)    — Tauri v2       │
+│ • macOS        — tao+wry emo.app  │           │ • iOS (WKWebView)    — Tauri v2       │
 │ • Windows      — tao+wry WebView2 │           │ • Android (WebView)  — Tauri v2       │
 │ • Linux        — tao+wry WebKitGTK│           │ • HarmonyOS Mobile   — ArkWeb + NAPI  │
 │ • HarmonyOS PC — ArkWeb + NAPI    │           │   (phone/tablet, < 900px touch UI)    │
@@ -42,7 +42,7 @@ immersive titlebar, and keyboard shortcuts).
 
 | Category | OS / Form Factor | Shell / Runtime | Layout & Ergonomics |
 | --- | --- | --- | --- |
-| Desktop (1/4) | **macOS** | `apps/emo-desktop` (`tao` + `wry` WKWebView, `Emo.app`) | 3-column WhatsApp macOS native light/dark UI, unified titlebar, native Cmd menu |
+| Desktop (1/4) | **macOS** | `apps/emo-desktop` (`tao` + `wry` WKWebView, `emo.app`) | 3-column WhatsApp macOS native light/dark UI, unified titlebar, native Cmd menu |
 | Desktop (2/4) | **Windows** | `apps/emo-desktop` (`tao` + `wry` WebView2) | 3-column WhatsApp desktop UI, localhost token-gated loopback |
 | Desktop (3/4) | **Linux** | `apps/emo-desktop` (`tao` + `wry` WebKitGTK) | 3-column WhatsApp desktop UI, localhost token-gated loopback |
 | Desktop (4/4) | **HarmonyOS PC (`2in1`)** | `apps/emo-mobile/harmonyos` (`ArkWeb` + NAPI -> `libemo_mobile_core.so`) | `>= 900px` 3-column WhatsApp desktop rail + sidebar + chat pane, free-form window resize (`fullscreen`/`split`/`floating`), immersive titlebar, `⌘/Ctrl+K`, `⌘/Ctrl+1..3`, `↑/↓`, `Esc` |
@@ -54,7 +54,7 @@ immersive titlebar, and keyboard shortcuts).
 
 | Path | Role |
 | --- | --- |
-| [`apps/emo-desktop/`](../apps/emo-desktop/Cargo.toml) | Ultra-lightweight pure-Rust `tao` + `wry` native desktop app for **macOS**, **Windows**, and **Linux** (packaged into `Emo.app` via [`scripts/package-desktop-app.sh`](../scripts/package-desktop-app.sh)). |
+| [`apps/emo-desktop/`](../apps/emo-desktop/Cargo.toml) | Ultra-lightweight pure-Rust `tao` + `wry` native desktop app for **macOS**, **Windows**, and **Linux** (packaged into `emo.app` via [`scripts/package-desktop-app.sh`](../scripts/package-desktop-app.sh)). |
 | [`apps/emo-mobile/core/`](../apps/emo-mobile/core/Cargo.toml) | Standalone Rust workspace (`emo-mobile-core`, `lib + cdylib + staticlib`) with size-optimized release profile (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`). |
 | [`apps/emo-mobile/core/include/emo_mobile_core.h`](../apps/emo-mobile/core/include/emo_mobile_core.h) | Authoritative C-ABI header (`emo_mobile_dispatch_json`, `emo_mobile_free_string`, `emo_mobile_version`). |
 | [`apps/emo-mobile/shared-ui/`](../apps/emo-mobile/shared-ui/index.html) | Zero-framework adaptive WhatsApp-native light/dark UI (`index.html` + `mobile-bridge.js`): `< 900px` touch single-column mobile layout (safe areas, bottom tab bar, swipe-back, one-tap approval sheet) seamlessly upgrading to `>= 900px` 3-column desktop layout (56px icon rail, 312px sidebar, warm sand canvas, keyboard shortcuts) for **HarmonyOS PC (`2in1`)** and wide tablets. |

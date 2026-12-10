@@ -1,0 +1,70 @@
+{
+  "manifest_version": 1,
+  "id": "harness",
+  "channel_id": "harness",
+  "display_name": "AI Harness",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "entrypoint": "bin/emo-plugin-harness",
+  "capabilities": [
+    "receive_text",
+    "send_text",
+    "list_conversations",
+    "list_contacts",
+    "fetch_messages"
+  ],
+  "required_env": [],
+  "optional_env": [
+    "EMO_HARNESS_MODE",
+    "EMO_HARNESS_CHANNEL",
+    "EMO_HARNESS_PLUGIN_ID",
+    "EMO_HARNESS_DISPLAY_NAME",
+    "EMO_HARNESS_BRIDGE_SOCK",
+    "EMO_HARNESS_BRIDGE_ADDR",
+    "EMO_HARNESS_DISCOVERY_DIRS",
+    "EMO_HARNESS_DEFAULT_MODEL"
+  ],
+  "actions": [
+    {
+      "name": "session.spawn",
+      "description": "Spawn or attach a local AI Harness session onto the emo conversation bus",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": { "type": "string" },
+          "harness": { "type": "string" },
+          "model": { "type": "string" },
+          "title": { "type": "string" },
+          "cwd": { "type": "string" }
+        }
+      },
+      "requires_approval": false
+    },
+    {
+      "name": "session.interrupt",
+      "description": "Interrupt an active AI Harness session turn",
+      "input_schema": {
+        "type": "object",
+        "required": ["conversation_id"],
+        "properties": {
+          "conversation_id": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      },
+      "requires_approval": false
+    },
+    {
+      "name": "session.switch_model",
+      "description": "Switch the active model of a bridged AI Harness session",
+      "input_schema": {
+        "type": "object",
+        "required": ["conversation_id", "model"],
+        "properties": {
+          "conversation_id": { "type": "string" },
+          "model": { "type": "string" }
+        }
+      },
+      "requires_approval": false
+    }
+  ]
+}

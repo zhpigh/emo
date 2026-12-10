@@ -60,7 +60,7 @@ impl ScriptError {
 pub fn exit_code_for_error_code(code: &str) -> u8 {
     match code {
         "invalid_input" | "invalid_request" | "invalid_command" | "interpolation_error" => 2,
-        "forbidden" | "unauthorized" => 3,
+        "forbidden" | "unauthorized" | "manual_only" => 3,
         "not_running" => 4,
         "approval_replayed"
         | "approval_expired"
