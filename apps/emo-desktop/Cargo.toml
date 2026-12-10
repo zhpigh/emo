@@ -11,14 +11,15 @@ description = "Ultra-lightweight standalone native desktop window for emo (pure 
 [dependencies]
 ctrlc = { version = "3.5", features = ["termination"] }
 tao = "0.37"
+tray-icon = { version = "0.24", default-features = false }
 wry = "0.57"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-muda = "0.19"
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.24", default-features = false, features = ["gtk"] }
 
 [profile.release]
 opt-level = "z"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"

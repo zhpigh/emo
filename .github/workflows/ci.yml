@@ -20,14 +20,10 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  core:
-    name: Core (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  core-linux:
+    name: Core (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -38,6 +34,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v2-core
+          workspaces: |
+            . -> target
+            apps/emo-mobile/core
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -59,21 +58,10 @@ jobs:
           cargo clippy --manifest-path apps/emo-mobile/core/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path apps/emo-mobile/core/Cargo.toml
 
-      - name: Check emo-desktop (macOS fmt, clippy, test)
-        if: runner.os == 'macOS'
-        run: |
-          cargo fmt --manifest-path apps/emo-desktop/Cargo.toml -- --check
-          cargo clippy --manifest-path apps/emo-desktop/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path apps/emo-desktop/Cargo.toml
-
-  plugins:
-    name: Plugins (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  plugins-linux:
+    name: Plugins (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/plugins
     steps:
@@ -88,26 +76,101 @@ jobs:
           prefix-key: v2-plugins
           workspaces: |
             plugins/emo-plugin-wechat -> target/plugins
+            plugins/emo-plugin-whatsapp
+            plugins/emo-plugin-telegram
             plugins/emo-plugin-feishu
             plugins/emo-plugin-dingtalk
-            plugins/emo-plugin-telegram
             plugins/emo-plugin-slack
-            plugins/emo-plugin-whatsapp
             plugins/emo-plugin-email
+            plugins/emo-plugin-harness
 
-      - name: Check formatting (7 standalone plugins)
+      - name: Check formatting (8 standalone plugins)
         shell: bash
         run: |
           set -euo pipefail
-          for id in wechat feishu dingtalk telegram slack whatsapp email; do
+          for id in wechat whatsapp telegram feishu dingtalk slack email harness; do
             cargo fmt --manifest-path "plugins/emo-plugin-${id}/Cargo.toml" -- --check
           done
 
-      - name: Clippy and test (7 standalone plugins)
+      - name: Clippy and test (8 standalone plugins)
         shell: bash
         run: |
           set -euo pipefail
-          for id in wechat feishu dingtalk telegram slack whatsapp email; do
+          for id in wechat whatsapp telegram feishu dingtalk slack email harness; do
+            manifest="plugins/emo-plugin-${id}/Cargo.toml"
+            echo "::group::Plugin ${id}"
+            cargo clippy --manifest-path "${manifest}" --all-targets -- -D warnings
+            cargo test --manifest-path "${manifest}"
+            echo "::endgroup::"
+          done
+
+  macos:
+    # Single unified macOS job so GitHub Actions only ever needs 1 macOS runner
+    # per CI run, eliminating second-runner 15-minute queue cancellations.
+    name: macOS (Core + Desktop + Plugins)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-macos-unified
+          workspaces: |
+            . -> target
+            apps/emo-mobile/core
+            apps/emo-desktop
+            plugins/emo-plugin-wechat -> target/plugins
+            plugins/emo-plugin-whatsapp
+            plugins/emo-plugin-telegram
+            plugins/emo-plugin-feishu
+            plugins/emo-plugin-dingtalk
+            plugins/emo-plugin-slack
+            plugins/emo-plugin-email
+            plugins/emo-plugin-harness
+
+      - name: Check formatting (core, mobile-core, desktop, 8 plugins)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path apps/emo-mobile/core/Cargo.toml -- --check
+          cargo fmt --manifest-path apps/emo-desktop/Cargo.toml -- --check
+          for id in wechat whatsapp telegram feishu dingtalk slack email harness; do
+            cargo fmt --manifest-path "plugins/emo-plugin-${id}/Cargo.toml" -- --check
+          done
+
+      - name: Check packaging script syntax
+        run: |
+          /bin/bash -n scripts/package-release.sh
+          /bin/bash -n scripts/package-desktop-app.sh
+
+      - name: Clippy and workspace tests (core, E2E, zero-disk-body architecture)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Check emo-mobile-core (clippy, test)
+        run: |
+          cargo clippy --manifest-path apps/emo-mobile/core/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/emo-mobile/core/Cargo.toml
+
+      - name: Check emo-desktop (clippy, test)
+        run: |
+          cargo clippy --manifest-path apps/emo-desktop/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/emo-desktop/Cargo.toml
+
+      - name: Clippy and test (8 standalone plugins)
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/plugins
+        run: |
+          set -euo pipefail
+          for id in wechat whatsapp telegram feishu dingtalk slack email harness; do
             manifest="plugins/emo-plugin-${id}/Cargo.toml"
             echo "::group::Plugin ${id}"
             cargo clippy --manifest-path "${manifest}" --all-targets -- -D warnings
