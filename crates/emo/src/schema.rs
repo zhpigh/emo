@@ -31,7 +31,7 @@ pub fn build_schema() -> Value {
             "skill": "emo skill",
             "schema": "emo schema",
             "setup": "emo setup [--dry-run] [--home-dir <path>]",
-            "pair": "emo pair [--endpoint <url>] [--relay <url>] [--name <label>] [--ttl-secs <u64>] [--json]",
+            "pair": "emo pair [--listen] [--bind 127.0.0.1:0] [--stop] [--endpoint <url>] [--relay <url>] [--name <label>] [--ttl-secs <u64>] [--json]",
             "responder_get": "emo responder get [--channel <c> --conversation <conv> --contact <id> --group <id>]",
             "responder_set_global": "emo responder set-global --harness <h> --model <m> [--policy require-approval|auto-reply|manual-only] [--max-turns <n>]",
             "responder_set_target": "emo responder set-target --scope conversation|contact|group --channel <c> --target <id> --harness <h> --model <m> [--policy ...]",
@@ -161,11 +161,27 @@ fn ipc_core_command_schemas() -> Value {
             "actor_requirement": "human_only",
             "description": "Generate an ephemeral in-memory X25519 desktop pairing keypair, short-lived one-time pairing code (default 5 min TTL), emo-pair://v1 URI, and terminal QR code for iOS/Android/HarmonyOS pairing.",
             "fields": {
-                "endpoint": "optional string (wss://, https://, ws://, or http://)",
+                "endpoint": "optional string (wss://, https://, ws://, http://, or tcp://)",
                 "relay": "optional string (wss:// or https://)",
                 "device_name": "optional string (<= 128 chars)",
                 "ttl_ms": "optional u64 (30000..=900000, default 300000)"
             }
+        },
+        {
+            "cmd": "pair_start_listener",
+            "aliases": ["pair.start_listener", "pair.listen"],
+            "actor_requirement": "human_only",
+            "description": "Opt-in start of the daemon's live X25519 + HKDF-SHA256 + ChaCha20-Poly1305 mobile transport TCP listener (disabled by default: zero open ports).",
+            "fields": {
+                "bind": "optional socket address string (default 127.0.0.1:0)"
+            }
+        },
+        {
+            "cmd": "pair_stop_listener",
+            "aliases": ["pair.stop_listener"],
+            "actor_requirement": "human_only",
+            "description": "Stop the opt-in mobile E2EE TCP listener, closing the port and zeroizing all active mobile sessions.",
+            "fields": {}
         },
         {
             "cmd": "list_channels",
@@ -682,6 +698,8 @@ mod tests {
             "shutdown",
             "doctor",
             "pair_create",
+            "pair_start_listener",
+            "pair_stop_listener",
             "list_channels",
             "list_conversations",
             "list_plugin_conversations",

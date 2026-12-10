@@ -26,28 +26,31 @@ emo-proto = { path = "crates/emo-proto" }
 emo-store = { path = "crates/emo-store" }
 emo-core = { path = "crates/emo-core" }
 emo-daemon = { path = "crates/emo-daemon" }
-clap = { version = "4", features = ["derive", "env"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+clap = { version = "4", default-features = false, features = ["std", "derive", "env", "help", "usage", "error-context"] }
 dirs = "6"
 fs2 = "0.4"
-hex = "0.4"
+hex = { version = "0.4", default-features = false, features = ["std"] }
+hkdf = { version = "0.12", default-features = false }
 qrcodegen = "1.8"
-rand = "0.9"
-rusqlite = { version = "0.43", features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-subtle = "2"
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "thread_rng", "os_rng"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
+subtle = { version = "2", default-features = false }
 tempfile = "3"
-thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "fs", "io-util", "io-std", "process"] }
+thiserror = { version = "2", default-features = false, features = ["std"] }
+tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "io-util", "io-std", "process"] }
 toml_edit = "0.22"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt"] }
+tracing = { version = "0.1", default-features = false, features = ["std", "release_max_level_info"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt"] }
 x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
-zeroize = { version = "1", features = ["derive"] }
+zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
 
 [profile.release]
 strip = "symbols"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
-opt-level = "s"
+opt-level = "z"
+panic = "abort"

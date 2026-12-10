@@ -385,7 +385,7 @@ fn validate_endpoint(endpoint: &str, require_tls: bool) -> Result<(), PairingErr
     let allowed = if require_tls {
         matches!(scheme, "https" | "wss")
     } else {
-        matches!(scheme, "https" | "wss" | "http" | "ws")
+        matches!(scheme, "https" | "wss" | "http" | "ws" | "tcp")
     };
     if !allowed {
         return Err(PairingError::InvalidEndpoint(
@@ -393,7 +393,7 @@ fn validate_endpoint(endpoint: &str, require_tls: bool) -> Result<(), PairingErr
             if require_tls {
                 "relay endpoint must use https:// or wss://"
             } else {
-                "unsupported scheme (allowed: wss, https, ws, http)"
+                "unsupported scheme (allowed: wss, https, ws, http, tcp)"
             },
         ));
     }

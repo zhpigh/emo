@@ -54,6 +54,13 @@ pub enum IpcCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ttl_ms: Option<u64>,
     },
+    #[serde(alias = "pair.start_listener", alias = "pair.listen")]
+    PairStartListener {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bind: Option<String>,
+    },
+    #[serde(alias = "pair.stop_listener")]
+    PairStopListener,
     ListChannels,
     ListConversations {
         #[serde(default, skip_serializing_if = "Option::is_none")]
