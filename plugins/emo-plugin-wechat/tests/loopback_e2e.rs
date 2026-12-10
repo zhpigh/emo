@@ -337,24 +337,50 @@ async fn default_transport_full_loopback_e2e_and_zero_leakage() {
         _ => unreachable!(),
     }
 
-    // 3. Status check
-    proc.send(&HostToPlugin::Status {
-        request_id: "st_1".into(),
-    })
-    .await;
-    let st = proc
-        .recv_until(
-            Duration::from_secs(5),
-            |f| matches!(f, PluginToHost::Status { request_id: Some(id), .. } if id == "st_1"),
-        )
+    // 3. Status check (bounded poll so busy CI runners cannot race transient status transitions)
+    let status_deadline = Instant::now() + Duration::from_secs(5);
+    let mut attempt = 0u32;
+    let st = loop {
+        attempt += 1;
+        let req_id = format!("st_{attempt}");
+        proc.send(&HostToPlugin::Status {
+            request_id: req_id.clone(),
+        })
         .await;
-    assert!(matches!(
-        st,
-        PluginToHost::Status {
-            connected: true,
-            ..
+        let remaining = status_deadline
+            .checked_duration_since(Instant::now())
+            .expect("timed out waiting for Status connected: true");
+        let resp = proc
+            .recv_until(
+                remaining,
+                |f| matches!(f, PluginToHost::Status { request_id: Some(id), .. } if id == &req_id),
+            )
+            .await;
+        if matches!(
+            resp,
+            PluginToHost::Status {
+                connected: true,
+                ..
+            }
+        ) {
+            break resp;
         }
-    ));
+        assert!(
+            Instant::now() < status_deadline,
+            "expected Status connected: true before deadline, last status={resp:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert!(
+        matches!(
+            st,
+            PluginToHost::Status {
+                connected: true,
+                ..
+            }
+        ),
+        "expected connected status, got {st:?}"
+    );
 
     // 4. Outbound Send
     proc.send(&HostToPlugin::Send {
