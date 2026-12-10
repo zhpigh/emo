@@ -2,11 +2,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use emo_proto::{HostToPlugin, MAX_FRAME_BYTES, PROTOCOL_VERSION, PluginToHost};
+use rand::RngCore;
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 
-use crate::config::{CHANNEL_ID, DISPLAY_NAME, PLUGIN_ID, WeChatConfig, WeChatTransportConfig};
+use crate::config::{
+    CHANNEL_ID, DISPLAY_NAME, DesktopModeConfig, ENV_MODE, PLUGIN_ID, WeChatConfig,
+    WeChatTransportConfig, load_desktop_config,
+};
+use crate::desktop::WeChatDesktopBackend;
+use crate::desktop::mock::MockWeChatBackend;
+use crate::desktop::service::{DesktopWeChatService, wechat_extension_actions};
 use crate::login::WeChatQrSession;
 use crate::reconnect::{ReconnectBudget, ReconnectPolicy};
 use crate::transport_default::{DefaultWeChatTransport, TransportError};
@@ -52,24 +60,37 @@ struct LiveStatus {
 }
 
 enum ActiveTransport {
+    Desktop(Arc<DesktopWeChatService>),
     Default(Arc<DefaultWeChatTransport>),
     Kf(Arc<KfWeChatTransport>),
 }
 
 impl ActiveTransport {
-    async fn send_text(
-        &self,
-        conversation_id: &str,
-        text: &str,
-    ) -> Result<(String, i64), TransportError> {
+    async fn send_text(&self, conversation_id: &str, text: &str) -> Result<(String, i64), String> {
         match self {
-            Self::Default(t) => t.send_text(conversation_id, text).await,
-            Self::Kf(t) => t.send_text(conversation_id, text).await,
+            Self::Desktop(svc) => {
+                let svc = Arc::clone(svc);
+                let conv = conversation_id.to_string();
+                let body = text.to_string();
+                tokio::task::spawn_blocking(move || svc.send_text(&conv, &body))
+                    .await
+                    .map_err(|e| format!("desktop send task join error: {e}"))?
+                    .map_err(|e| e.to_string())
+            }
+            Self::Default(t) => t
+                .send_text(conversation_id, text)
+                .await
+                .map_err(|e| e.to_string()),
+            Self::Kf(t) => t
+                .send_text(conversation_id, text)
+                .await
+                .map_err(|e| e.to_string()),
         }
     }
 
-    fn clear_secrets(&self) {
+    fn clear_ephemeral(&self) {
         match self {
+            Self::Desktop(svc) => svc.clear_memory(),
             Self::Default(t) => t.clear_secrets(),
             Self::Kf(t) => t.clear_secrets(),
         }
@@ -85,9 +106,19 @@ struct RunningSession {
 impl RunningSession {
     async fn stop(self) {
         let _ = self.stop_tx.send(true);
-        let _ = tokio::time::timeout(Duration::from_millis(250), self.task).await;
-        self.transport.clear_secrets();
+        let _ = tokio::time::timeout(Duration::from_millis(400), self.task).await;
+        self.transport.clear_ephemeral();
     }
+}
+
+enum ActiveAuthSession {
+    Desktop {
+        session_id: String,
+        service: Arc<DesktopWeChatService>,
+        mock_backend: Option<Arc<MockWeChatBackend>>,
+        mode_name: String,
+    },
+    LegacyQr(WeChatQrSession),
 }
 
 pub async fn run_stdio() {
@@ -97,7 +128,7 @@ pub async fn run_stdio() {
         detail: Some("initialized".into()),
     }));
     let mut session: Option<RunningSession> = None;
-    let mut qr_session: Option<WeChatQrSession> = None;
+    let mut auth_session: Option<ActiveAuthSession> = None;
 
     let stdin = tokio::io::stdin();
     let mut reader = BufReader::new(stdin);
@@ -140,9 +171,12 @@ pub async fn run_stdio() {
                         capabilities: vec![
                             "receive_text".into(),
                             "send_text".into(),
+                            "list_conversations".into(),
+                            "list_contacts".into(),
+                            "fetch_messages".into(),
                             "auth_qr".into(),
                         ],
-                        actions: Vec::new(),
+                        actions: wechat_extension_actions(),
                     })
                     .await;
             }
@@ -224,7 +258,292 @@ pub async fn run_stdio() {
                                     ok: false,
                                     message_id: None,
                                     timestamp_ms: None,
-                                    error: Some(err.to_string()),
+                                    error: Some(err),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            }
+            HostToPlugin::ListConversations { request_id, limit } => {
+                let Some(running) = session.as_ref() else {
+                    let _ = writer
+                        .emit(&PluginToHost::Conversations {
+                            request_id,
+                            conversations: Vec::new(),
+                            error: Some("wechat channel is not connected".into()),
+                        })
+                        .await;
+                    continue;
+                };
+                let transport = Arc::clone(&running.transport);
+                let writer = writer.clone();
+                tokio::spawn(async move {
+                    match transport.as_ref() {
+                        ActiveTransport::Desktop(svc) => {
+                            let svc = Arc::clone(svc);
+                            let res =
+                                tokio::task::spawn_blocking(move || svc.list_conversations(limit))
+                                    .await;
+                            match res {
+                                Ok(Ok(conversations)) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::Conversations {
+                                            request_id,
+                                            conversations,
+                                            error: None,
+                                        })
+                                        .await;
+                                }
+                                Ok(Err(err)) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::Conversations {
+                                            request_id,
+                                            conversations: Vec::new(),
+                                            error: Some(err.to_string()),
+                                        })
+                                        .await;
+                                }
+                                Err(err) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::Conversations {
+                                            request_id,
+                                            conversations: Vec::new(),
+                                            error: Some(format!("task failed: {err}")),
+                                        })
+                                        .await;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = writer
+                                .emit(&PluginToHost::Conversations {
+                                    request_id,
+                                    conversations: Vec::new(),
+                                    error: Some(
+                                        "list_conversations requires EMO_WECHAT_MODE=desktop or mock"
+                                            .into(),
+                                    ),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            }
+            HostToPlugin::ListContacts {
+                request_id,
+                query,
+                limit,
+            } => {
+                let Some(running) = session.as_ref() else {
+                    let _ = writer
+                        .emit(&PluginToHost::Contacts {
+                            request_id,
+                            contacts: Vec::new(),
+                            error: Some("wechat channel is not connected".into()),
+                        })
+                        .await;
+                    continue;
+                };
+                let transport = Arc::clone(&running.transport);
+                let writer = writer.clone();
+                tokio::spawn(async move {
+                    match transport.as_ref() {
+                        ActiveTransport::Desktop(svc) => {
+                            let svc = Arc::clone(svc);
+                            let res = tokio::task::spawn_blocking(move || {
+                                svc.list_contacts(query.as_deref(), limit)
+                            })
+                            .await;
+                            match res {
+                                Ok(Ok(contacts)) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::Contacts {
+                                            request_id,
+                                            contacts,
+                                            error: None,
+                                        })
+                                        .await;
+                                }
+                                Ok(Err(err)) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::Contacts {
+                                            request_id,
+                                            contacts: Vec::new(),
+                                            error: Some(err.to_string()),
+                                        })
+                                        .await;
+                                }
+                                Err(err) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::Contacts {
+                                            request_id,
+                                            contacts: Vec::new(),
+                                            error: Some(format!("task failed: {err}")),
+                                        })
+                                        .await;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = writer
+                                .emit(&PluginToHost::Contacts {
+                                    request_id,
+                                    contacts: Vec::new(),
+                                    error: Some(
+                                        "list_contacts requires EMO_WECHAT_MODE=desktop or mock"
+                                            .into(),
+                                    ),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            }
+            HostToPlugin::FetchMessages {
+                request_id,
+                conversation_id,
+                limit,
+            } => {
+                let Some(running) = session.as_ref() else {
+                    let _ = writer
+                        .emit(&PluginToHost::Messages {
+                            request_id,
+                            conversation_id,
+                            messages: Vec::new(),
+                            error: Some("wechat channel is not connected".into()),
+                        })
+                        .await;
+                    continue;
+                };
+                let transport = Arc::clone(&running.transport);
+                let writer = writer.clone();
+                tokio::spawn(async move {
+                    match transport.as_ref() {
+                        ActiveTransport::Desktop(svc) => {
+                            let svc = Arc::clone(svc);
+                            let conv = conversation_id.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                svc.fetch_messages(&conv, limit)
+                            })
+                            .await;
+                            match res {
+                                Ok(Ok(messages)) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::Messages {
+                                            request_id,
+                                            conversation_id,
+                                            messages,
+                                            error: None,
+                                        })
+                                        .await;
+                                }
+                                Ok(Err(err)) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::Messages {
+                                            request_id,
+                                            conversation_id,
+                                            messages: Vec::new(),
+                                            error: Some(err.to_string()),
+                                        })
+                                        .await;
+                                }
+                                Err(err) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::Messages {
+                                            request_id,
+                                            conversation_id,
+                                            messages: Vec::new(),
+                                            error: Some(format!("task failed: {err}")),
+                                        })
+                                        .await;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = writer
+                                .emit(&PluginToHost::Messages {
+                                    request_id,
+                                    conversation_id,
+                                    messages: Vec::new(),
+                                    error: Some(
+                                        "fetch_messages requires EMO_WECHAT_MODE=desktop or mock"
+                                            .into(),
+                                    ),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            }
+            HostToPlugin::InvokeAction {
+                request_id,
+                action,
+                params,
+            } => {
+                let Some(running) = session.as_ref() else {
+                    let _ = writer
+                        .emit(&PluginToHost::ActionResult {
+                            request_id,
+                            ok: false,
+                            data: None,
+                            error: Some("wechat channel is not connected".into()),
+                        })
+                        .await;
+                    continue;
+                };
+                let transport = Arc::clone(&running.transport);
+                let writer = writer.clone();
+                tokio::spawn(async move {
+                    match transport.as_ref() {
+                        ActiveTransport::Desktop(svc) => {
+                            let svc = Arc::clone(svc);
+                            let res = tokio::task::spawn_blocking(move || {
+                                svc.invoke_action(&action, &params)
+                            })
+                            .await;
+                            match res {
+                                Ok(Ok(data)) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::ActionResult {
+                                            request_id,
+                                            ok: true,
+                                            data: Some(data),
+                                            error: None,
+                                        })
+                                        .await;
+                                }
+                                Ok(Err(err)) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::ActionResult {
+                                            request_id,
+                                            ok: false,
+                                            data: None,
+                                            error: Some(err.to_string()),
+                                        })
+                                        .await;
+                                }
+                                Err(err) => {
+                                    let _ = writer
+                                        .emit(&PluginToHost::ActionResult {
+                                            request_id,
+                                            ok: false,
+                                            data: None,
+                                            error: Some(format!("task failed: {err}")),
+                                        })
+                                        .await;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = writer
+                                .emit(&PluginToHost::ActionResult {
+                                    request_id,
+                                    ok: false,
+                                    data: None,
+                                    error: Some(format!(
+                                        "action `{action}` requires EMO_WECHAT_MODE=desktop or mock"
+                                    )),
                                 })
                                 .await;
                         }
@@ -242,7 +561,7 @@ pub async fn run_stdio() {
                     .await;
             }
             HostToPlugin::Shutdown { .. } => {
-                drop(qr_session.take());
+                drop(auth_session.take());
                 if let Some(running) = session.take() {
                     running.stop().await;
                 }
@@ -255,27 +574,61 @@ pub async fn run_stdio() {
                 break;
             }
             HostToPlugin::AuthStart { request_id, params } => {
-                qr_session = None;
-                match WeChatQrSession::start(&params).await {
-                    Ok((new_qr, mut challenge)) => {
-                        if let PluginToHost::AuthChallenge {
-                            request_id: ref mut rid,
-                            ..
-                        } = challenge
-                        {
-                            *rid = request_id;
+                auth_session = None;
+                if should_use_legacy_qr_auth(&params) {
+                    match WeChatQrSession::start(&params).await {
+                        Ok((new_qr, mut challenge)) => {
+                            if let PluginToHost::AuthChallenge {
+                                request_id: ref mut rid,
+                                ..
+                            } = challenge
+                            {
+                                *rid = request_id;
+                            }
+                            auth_session = Some(ActiveAuthSession::LegacyQr(new_qr));
+                            let _ = writer.emit(&challenge).await;
                         }
-                        qr_session = Some(new_qr);
-                        let _ = writer.emit(&challenge).await;
+                        Err(err) => {
+                            let _ = writer
+                                .emit(&PluginToHost::AuthError {
+                                    request_id,
+                                    error: err,
+                                    retryable: false,
+                                })
+                                .await;
+                        }
                     }
-                    Err(err) => {
-                        let _ = writer
-                            .emit(&PluginToHost::AuthError {
-                                request_id,
-                                error: err,
-                                retryable: false,
-                            })
-                            .await;
+                } else {
+                    let (svc, mock_backend, mode_name) = build_auth_desktop_service(&params);
+                    let session_id = new_auth_session_id();
+                    let svc_eval = Arc::clone(&svc);
+                    let sid_eval = session_id.clone();
+                    let mode_eval = mode_name.clone();
+                    let eval = tokio::task::spawn_blocking(move || {
+                        svc_eval.evaluate_desktop_auth(request_id, sid_eval, &mode_eval)
+                    })
+                    .await;
+                    match eval {
+                        Ok((frame, done)) => {
+                            if !done {
+                                auth_session = Some(ActiveAuthSession::Desktop {
+                                    session_id,
+                                    service: svc,
+                                    mock_backend,
+                                    mode_name,
+                                });
+                            }
+                            let _ = writer.emit(&frame).await;
+                        }
+                        Err(err) => {
+                            let _ = writer
+                                .emit(&PluginToHost::AuthError {
+                                    request_id: String::new(),
+                                    error: format!("desktop auth task failed: {err}"),
+                                    retryable: true,
+                                })
+                                .await;
+                        }
                     }
                 }
             }
@@ -283,85 +636,246 @@ pub async fn run_stdio() {
                 request_id,
                 session_id: _,
                 params,
-            } => {
-                let Some(active) = qr_session.as_mut() else {
+            } => match auth_session.as_mut() {
+                None => {
                     let _ = writer
                         .emit(&PluginToHost::AuthError {
                             request_id,
-                            error: "no active WeChat QR login session".into(),
+                            error: "no active WeChat auth session".into(),
                             retryable: false,
                         })
                         .await;
-                    continue;
-                };
-                match active.poll(request_id.clone(), &params).await {
-                    Ok((frame, done)) => {
-                        if done {
-                            qr_session = None;
+                }
+                Some(ActiveAuthSession::LegacyQr(active)) => {
+                    match active.poll(request_id.clone(), &params).await {
+                        Ok((frame, done)) => {
+                            if done {
+                                auth_session = None;
+                            }
+                            let _ = writer.emit(&frame).await;
                         }
-                        let _ = writer.emit(&frame).await;
-                    }
-                    Err(err) => {
-                        let _ = writer
-                            .emit(&PluginToHost::AuthError {
-                                request_id,
-                                error: err,
-                                retryable: true,
-                            })
-                            .await;
+                        Err(err) => {
+                            let _ = writer
+                                .emit(&PluginToHost::AuthError {
+                                    request_id,
+                                    error: err,
+                                    retryable: true,
+                                })
+                                .await;
+                        }
                     }
                 }
-            }
-            HostToPlugin::ListConversations { request_id, .. } => {
-                let _ = writer
-                    .emit(&PluginToHost::Conversations {
-                        request_id,
-                        conversations: Vec::new(),
-                        error: Some("list_conversations not supported".into()),
+                Some(ActiveAuthSession::Desktop {
+                    session_id,
+                    service,
+                    mock_backend,
+                    mode_name,
+                }) => {
+                    // Allow deterministic mock test transitions via AuthPoll params.
+                    if let Some(mock) = mock_backend
+                        && let Some(login_req) =
+                            params.get("mock_login_required").and_then(Value::as_bool)
+                    {
+                        mock.set_login_required(login_req);
+                    }
+                    let svc_eval = Arc::clone(service);
+                    let sid_eval = session_id.clone();
+                    let mode_eval = mode_name.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        svc_eval.evaluate_desktop_auth(request_id, sid_eval, &mode_eval)
                     })
-                    .await;
-            }
-            HostToPlugin::ListContacts { request_id, .. } => {
-                let _ = writer
-                    .emit(&PluginToHost::Contacts {
-                        request_id,
-                        contacts: Vec::new(),
-                        error: Some("list_contacts not supported".into()),
-                    })
-                    .await;
-            }
-            HostToPlugin::FetchMessages {
-                request_id,
-                conversation_id,
-                ..
-            } => {
-                let _ = writer
-                    .emit(&PluginToHost::Messages {
-                        request_id,
-                        conversation_id,
-                        messages: Vec::new(),
-                        error: Some("fetch_messages not supported".into()),
-                    })
-                    .await;
-            }
-            HostToPlugin::InvokeAction {
-                request_id, action, ..
-            } => {
-                let _ = writer
-                    .emit(&PluginToHost::ActionResult {
-                        request_id,
-                        ok: false,
-                        data: None,
-                        error: Some(format!("unknown action `{action}`")),
-                    })
-                    .await;
-            }
+                    .await
+                    {
+                        Ok((frame, done)) => {
+                            if done {
+                                auth_session = None;
+                            }
+                            let _ = writer.emit(&frame).await;
+                        }
+                        Err(err) => {
+                            let _ = writer
+                                .emit(&PluginToHost::AuthError {
+                                    request_id: String::new(),
+                                    error: format!("desktop auth poll failed: {err}"),
+                                    retryable: true,
+                                })
+                                .await;
+                        }
+                    }
+                }
+            },
         }
     }
 
     if let Some(running) = session.take() {
         running.stop().await;
     }
+}
+
+fn should_use_legacy_qr_auth(params: &Value) -> bool {
+    if params
+        .get("base_url")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    if let Some(m) = params.get("mode").and_then(Value::as_str) {
+        return matches!(m.to_ascii_lowercase().as_str(), "legacy" | "ilink" | "bot");
+    }
+    if let Ok(env_m) = std::env::var(ENV_MODE) {
+        return matches!(
+            env_m.trim().to_ascii_lowercase().as_str(),
+            "legacy" | "ilink" | "bot"
+        );
+    }
+    false
+}
+
+fn build_auth_desktop_service(
+    params: &Value,
+) -> (
+    Arc<DesktopWeChatService>,
+    Option<Arc<MockWeChatBackend>>,
+    String,
+) {
+    let cfg = load_desktop_config(params).unwrap_or_default();
+    let mode_str = params
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(|s| s.to_ascii_lowercase())
+        .or_else(|| {
+            std::env::var(ENV_MODE)
+                .ok()
+                .map(|s| s.trim().to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "desktop".into());
+
+    if mode_str == "mock" {
+        let mock = Arc::new(MockWeChatBackend::from_config_json(params));
+        let svc = Arc::new(DesktopWeChatService::new(
+            Arc::clone(&mock) as Arc<dyn WeChatDesktopBackend>,
+            cfg,
+        ));
+        return (svc, Some(mock), "mock".into());
+    }
+
+    let backend = create_native_desktop_backend(&cfg);
+    (
+        Arc::new(DesktopWeChatService::new(backend, cfg)),
+        None,
+        "desktop".into(),
+    )
+}
+
+fn create_native_desktop_backend(cfg: &DesktopModeConfig) -> Arc<dyn WeChatDesktopBackend> {
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(crate::desktop::macos::MacOsWeChatBackend::new(
+            cfg.notifications_enabled,
+        ))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = cfg;
+        Arc::new(crate::desktop::windows::WindowsWeChatBackend::new())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = cfg;
+        Arc::new(UnsupportedDesktopBackend)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+struct UnsupportedDesktopBackend;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+impl WeChatDesktopBackend for UnsupportedDesktopBackend {
+    fn inspect_readiness(&self) -> crate::desktop::DesktopReadiness {
+        crate::desktop::DesktopReadiness {
+            platform: std::env::consts::OS,
+            ..Default::default()
+        }
+    }
+
+    fn capture_snapshot(
+        &self,
+        _opts: crate::desktop::CaptureOptions,
+    ) -> Result<crate::desktop::DesktopSnapshot, crate::desktop::DesktopError> {
+        Err(crate::desktop::DesktopError::UnsupportedPlatform(
+            "personal WeChat desktop backend requires macOS (or Windows UIA / EMO_WECHAT_MODE=mock)"
+                .into(),
+        ))
+    }
+
+    fn capture_frame_fingerprint(
+        &self,
+    ) -> Result<crate::desktop::FrameFingerprint, crate::desktop::DesktopError> {
+        Err(crate::desktop::DesktopError::UnsupportedPlatform(
+            "unsupported platform".into(),
+        ))
+    }
+
+    fn poll_notifications(&self) -> Vec<crate::desktop::DesktopNotification> {
+        Vec::new()
+    }
+
+    fn read_active_chat_header(&self) -> Result<Option<String>, crate::desktop::DesktopError> {
+        Err(crate::desktop::DesktopError::UnsupportedPlatform(
+            "unsupported platform".into(),
+        ))
+    }
+
+    fn select_conversation(
+        &self,
+        _target_title: &str,
+    ) -> Result<Option<String>, crate::desktop::DesktopError> {
+        Err(crate::desktop::DesktopError::UnsupportedPlatform(
+            "unsupported platform".into(),
+        ))
+    }
+
+    fn deliver_text_to_active_chat(&self, _text: &str) -> Result<(), crate::desktop::DesktopError> {
+        Err(crate::desktop::DesktopError::UnsupportedPlatform(
+            "unsupported platform".into(),
+        ))
+    }
+
+    fn browse_moments(
+        &self,
+        _limit: usize,
+    ) -> Result<crate::desktop::MomentsBrowseResult, crate::desktop::DesktopError> {
+        Err(crate::desktop::DesktopError::UnsupportedPlatform(
+            "unsupported platform".into(),
+        ))
+    }
+
+    fn like_moments_post(
+        &self,
+        _post_id: &str,
+        _author: Option<&str>,
+    ) -> Result<crate::desktop::MomentsActionOutcome, crate::desktop::DesktopError> {
+        Err(crate::desktop::DesktopError::UnsupportedPlatform(
+            "unsupported platform".into(),
+        ))
+    }
+
+    fn open_miniprogram(
+        &self,
+        _name: &str,
+        _app_id: Option<&str>,
+    ) -> Result<crate::desktop::MiniProgramOutcome, crate::desktop::DesktopError> {
+        Err(crate::desktop::DesktopError::UnsupportedPlatform(
+            "unsupported platform".into(),
+        ))
+    }
+}
+
+fn new_auth_session_id() -> String {
+    let mut bytes = [0u8; 8];
+    rand::rng().fill_bytes(&mut bytes);
+    format!("wx_auth_{}", hex::encode(bytes))
 }
 
 fn start_session(
@@ -373,6 +887,29 @@ fn start_session(
     let reconnect = cfg.reconnect;
 
     match cfg.transport {
+        WeChatTransportConfig::Desktop(desktop_cfg) => {
+            let backend = create_native_desktop_backend(&desktop_cfg);
+            let service = Arc::new(DesktopWeChatService::new(backend, desktop_cfg));
+            let active = Arc::new(ActiveTransport::Desktop(Arc::clone(&service)));
+            let task = tokio::spawn(run_desktop_poll_loop(service, writer, status, stop_rx));
+            Ok(RunningSession {
+                transport: active,
+                stop_tx,
+                task,
+            })
+        }
+        WeChatTransportConfig::Mock(desktop_cfg, mock_json) => {
+            let backend: Arc<dyn WeChatDesktopBackend> =
+                Arc::new(MockWeChatBackend::from_config_json(&mock_json));
+            let service = Arc::new(DesktopWeChatService::new(backend, desktop_cfg));
+            let active = Arc::new(ActiveTransport::Desktop(Arc::clone(&service)));
+            let task = tokio::spawn(run_desktop_poll_loop(service, writer, status, stop_rx));
+            Ok(RunningSession {
+                transport: active,
+                stop_tx,
+                task,
+            })
+        }
         WeChatTransportConfig::Default(default_cfg) => {
             let transport = Arc::new(DefaultWeChatTransport::new(default_cfg)?);
             let active = Arc::new(ActiveTransport::Default(Arc::clone(&transport)));
@@ -396,6 +933,71 @@ fn start_session(
                 stop_tx,
                 task,
             })
+        }
+    }
+}
+
+async fn run_desktop_poll_loop(
+    service: Arc<DesktopWeChatService>,
+    writer: FrameWriter,
+    status: Arc<Mutex<LiveStatus>>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let poll_interval = service.poll_interval();
+    let mut last_connected: Option<bool> = None;
+    let mut last_detail: Option<String> = None;
+
+    loop {
+        if *stop.borrow() {
+            break;
+        }
+        let svc_tick = Arc::clone(&service);
+        let tick = tokio::select! {
+            changed = stop.changed() => {
+                if changed.is_ok() && *stop.borrow() {
+                    break;
+                }
+                continue;
+            }
+            res = tokio::task::spawn_blocking(move || svc_tick.poll_inbound_tick()) => res,
+        };
+
+        match tick {
+            Ok(Ok((readiness, items))) => {
+                let detail = readiness.status_detail();
+                if last_connected != Some(true) || last_detail.as_deref() != Some(detail.as_str()) {
+                    last_connected = Some(true);
+                    last_detail = Some(detail.clone());
+                    set_status(&status, &writer, true, Some(detail)).await;
+                }
+                for item in items {
+                    let _ = writer
+                        .emit(&PluginToHost::Inbound {
+                            envelope: item.envelope,
+                            text: item.text,
+                        })
+                        .await;
+                }
+            }
+            Ok(Err(err)) => {
+                let detail = err.to_string();
+                if last_connected != Some(false) || last_detail.as_deref() != Some(detail.as_str())
+                {
+                    last_connected = Some(false);
+                    last_detail = Some(detail.clone());
+                    set_status(&status, &writer, false, Some(detail)).await;
+                }
+            }
+            Err(join_err) => {
+                let detail = format!("desktop monitor task error: {join_err}");
+                last_connected = Some(false);
+                last_detail = Some(detail.clone());
+                set_status(&status, &writer, false, Some(detail)).await;
+            }
+        }
+
+        if wait_or_stop(&mut stop, poll_interval).await {
+            break;
         }
     }
 }
@@ -446,7 +1048,6 @@ async fn run_default_poll_loop(
                 }
             }
             Err(TransportError::Timeout) => {
-                // Normal long-poll idle timeout: channel remains healthy.
                 budget.reset();
                 if !is_connected {
                     is_connected = true;

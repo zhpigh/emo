@@ -15,6 +15,10 @@ pub const PLUGIN_ID: &str = "wechat";
 pub const CHANNEL_ID: &str = "wechat";
 pub const DISPLAY_NAME: &str = "微信";
 
+pub const ENV_MODE: &str = "EMO_WECHAT_MODE";
+pub const ENV_POLL_INTERVAL_MS: &str = "EMO_WECHAT_POLL_INTERVAL_MS";
+pub const ENV_OCR_LEVEL: &str = "EMO_WECHAT_OCR_LEVEL";
+pub const ENV_NOTIFICATIONS: &str = "EMO_WECHAT_NOTIFICATIONS";
 pub const ENV_TRANSPORT: &str = "EMO_WECHAT_TRANSPORT";
 
 // Default official outbound HTTPS JSON long-polling env vars (with v1 fallback names).
@@ -54,6 +58,7 @@ pub const DEFAULT_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
 pub const DEFAULT_KF_API_BASE: &str = "https://qyapi.weixin.qq.com";
 pub const DEFAULT_POLL_TIMEOUT_MS: u64 = 35_000;
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 45_000;
+pub const DEFAULT_DESKTOP_POLL_INTERVAL_MS: u64 = 750;
 pub const DEFAULT_KF_POLL_INTERVAL_MS: u64 = 1_000;
 
 pub const MAX_TOKEN_BYTES: usize = 4_096;
@@ -122,8 +127,40 @@ impl fmt::Debug for KfTransportConfig {
     }
 }
 
+#[derive(Clone)]
+pub struct DesktopModeConfig {
+    pub poll_interval: Duration,
+    pub fast_ocr: bool,
+    pub notifications_enabled: bool,
+    pub allowed_targets: BTreeSet<String>,
+}
+
+impl Default for DesktopModeConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval: Duration::from_millis(DEFAULT_DESKTOP_POLL_INTERVAL_MS),
+            fast_ocr: false,
+            notifications_enabled: true,
+            allowed_targets: BTreeSet::new(),
+        }
+    }
+}
+
+impl fmt::Debug for DesktopModeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DesktopModeConfig")
+            .field("poll_interval", &self.poll_interval)
+            .field("fast_ocr", &self.fast_ocr)
+            .field("notifications_enabled", &self.notifications_enabled)
+            .field("allowed_targets_count", &self.allowed_targets.len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum WeChatTransportConfig {
+    Desktop(DesktopModeConfig),
+    Mock(DesktopModeConfig, Value),
     Default(DefaultTransportConfig),
     Kf(KfTransportConfig),
 }
@@ -136,9 +173,10 @@ pub struct WeChatConfig {
 
 impl WeChatConfig {
     pub fn from_env_and_json(config_json: &Value) -> Result<Self, ConfigError> {
-        let mode = read_opt_str(config_json, "transport", &[ENV_TRANSPORT])
-            .unwrap_or_else(|| "default".to_string())
-            .to_ascii_lowercase();
+        let explicit_mode =
+            read_opt_str(config_json, "mode", &[ENV_MODE]).map(|s| s.to_ascii_lowercase());
+        let explicit_transport = read_opt_str(config_json, "transport", &[ENV_TRANSPORT])
+            .map(|s| s.to_ascii_lowercase());
 
         let max_attempts = read_opt_u64(
             config_json,
@@ -156,16 +194,48 @@ impl WeChatConfig {
         let reconnect =
             ReconnectPolicy::validated(max_attempts, reconnect_base_ms, reconnect_max_ms);
 
-        let transport = match mode.as_str() {
-            "default" | "longpoll" | "bot" | "" => {
-                WeChatTransportConfig::Default(load_default_config(config_json)?)
+        let transport = if let Some(mode) = explicit_mode {
+            match mode.as_str() {
+                "desktop" | "personal" | "" => {
+                    WeChatTransportConfig::Desktop(load_desktop_config(config_json)?)
+                }
+                "mock" => WeChatTransportConfig::Mock(
+                    load_desktop_config(config_json)?,
+                    config_json.clone(),
+                ),
+                "legacy" | "ilink" | "default" | "longpoll" | "bot" => {
+                    WeChatTransportConfig::Default(load_default_config(config_json)?)
+                }
+                "kf" => WeChatTransportConfig::Kf(load_kf_config(config_json)?),
+                other => {
+                    return Err(ConfigError::Invalid(format!(
+                        "unsupported EMO_WECHAT_MODE `{other}` (expected `desktop`, `mock`, `legacy`, or `kf`)"
+                    )));
+                }
             }
-            "kf" => WeChatTransportConfig::Kf(load_kf_config(config_json)?),
-            other => {
-                return Err(ConfigError::Invalid(format!(
-                    "unsupported wechat transport mode `{other}` (expected `default` or `kf`)"
-                )));
+        } else if let Some(tr) = explicit_transport {
+            match tr.as_str() {
+                "desktop" => WeChatTransportConfig::Desktop(load_desktop_config(config_json)?),
+                "mock" => WeChatTransportConfig::Mock(
+                    load_desktop_config(config_json)?,
+                    config_json.clone(),
+                ),
+                "default" | "longpoll" | "bot" => {
+                    WeChatTransportConfig::Default(load_default_config(config_json)?)
+                }
+                "kf" => WeChatTransportConfig::Kf(load_kf_config(config_json)?),
+                other => {
+                    return Err(ConfigError::Invalid(format!(
+                        "unsupported wechat transport mode `{other}`"
+                    )));
+                }
             }
+        } else if read_opt_str(config_json, "token", &[ENV_TOKEN, ENV_LEGACY_TOKEN]).is_some() {
+            // Optional legacy env-gated fallback when a legacy bot token is explicitly provided.
+            WeChatTransportConfig::Default(load_default_config(config_json)?)
+        } else {
+            // Default: real personal WeChat desktop backend.
+            WeChatTransportConfig::Desktop(load_desktop_config(config_json)?)
         };
 
         Ok(Self {
@@ -173,6 +243,51 @@ impl WeChatConfig {
             reconnect,
         })
     }
+}
+
+pub fn load_desktop_config(config_json: &Value) -> Result<DesktopModeConfig, ConfigError> {
+    let poll_interval_ms = read_opt_u64(config_json, "poll_interval_ms", &[ENV_POLL_INTERVAL_MS])
+        .unwrap_or(DEFAULT_DESKTOP_POLL_INTERVAL_MS)
+        .clamp(100, 10_000);
+
+    let fast_ocr = read_opt_str(config_json, "ocr_level", &[ENV_OCR_LEVEL])
+        .map(|s| s.eq_ignore_ascii_case("fast"))
+        .unwrap_or(false);
+
+    let notifications_enabled = read_opt_str(config_json, "notifications", &[ENV_NOTIFICATIONS])
+        .map(|s| {
+            !matches!(
+                s.to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+        .unwrap_or(true);
+
+    let mut allowed_targets = BTreeSet::new();
+    if let Some(raw) = read_opt_str(
+        config_json,
+        "allowed_targets",
+        &[ENV_ALLOWED_TARGETS, ENV_LEGACY_ALLOWED_TARGETS],
+    ) {
+        for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if item.len() > MAX_ID_BYTES {
+                return Err(ConfigError::Invalid(
+                    "allowed target exceeds max length".into(),
+                ));
+            }
+            if allowed_targets.len() >= MAX_TARGETS {
+                return Err(ConfigError::Invalid("too many allowed targets".into()));
+            }
+            allowed_targets.insert(item.to_string());
+        }
+    }
+
+    Ok(DesktopModeConfig {
+        poll_interval: Duration::from_millis(poll_interval_ms),
+        fast_ocr,
+        notifications_enabled,
+        allowed_targets,
+    })
 }
 
 fn load_default_config(config_json: &Value) -> Result<DefaultTransportConfig, ConfigError> {
