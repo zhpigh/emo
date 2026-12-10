@@ -197,9 +197,13 @@ fn manifest_passes_validation() {
         assert!(manifest.capabilities.iter().any(|c| c == cap));
     }
     let actions: Vec<&str> = manifest.actions.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(actions, vec!["todo_create", "approval_list"]);
+    assert_eq!(
+        actions,
+        vec!["todo_create", "approval_list", "locate_target"]
+    );
     assert!(manifest.actions[0].requires_approval);
     assert!(!manifest.actions[1].requires_approval);
+    assert!(!manifest.actions[2].requires_approval);
 }
 
 #[tokio::test]
@@ -834,7 +838,12 @@ async fn dingtalk_personal_user_mode_zero_relogin_pull_multi_send_and_extensions
             assert!(capabilities.iter().any(|c| c == "list_contacts"));
             assert!(capabilities.iter().any(|c| c == "list_conversations"));
             assert!(capabilities.iter().any(|c| c == "fetch_messages"));
-            assert_eq!(actions.len(), 2);
+            assert_eq!(actions.len(), 3);
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| a.name == "locate_target" && !a.requires_approval)
+            );
         }
         other => panic!("expected Hello, got {other:?}"),
     }
@@ -946,10 +955,22 @@ async fn dingtalk_personal_user_mode_zero_relogin_pull_multi_send_and_extensions
     }
     assert_eq!(sent_calls.lock().await.len(), 2);
 
-    // 6. Unique extension actions: todo.create, approval_list
+    // 6. Unique extension actions: todo.create, approval_list, locate_target
     for (rid, act, params) in [
         ("a1", "todo.create", json!({ "subject": "Review PR" })),
         ("a2", "approval_list", json!({ "limit": 10 })),
+        (
+            "a3",
+            "locate_target",
+            json!({
+                "target_kind": "conversation",
+                "display_name": "Alice Chen",
+                "mock_window": { "x": 100.0, "y": 60.0, "width": 1200.0, "height": 800.0 },
+                "mock_boxes": [
+                    { "text": "Alice Chen", "x": 0.177, "y": 0.214, "w": 0.06, "h": 0.02 }
+                ]
+            }),
+        ),
     ] {
         proc.send(&HostToPlugin::InvokeAction {
             request_id: rid.into(),
@@ -960,7 +981,12 @@ async fn dingtalk_personal_user_mode_zero_relogin_pull_multi_send_and_extensions
         match proc.recv(Duration::from_secs(5)).await {
             PluginToHost::ActionResult { ok, data, .. } => {
                 assert!(ok, "action {act} failed");
-                assert!(data.is_some());
+                let payload = data.expect("expected data payload");
+                if act == "locate_target" {
+                    assert_eq!(payload["located"], json!(true));
+                    assert_eq!(payload["precision"], json!("row"));
+                    assert_eq!(payload["app"], json!("DingTalk"));
+                }
             }
             other => panic!("expected ActionResult, got {other:?}"),
         }

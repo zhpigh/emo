@@ -24,6 +24,8 @@ typedef struct {
     int32_t app_pid;
     int32_t is_focused;
     uint32_t main_window_id;
+    double main_x;
+    double main_y;
     double main_w;
     double main_h;
     int32_t looks_like_login_window;
@@ -110,6 +112,8 @@ void emo_dt_inspect_readiness(EmoDtReadiness *out) {
                 if (area > bestMainArea) {
                     bestMainArea = area;
                     out->main_window_id = wid;
+                    out->main_x = b.origin.x;
+                    out->main_y = b.origin.y;
                     out->main_w = b.size.width;
                     out->main_h = b.size.height;
                 }
@@ -124,6 +128,8 @@ void emo_dt_inspect_readiness(EmoDtReadiness *out) {
 
         if (out->main_window_id == 0 && smallWinId != 0) {
             out->main_window_id = smallWinId;
+            out->main_x = smallBounds.origin.x;
+            out->main_y = smallBounds.origin.y;
             out->main_w = smallBounds.size.width;
             out->main_h = smallBounds.size.height;
             out->looks_like_login_window = 1;
@@ -415,4 +421,26 @@ int32_t emo_dt_capture_and_ocr(
 
 void emo_dt_free_string(char *ptr) {
     if (ptr) free(ptr);
+}
+
+// Explicitly activate/raise DingTalk.app ONLY when requested by user-initiated `locate_target`.
+// NEVER called during background polling, reading, or silent auto-launch.
+int32_t emo_dt_activate_app(int32_t pid) {
+    @autoreleasepool {
+        NSRunningApplication *app = nil;
+        if (pid > 0) {
+            app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+        }
+        if (!app) {
+            NSArray<NSRunningApplication *> *apps =
+                [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.alibaba.DingTalkMac"];
+            app = apps.firstObject;
+        }
+        if (!app) {
+            return -1;
+        }
+        [app unhide];
+        BOOL ok = [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+        return ok ? 0 : -2;
+    }
 }

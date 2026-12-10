@@ -15,7 +15,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use crate::config::{
     ENV_APP_TOKEN, ENV_BOT_TOKEN, ENV_MODE, ENV_USER_TOKEN, SlackConfig, SlackMode,
 };
-use crate::desktop::{DesktopAdapter, detect_local_desktop};
+use crate::desktop::{DesktopAdapter, detect_local_desktop, locate_slack_target};
 use crate::gateway::{AppsNetConnector, HELLO_TIMEOUT, ReconnectBudget, SessionEvent};
 use crate::transport::{Destination, HttpTransport, parse_destinations, valid_ts};
 
@@ -77,6 +77,22 @@ pub fn action_specs() -> Vec<PluginActionSpec> {
                 "properties": {
                     "channel": { "type": "string" },
                     "limit": { "type": "integer" }
+                }
+            }),
+            requires_approval: false,
+        },
+        PluginActionSpec {
+            name: "locate_target".to_owned(),
+            description: "Bring Slack desktop forward and return screen coordinates for a target conversation, contact, or group row".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "target_kind": {
+                        "type": "string",
+                        "enum": ["conversation", "contact", "group_owner"]
+                    },
+                    "target_id": { "type": "string" },
+                    "display_name": { "type": "string" }
                 }
             }),
             requires_approval: false,
@@ -926,7 +942,12 @@ where
                     let backend = state.backend.lock().await.clone();
                     let frame = match backend {
                         Some(ActiveBackend::Api(api)) => {
-                            match api.invoke_action(&normalized, &params).await {
+                            let res = if normalized == "locate_target" {
+                                locate_slack_target(&params, Vec::new(), false).await
+                            } else {
+                                api.invoke_action(&normalized, &params).await
+                            };
+                            match res {
                                 Ok(data) => PluginToHost::ActionResult {
                                     request_id,
                                     ok: true,

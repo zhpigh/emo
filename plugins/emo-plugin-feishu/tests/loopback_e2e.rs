@@ -199,10 +199,14 @@ fn manifest_passes_validation() {
         assert!(manifest.capabilities.iter().any(|c| c == cap));
     }
     let actions: Vec<&str> = manifest.actions.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(actions, vec!["doc_read", "doc_create", "calendar_list"]);
+    assert_eq!(
+        actions,
+        vec!["doc_read", "doc_create", "calendar_list", "locate_target"]
+    );
     assert!(!manifest.actions[0].requires_approval);
     assert!(manifest.actions[1].requires_approval);
     assert!(!manifest.actions[2].requires_approval);
+    assert!(!manifest.actions[3].requires_approval);
 }
 
 #[tokio::test]
@@ -728,7 +732,7 @@ async fn feishu_personal_user_oauth_zero_relogin_pull_multi_send_and_extensions(
         tmp.path(),
     );
 
-    // 1. Hello advertises all capabilities + 3 actions
+    // 1. Hello advertises all capabilities + 4 actions
     proc.send(&HostToPlugin::Hello {
         protocol_version: PROTOCOL_VERSION,
         host_version: "0.2.0".into(),
@@ -743,7 +747,12 @@ async fn feishu_personal_user_oauth_zero_relogin_pull_multi_send_and_extensions(
             assert!(capabilities.iter().any(|c| c == "list_contacts"));
             assert!(capabilities.iter().any(|c| c == "list_conversations"));
             assert!(capabilities.iter().any(|c| c == "fetch_messages"));
-            assert_eq!(actions.len(), 3);
+            assert_eq!(actions.len(), 4);
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| a.name == "locate_target" && !a.requires_approval)
+            );
         }
         other => panic!("expected Hello, got {other:?}"),
     }
@@ -857,11 +866,25 @@ async fn feishu_personal_user_oauth_zero_relogin_pull_multi_send_and_extensions(
     }
     assert_eq!(sent_calls.lock().await.len(), 2);
 
-    // 8. Unique Feishu extension actions: doc.read, doc_create, calendar_list
+    // 8. Unique Feishu extension actions: doc.read, doc_create, calendar_list, locate_target
     for (rid, act, params) in [
         ("a1", "doc.read", json!({ "document_id": "doxcn_123" })),
         ("a2", "doc_create", json!({ "title": "Spec" })),
         ("a3", "calendar.list", json!({ "limit": 10 })),
+        (
+            "a4",
+            "locate_target",
+            json!({
+                "target_kind": "conversation",
+                "target_id": "oc_grp_1",
+                "display_name": "Engineering",
+                "mock_app": "Feishu",
+                "mock_window": { "x": 120.0, "y": 60.0, "width": 1100.0, "height": 760.0 },
+                "mock_boxes": [
+                    { "text": "Engineering", "x": 0.09, "y": 0.22, "w": 0.12, "h": 0.022 }
+                ]
+            }),
+        ),
     ] {
         proc.send(&HostToPlugin::InvokeAction {
             request_id: rid.into(),
@@ -872,7 +895,12 @@ async fn feishu_personal_user_oauth_zero_relogin_pull_multi_send_and_extensions(
         match proc.recv(Duration::from_secs(5)).await {
             PluginToHost::ActionResult { ok, data, .. } => {
                 assert!(ok, "action {act} failed");
-                assert!(data.is_some());
+                let payload = data.expect("expected data payload");
+                if act == "locate_target" {
+                    assert_eq!(payload["located"], json!(true));
+                    assert_eq!(payload["precision"], json!("row"));
+                    assert_eq!(payload["app"], json!("Feishu"));
+                }
             }
             other => panic!("expected ActionResult for {act}, got {other:?}"),
         }

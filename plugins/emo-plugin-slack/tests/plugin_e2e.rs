@@ -130,11 +130,17 @@ fn manifest_validates_against_plugin_contract() {
     let actions: Vec<&str> = manifest.actions.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(
         actions,
-        vec!["reaction_add", "thread_reply", "channel_members"]
+        vec![
+            "reaction_add",
+            "thread_reply",
+            "channel_members",
+            "locate_target"
+        ]
     );
     assert!(manifest.actions[0].requires_approval);
     assert!(manifest.actions[1].requires_approval);
     assert!(!manifest.actions[2].requires_approval);
+    assert!(!manifest.actions[3].requires_approval);
 }
 
 #[tokio::test]
@@ -613,7 +619,7 @@ async fn personal_xoxp_user_token_zero_relogin_pull_multi_send_and_extensions() 
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
 
-    // 1. Hello handshake verifies capabilities + 3 extension actions
+    // 1. Hello handshake verifies capabilities + 4 extension actions
     send_frame(
         &mut stdin,
         &HostToPlugin::Hello {
@@ -631,7 +637,12 @@ async fn personal_xoxp_user_token_zero_relogin_pull_multi_send_and_extensions() 
             assert!(capabilities.iter().any(|c| c == "list_contacts"));
             assert!(capabilities.iter().any(|c| c == "list_conversations"));
             assert!(capabilities.iter().any(|c| c == "fetch_messages"));
-            assert_eq!(actions.len(), 3);
+            assert_eq!(actions.len(), 4);
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| a.name == "locate_target" && !a.requires_approval)
+            );
         }
         other => panic!("expected Hello, got {other:?}"),
     }
@@ -759,7 +770,7 @@ async fn personal_xoxp_user_token_zero_relogin_pull_multi_send_and_extensions() 
     }
     assert_eq!(sent_calls.lock().await.len(), 2);
 
-    // 6. Unique extension actions: reaction.add, thread_reply, channel.members
+    // 6. Unique extension actions: reaction.add, thread_reply, channel.members, locate_target
     for (rid, act, params) in [
         (
             "a1",
@@ -776,6 +787,19 @@ async fn personal_xoxp_user_token_zero_relogin_pull_multi_send_and_extensions() 
             "channel.members",
             json!({ "channel": "channel:C100" }),
         ),
+        (
+            "a4",
+            "locate_target",
+            json!({
+                "target_kind": "conversation",
+                "display_name": "#engineering",
+                "mock_window": { "x": 120.0, "y": 80.0, "width": 1280.0, "height": 840.0 },
+                "mock_boxes": [
+                    { "text": "Channels", "x": 0.059, "y": 0.36, "w": 0.06, "h": 0.020 },
+                    { "text": "# engineering", "x": 0.065, "y": 0.46, "w": 0.09, "h": 0.020 }
+                ]
+            }),
+        ),
     ] {
         send_frame(
             &mut stdin,
@@ -789,7 +813,12 @@ async fn personal_xoxp_user_token_zero_relogin_pull_multi_send_and_extensions() 
         match recv_frame(&mut stdout).await {
             PluginToHost::ActionResult { ok, data, .. } => {
                 assert!(ok, "action {act} failed");
-                assert!(data.is_some());
+                let payload = data.expect("expected data payload");
+                if act == "locate_target" {
+                    assert_eq!(payload["located"], json!(true));
+                    assert_eq!(payload["precision"], json!("row"));
+                    assert_eq!(payload["app"], json!("Slack"));
+                }
             }
             other => panic!("expected ActionResult for {act}, got {other:?}"),
         }
