@@ -776,11 +776,8 @@ impl DesktopAdapter {
     }
 
     async fn refresh_live_snapshot(&self) {
-        if self.offline_mock {
-            return;
-        }
         #[cfg(target_os = "macos")]
-        {
+        if !self.offline_mock {
             let snap = tokio::task::spawn_blocking(capture_macos_snapshot)
                 .await
                 .ok()
@@ -837,6 +834,10 @@ impl DesktopAdapter {
                     self.messages.lock().await.insert(conv_id, views);
                 }
             }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = self.offline_mock;
         }
     }
 
