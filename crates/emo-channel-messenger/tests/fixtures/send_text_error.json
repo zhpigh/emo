@@ -1,9 +1,0 @@
-{
-  "error": {
-    "message": "fixture secret body and fixture-page-token must never reach diagnostics",
-    "type": "OAuthException",
-    "code": 100,
-    "subcode": 33,
-    "fbtrace_id": "fixture-trace"
-  }
-}

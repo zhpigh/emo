@@ -1,0 +1,12 @@
+# Generated Tauri v2 Mobile platform scaffolds
+tauri-mobile/src-tauri/gen/
+
+# Generated HarmonyOS NEXT build and staged artifacts
+harmonyos/.hvigor/
+harmonyos/build/
+harmonyos/oh_modules/
+harmonyos/entry/build/
+harmonyos/entry/libs/
+harmonyos/entry/oh_modules/
+harmonyos/entry/src/main/cpp/include/
+harmonyos/entry/src/main/resources/rawfile/shared-ui/

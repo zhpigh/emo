@@ -1,0 +1,32 @@
+{
+  "manifest_version": 1,
+  "id": "loopback",
+  "channel_id": "loopback",
+  "display_name": "Loopback",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "entrypoint": "bin/emo-plugin-loopback",
+  "capabilities": ["receive_text", "send_text", "auth_qr", "auth_discover", "list_conversations", "list_contacts", "fetch_messages"],
+  "required_env": [],
+  "optional_env": ["EMO_LOOPBACK_CONTROL_SOCK", "EMO_LOOPBACK_ECHO", "EMO_LOOPBACK_TOKEN", "EMO_LOOPBACK_USER", "EMO_LOOPBACK_ACCOUNT", "EMO_LOOPBACK_SECRET"],
+  "actions": [
+    {
+      "name": "ping_ext",
+      "description": "Sample non-privileged loopback extension action",
+      "input_schema": {
+        "type": "object",
+        "properties": { "message": { "type": "string" } }
+      },
+      "requires_approval": false
+    },
+    {
+      "name": "publish_ext",
+      "description": "Sample privileged loopback extension action requiring explicit human approval",
+      "input_schema": {
+        "type": "object",
+        "properties": { "title": { "type": "string" } }
+      },
+      "requires_approval": true
+    }
+  ]
+}

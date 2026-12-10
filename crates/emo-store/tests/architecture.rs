@@ -1,122 +1,336 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use emo_store::FactStore;
-
-const ALLOWED_COLUMNS: &[&str] = &[
-    "id",
-    "message_id",
-    "source",
-    "conversation_id",
-    "sender_hash",
-    "direction",
-    "status",
-    "size",
-    "kind",
-    "occurred_at",
-];
+use emo_proto::{
+    ApprovalMetadata, ApprovalState, DeliveryStatus, Envelope, Goal, GoalBudget, GoalState,
+    GoalStep, Handoff, MessageKind, PluginConversationKind, ReceiptStatus, RosterEntry,
+    RosterSource, Session, SessionState, StepReceipt, StepState, Visibility,
+};
+use emo_store::{
+    APPROVAL_FACT_COLUMNS, FactStore, GOAL_FACT_COLUMNS, GOAL_STEP_FACT_COLUMNS,
+    HANDOFF_FACT_COLUMNS, ROSTER_FACT_COLUMNS, SESSION_FACT_COLUMNS, STEP_RECEIPT_FACT_COLUMNS,
+    TASK_FACT_COLUMNS,
+};
 
 #[test]
-fn persisted_schema_is_an_allowlist_of_task_facts_only() {
+fn persisted_schema_matches_exact_metadata_only_allowlist() {
     let store = FactStore::open_in_memory().unwrap();
     let tables = store.schema_tables().unwrap();
-    assert_eq!(tables.len(), 1, "the sole user table must be task_facts");
-    assert_eq!(tables[0].name, "task_facts");
-    assert_eq!(
-        tables[0]
-            .columns
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<BTreeSet<_>>(),
-        ALLOWED_COLUMNS.iter().copied().collect::<BTreeSet<_>>(),
-        "task_facts must contain references/status only; any new column needs a security review"
-    );
-}
 
-#[test]
-fn task_fact_public_fields_cannot_silently_gain_content() {
-    let source = include_str!("../src/lib.rs");
-    let structure = source
-        .split("pub struct TaskFact {")
-        .nth(1)
-        .expect("TaskFact exists")
-        .split("\n}")
-        .next()
-        .unwrap();
-    let fields: BTreeSet<&str> = structure
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("pub "))
-        .filter_map(|line| line.split_once(':'))
-        .map(|(name, _)| name)
-        .collect();
-    assert_eq!(
-        fields,
-        ALLOWED_COLUMNS.iter().copied().collect::<BTreeSet<_>>(),
-        "a public content-bearing field would make persistence possible again"
-    );
-}
+    let expected: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::from([
+        (
+            "approval_facts",
+            APPROVAL_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        ("goal_facts", GOAL_FACT_COLUMNS.iter().copied().collect()),
+        (
+            "goal_step_facts",
+            GOAL_STEP_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "handoff_facts",
+            HANDOFF_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "roster_facts",
+            ROSTER_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "session_facts",
+            SESSION_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "step_receipt_facts",
+            STEP_RECEIPT_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        ("task_facts", TASK_FACT_COLUMNS.iter().copied().collect()),
+    ]);
 
-#[test]
-fn schema_contains_no_message_content_identifiers() {
-    let source = include_str!("../src/lib.rs");
-    let schema = source
-        .split("const SCHEMA: &str")
-        .nth(1)
-        .expect("schema exists")
-        .to_ascii_lowercase();
-    for forbidden in [
-        "message_body",
-        "message_text",
-        "raw_message",
-        "payload",
-        "content",
-        "body",
-        "plaintext",
-    ] {
-        assert!(
-            !schema.contains(forbidden),
-            "schema contains forbidden message-content identifier: {forbidden}"
+    assert_eq!(tables.len(), expected.len());
+    for table in tables {
+        let allowed = expected
+            .get(table.name.as_str())
+            .unwrap_or_else(|| panic!("unexpected persisted table: {}", table.name));
+        let actual: BTreeSet<&str> = table.columns.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(
+            &actual, allowed,
+            "table {} columns drifted from metadata-only allowlist",
+            table.name
         );
     }
 }
 
-/// The Stage 2 collaboration contract must not give the store a body carrier.
-/// This test reads the contract source directly so a future field addition
-/// fails here instead of silently making message content persistable.
 #[test]
-fn collaboration_metadata_has_no_body_carrying_field() {
-    let source = include_str!("../../emo-collab/src/lib.rs");
-    for structure in [
-        "pub struct SessionFacts {",
-        "pub struct HandoffFacts {",
-        "pub struct DeliveryStatus {",
-        "pub struct ApprovalGrant {",
+fn schema_sql_contains_no_body_or_content_columns() {
+    let source = include_str!("../src/lib.rs");
+    let schema = source
+        .split("const SCHEMA: &str = r#\"")
+        .nth(1)
+        .expect("SCHEMA exists")
+        .split("\"#;")
+        .next()
+        .expect("SCHEMA closes")
+        .to_ascii_lowercase();
+
+    // Only `body_sha256` and `body_bytes` (hash + integer size) are permitted;
+    // strip those two exact metadata identifiers before scanning for forbidden words.
+    let sanitized = schema
+        .replace("body_sha256", "")
+        .replace("body_bytes", "")
+        .replace("text not null", "")
+        .replace("text,", "")
+        .replace("text\n", "");
+
+    for forbidden in [
+        "body",
+        "content",
+        "payload",
+        "plaintext",
+        "transcript",
+        "summary",
+        "prompt",
+        "raw_event",
+        "secret",
+        "message_text",
+        "note",
     ] {
-        let body = source
-            .split(structure)
+        assert!(
+            !sanitized.contains(forbidden),
+            "SCHEMA contains forbidden content identifier: {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn proto_metadata_structs_have_no_body_fields() {
+    for (name, src) in [
+        ("Envelope", include_str!("../../emo-proto/src/envelope.rs")),
+        (
+            "ApprovalMetadata",
+            include_str!("../../emo-proto/src/approval.rs"),
+        ),
+        ("Session", include_str!("../../emo-proto/src/collab.rs")),
+        ("Handoff", include_str!("../../emo-proto/src/collab.rs")),
+        ("RosterEntry", include_str!("../../emo-proto/src/collab.rs")),
+        ("Goal", include_str!("../../emo-proto/src/dispatch.rs")),
+        ("GoalStep", include_str!("../../emo-proto/src/dispatch.rs")),
+        (
+            "StepReceipt",
+            include_str!("../../emo-proto/src/dispatch.rs"),
+        ),
+        (
+            "RegisteredActor",
+            include_str!("../../emo-proto/src/dispatch.rs"),
+        ),
+    ] {
+        let marker = format!("pub struct {name} {{");
+        let block = src
+            .split(&marker)
             .nth(1)
-            .unwrap_or_else(|| panic!("{structure} exists"))
+            .unwrap_or_else(|| panic!("{marker} missing"))
             .split("\n}")
             .next()
             .unwrap();
         for forbidden in [
-            "body",
-            "text",
-            "content",
-            "payload",
-            "transcript",
-            "summary",
-            "goal",
-            "title",
-            "prompt",
-            "result",
-            "filename",
-            "mention",
-            "raw_event",
+            "pub text:",
+            "pub body:",
+            "pub content:",
+            "pub payload:",
+            "pub note:",
+            "pub prompt:",
+            "pub transcript:",
+            "pub summary:",
         ] {
             assert!(
-                !body.contains(&format!("{forbidden}:")),
-                "{structure} must not carry a {forbidden} field"
+                !block.contains(forbidden),
+                "{name} must never carry body field `{forbidden}`"
             );
+        }
+    }
+}
+
+#[test]
+fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("facts.db");
+    let canary_inbound = "CANARY_SECRET_INBOUND_BODY_99118822";
+    let canary_outbound = "CANARY_SECRET_OUTBOUND_BODY_77334455";
+    let canary_goal_desc = "CANARY_SECRET_GOAL_DESC_55667788";
+    let canary_step_input = "CANARY_SECRET_STEP_INPUT_44332211";
+    let canary_receipt_out = "CANARY_SECRET_RECEIPT_OUT_88990011";
+
+    {
+        let store = FactStore::open(&db_path).unwrap();
+        let env = Envelope {
+            source: "loopback".into(),
+            conversation_id: "conv_1".into(),
+            message_id: "msg_1".into(),
+            timestamp_ms: 1_700_000_000_000,
+            sender_hash: "sha256:sender1".into(),
+            kind: MessageKind::Text,
+            size: canary_inbound.len(),
+            reply_to: None,
+            mentions: vec![],
+        };
+        store.record_inbound(&env).unwrap();
+
+        let approval = ApprovalMetadata {
+            approval_id: "apr_test001".into(),
+            channel: "loopback".into(),
+            target: "conv_1".into(),
+            body_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            body_bytes: canary_outbound.len(),
+            reply_to: None,
+            session_id: Some("sess_1".into()),
+            plugin_action: None,
+            requested_by: "ai-b".into(),
+            state: ApprovalState::Approved,
+            created_at_ms: 1_700_000_001_000,
+            expires_at_ms: 1_700_000_301_000,
+            decided_at_ms: Some(1_700_000_002_000),
+            decided_by: Some("human".into()),
+            sent_message_id: Some("lb_out_1".into()),
+        };
+        store.upsert_approval(&approval).unwrap();
+
+        store
+            .record_outbound(
+                "lb_out_1",
+                "loopback",
+                "conv_1",
+                "human",
+                DeliveryStatus::Sent,
+                canary_outbound.len(),
+                1_700_000_002_000,
+            )
+            .unwrap();
+
+        let session = Session {
+            session_id: "sess_1".into(),
+            channel: "loopback".into(),
+            conversation_id: "conv_1".into(),
+            owner_actor_id: "human".into(),
+            assigned_actor_id: Some("ai-b".into()),
+            state: SessionState::Active,
+            revision: 2,
+            actor_visibility: BTreeMap::from([
+                ("human".into(), Visibility::SourceBody),
+                ("ai-b".into(), Visibility::SourceBody),
+            ]),
+            created_at_ms: 1_700_000_000_500,
+            updated_at_ms: 1_700_000_001_500,
+            last_handoff: None,
+        };
+        store.upsert_session(&session).unwrap();
+
+        let handoff = Handoff {
+            handoff_id: "hof_1".into(),
+            session_id: "sess_1".into(),
+            from_actor: "ai-a".into(),
+            to_actor: "ai-b".into(),
+            target_visibility: Visibility::SourceBody,
+            from_revision: 1,
+            created_at_ms: 1_700_000_001_500,
+            completed_at_ms: Some(1_700_000_001_500),
+        };
+        store.record_handoff(&handoff).unwrap();
+
+        let receipt = StepReceipt {
+            receipt_id: "rcp_1".into(),
+            goal_id: "goal_1".into(),
+            step_id: "step_1".into(),
+            actor_id: "ai-a".into(),
+            attempt: 1,
+            status: ReceiptStatus::Completed,
+            output_sha256: Some(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            ),
+            output_bytes: canary_receipt_out.len(),
+            error_code: None,
+            recorded_at_ms: 1_700_000_002_000,
+        };
+        let goal = Goal {
+            goal_id: "goal_1".into(),
+            owner_actor_id: "human".into(),
+            state: GoalState::Completed,
+            channel: Some("loopback".into()),
+            target: Some("conv_1".into()),
+            session_id: Some("sess_1".into()),
+            description_sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+                .into(),
+            description_bytes: canary_goal_desc.len(),
+            budget: GoalBudget::default(),
+            total_dispatches: 1,
+            total_failures: 0,
+            circuit_breaker_reason: None,
+            steps: vec![GoalStep {
+                step_id: "step_1".into(),
+                state: StepState::Completed,
+                depends_on: vec![],
+                required_capabilities: vec!["analyze".into()],
+                channel: Some("loopback".into()),
+                target: Some("conv_1".into()),
+                outbound_delivery: false,
+                plugin_action: Some("publish_ext".into()),
+                assigned_actor_id: Some("ai-a".into()),
+                selected_channel: Some("loopback".into()),
+                selected_target: Some("conv_1".into()),
+                session_id: Some("sess_1".into()),
+                handoff_id: None,
+                approval_id: None,
+                input_sha256: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+                    .into(),
+                input_bytes: canary_step_input.len(),
+                attempts: 1,
+                max_retries: None,
+                dispatched_at_ms: Some(1_700_000_001_000),
+                claimed_at_ms: Some(1_700_000_001_100),
+                completed_at_ms: Some(1_700_000_002_000),
+                last_receipt: Some(receipt.clone()),
+            }],
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_002_000,
+            deadline_ms: 1_700_000_300_000,
+            completed_at_ms: Some(1_700_000_002_000),
+        };
+        store.upsert_goal(&goal).unwrap();
+        store.record_step_receipt(&receipt).unwrap();
+
+        let roster_entry = RosterEntry {
+            channel_id: "loopback".into(),
+            channel_display_name: "Loopback".into(),
+            conversation_id: "conv_1".into(),
+            title: "Project Group".into(),
+            kind: PluginConversationKind::Group,
+            owner_name: Some("Alice".into()),
+            group_tag: Some("work".into()),
+            source: RosterSource::AiTakeover,
+            active_actor_id: Some("ai-b".into()),
+            pinned: false,
+            updated_at_ms: 1_700_000_002_500,
+        };
+        store.upsert_roster_entry(&roster_entry).unwrap();
+        let loaded = store.load_roster_entries().unwrap();
+        assert_eq!(loaded, vec![roster_entry]);
+        store.checkpoint_truncate().unwrap();
+    }
+
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().is_file() {
+            let raw = std::fs::read(entry.path()).unwrap();
+            for (label, canary) in [
+                ("inbound body", canary_inbound),
+                ("outbound body", canary_outbound),
+                ("goal description", canary_goal_desc),
+                ("step input", canary_step_input),
+                ("receipt output", canary_receipt_out),
+            ] {
+                assert!(
+                    !raw.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                    "{label} canary leaked to {:?}",
+                    entry.path()
+                );
+            }
         }
     }
 }

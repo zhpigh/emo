@@ -1,0 +1,70 @@
+{
+  "manifest_version": 1,
+  "id": "slack",
+  "channel_id": "slack",
+  "display_name": "Slack",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "entrypoint": "bin/emo-plugin-slack",
+  "capabilities": [
+    "receive_text",
+    "send_text",
+    "auth_oauth",
+    "auth_discover",
+    "list_conversations",
+    "list_contacts",
+    "fetch_messages"
+  ],
+  "required_env": [],
+  "optional_env": [
+    "EMO_SLACK_MODE",
+    "EMO_SLACK_AUTO_LAUNCH",
+    "EMO_SLACK_USER_TOKEN",
+    "EMO_SLACK_APP_TOKEN",
+    "EMO_SLACK_BOT_TOKEN",
+    "EMO_SLACK_MAX_RECONNECT_ATTEMPTS"
+  ],
+  "actions": [
+    {
+      "name": "reaction_add",
+      "description": "Add an emoji reaction to a Slack message",
+      "input_schema": {
+        "type": "object",
+        "required": ["channel", "timestamp", "name"],
+        "properties": {
+          "channel": { "type": "string" },
+          "timestamp": { "type": "string" },
+          "name": { "type": "string" }
+        }
+      },
+      "requires_approval": true
+    },
+    {
+      "name": "thread_reply",
+      "description": "Reply directly to a Slack thread",
+      "input_schema": {
+        "type": "object",
+        "required": ["conversation_id", "thread_ts", "text"],
+        "properties": {
+          "conversation_id": { "type": "string" },
+          "thread_ts": { "type": "string" },
+          "text": { "type": "string" }
+        }
+      },
+      "requires_approval": true
+    },
+    {
+      "name": "channel_members",
+      "description": "List member user IDs of a Slack channel",
+      "input_schema": {
+        "type": "object",
+        "required": ["channel"],
+        "properties": {
+          "channel": { "type": "string" },
+          "limit": { "type": "integer" }
+        }
+      },
+      "requires_approval": false
+    }
+  ]
+}

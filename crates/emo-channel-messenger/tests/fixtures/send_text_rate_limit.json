@@ -1,9 +1,0 @@
-{
-  "error": {
-    "message": "fixture secret body",
-    "type": "OAuthException",
-    "code": 613,
-    "subcode": 1996,
-    "fbtrace_id": "fixture-trace"
-  }
-}

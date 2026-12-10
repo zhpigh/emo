@@ -1,0 +1,654 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{Value, json};
+
+const BODY_CANARY_MCP: &str = "ROSTER_E2E_CANARY_SECRET_BODY_MCP_112233";
+const BODY_CANARY_UI: &str = "ROSTER_E2E_CANARY_SECRET_BODY_UI_445566";
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct McpClient {
+    child: ChildGuard,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl McpClient {
+    fn spawn(emo_bin: &Path, emo_home: &Path, actor: &str) -> Self {
+        let mut child = Command::new(emo_bin)
+            .args(["mcp", "--actor", actor])
+            .env("EMO_HOME", emo_home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn emo mcp");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child: ChildGuard(child),
+            stdin,
+            stdout,
+            next_id: 1,
+        }
+    }
+
+    fn rpc(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        });
+        let mut bytes = serde_json::to_vec(&req).unwrap();
+        bytes.push(b'\n');
+        self.stdin.write_all(&bytes).unwrap();
+        self.stdin.flush().unwrap();
+
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("valid JSON-RPC response")
+    }
+
+    fn call_tool(&mut self, name: &str, args: Value) -> (bool, Value) {
+        let resp = self.rpc("tools/call", json!({ "name": name, "arguments": args }));
+        let result = &resp["result"];
+        let is_error = result["isError"].as_bool().unwrap_or(false);
+        let text = result["content"][0]["text"]
+            .as_str()
+            .expect("tool content text");
+        let parsed: Value = serde_json::from_str(text).expect("tool JSON text");
+        (is_error, parsed)
+    }
+
+    fn close(mut self) {
+        drop(self.stdin);
+        let _ = self.child.0.wait();
+    }
+}
+
+fn find_or_build_loopback_plugin(emo_bin: &Path) -> PathBuf {
+    let bin_dir = emo_bin.parent().expect("emo bin has parent dir");
+    let candidate = bin_dir.join("emo-plugin-loopback");
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "-p",
+            "emo-plugin-loopback",
+            "--bin",
+            "emo-plugin-loopback",
+        ])
+        .env("CARGO_BUILD_JOBS", "2")
+        .status()
+        .expect("build emo-plugin-loopback");
+    assert!(status.success(), "building emo-plugin-loopback failed");
+    assert!(candidate.is_file());
+    candidate
+}
+
+fn run_emo(
+    emo_bin: &Path,
+    emo_home: &Path,
+    args: &[&str],
+    stdin_data: Option<&str>,
+) -> (bool, Value, String) {
+    let mut cmd = Command::new(emo_bin);
+    cmd.args(args)
+        .env("EMO_HOME", emo_home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if stdin_data.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let mut child = cmd.spawn().expect("spawn emo");
+    if let Some(input) = stdin_data {
+        let mut s = child.stdin.take().unwrap();
+        s.write_all(input.as_bytes()).unwrap();
+        drop(s);
+    }
+    let output = child.wait_with_output().expect("wait emo");
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let val = if stdout.is_empty() {
+        json!({ "stderr": stderr })
+    } else {
+        serde_json::from_str(&stdout).unwrap_or_else(|_| json!({ "raw": stdout, "stderr": stderr }))
+    };
+    (output.status.success(), val, stderr)
+}
+
+fn http_request(
+    addr: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect emo ui");
+    let body_bytes = body.unwrap_or("").as_bytes();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(tok) = token {
+        req.push_str(&format!("X-Emo-Token: {tok}\r\n"));
+    }
+    if !body_bytes.is_empty() {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body_bytes.len()
+        ));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).unwrap();
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).unwrap();
+    }
+    stream.flush().unwrap();
+
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    let (head, resp_body) = raw.split_once("\r\n\r\n").expect("valid HTTP response");
+    let status: u16 = head
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, resp_body.to_string())
+}
+
+fn scan_dir_for_canaries(dir: &Path, canaries: &[&str]) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.is_dir() {
+            scan_dir_for_canaries(&path, canaries);
+        } else if meta.is_file() {
+            let bytes = fs::read(&path).unwrap();
+            for canary in canaries {
+                assert!(
+                    !bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                    "FORBIDDEN CANARY `{canary}` FOUND ON DISK AT {}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+fn package_channel_with_dotted_actions(
+    plugin_bin: &Path,
+    dest_dir: &Path,
+    id: &str,
+    display_name: &str,
+) {
+    fs::create_dir_all(dest_dir.join("bin")).unwrap();
+    let entry_rel = format!("bin/emo-plugin-{id}");
+    fs::copy(plugin_bin, dest_dir.join(&entry_rel)).unwrap();
+    let manifest = json!({
+        "manifest_version": 1,
+        "id": id,
+        "channel_id": id,
+        "display_name": display_name,
+        "version": "0.2.0",
+        "protocol_version": 1,
+        "entrypoint": entry_rel,
+        "capabilities": [
+            "receive_text",
+            "send_text",
+            "list_conversations",
+            "list_contacts",
+            "fetch_messages"
+        ],
+        "actions": [
+            {
+                "name": "chat.mark_read",
+                "description": "Mark a conversation read",
+                "input_schema": { "type": "object" },
+                "requires_approval": false
+            },
+            {
+                "name": "moments.browse",
+                "description": "Browse social feed",
+                "input_schema": { "type": "object" },
+                "requires_approval": false
+            },
+            {
+                "name": "doc.read",
+                "description": "Read a channel document",
+                "input_schema": { "type": "object" },
+                "requires_approval": false
+            }
+        ]
+    });
+    fs::write(
+        dest_dir.join("plugin.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn e2e_dotted_actions_roster_curation_ai_auto_surface_and_telegram_ui() {
+    let emo_bin = PathBuf::from(env!("CARGO_BIN_EXE_emo"));
+    let plugin_bin = find_or_build_loopback_plugin(&emo_bin);
+
+    let temp_root = tempfile::tempdir().unwrap();
+    let emo_home = temp_root.path().join("emo-home");
+
+    // 1. Install two plugins with distinct display names AND dotted extension action names.
+    let pkg_alpha = temp_root.path().join("pkg-chan-a");
+    let pkg_beta = temp_root.path().join("pkg-chan-b");
+    package_channel_with_dotted_actions(&plugin_bin, &pkg_alpha, "chan-a", "微信");
+    package_channel_with_dotted_actions(&plugin_bin, &pkg_beta, "chan-b", "Telegram");
+
+    let (ok, inst_a, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["plugin", "install", pkg_alpha.to_str().unwrap()],
+        None,
+    );
+    assert!(
+        ok,
+        "plugin install with dotted actions must succeed: {inst_a}"
+    );
+    assert_eq!(inst_a["installed"]["actions"].as_array().unwrap().len(), 3);
+
+    let (ok, inst_b, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["plugin", "install", pkg_beta.to_str().unwrap()],
+        None,
+    );
+    assert!(ok, "second plugin install failed: {inst_b}");
+
+    // Start daemon cleanly.
+    let (ok, started, stderr) = run_emo(&emo_bin, &emo_home, &["daemon", "start"], None);
+    assert!(ok, "daemon start failed: {started} {stderr}");
+
+    // Verify dotted extension actions are listed via CLI.
+    let (ok, act_list, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["action", "list", "--channel", "chan-a"],
+        None,
+    );
+    assert!(ok, "action list failed: {act_list}");
+    let act_names: Vec<&str> = act_list["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert!(act_names.contains(&"chat.mark_read"));
+    assert!(act_names.contains(&"moments.browse"));
+    assert!(act_names.contains(&"doc.read"));
+
+    // 2. Owner curates friends & groups with source-channel badges, group owner, and friend-group tags.
+    let (ok, curated1, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &[
+            "roster",
+            "add",
+            "--channel",
+            "chan-a",
+            "--conversation",
+            "friend_alice",
+            "--title",
+            "Alice",
+            "--kind",
+            "direct",
+            "--group-tag",
+            "VIP",
+        ],
+        None,
+    );
+    assert!(ok, "roster add friend failed: {curated1}");
+    assert_eq!(curated1["entry"]["channel_display_name"], json!("微信"));
+    assert_eq!(curated1["entry"]["source"], json!("owner_curated"));
+    assert_eq!(curated1["entry"]["group_tag"], json!("VIP"));
+    assert_eq!(curated1["entry"]["pinned"], json!(true));
+
+    let (ok, curated2, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &[
+            "roster",
+            "add",
+            "--channel",
+            "chan-b",
+            "--conversation",
+            "grp_core",
+            "--title",
+            "Core Team",
+            "--kind",
+            "group",
+            "--owner-name",
+            "Bob",
+            "--group-tag",
+            "Work",
+        ],
+        None,
+    );
+    assert!(ok, "roster add group failed: {curated2}");
+    assert_eq!(curated2["entry"]["channel_display_name"], json!("Telegram"));
+    assert_eq!(curated2["entry"]["owner_name"], json!("Bob"));
+
+    // Filter curated roster by group_tag.
+    let (ok, work_roster, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["roster", "list", "--group-tag", "Work"],
+        None,
+    );
+    assert!(ok);
+    assert_eq!(work_roster["roster"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        work_roster["roster"][0]["conversation_id"],
+        json!("grp_core")
+    );
+
+    // 3. HARD INVARIANT: AI taking over an UNCURATED conversation via MCP automatically surfaces it!
+    let mut mcp = McpClient::spawn(&emo_bin, &emo_home, "ai-mcp-responder");
+    let _init = mcp.rpc(
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1.0" } }),
+    );
+    let tools = mcp.rpc("tools/list", json!({}));
+    let tool_names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(tool_names.contains(&"list_roster"));
+    assert!(tool_names.contains(&"takeover_conversation"));
+
+    let (is_err, tk_mcp) = mcp.call_tool(
+        "takeover_conversation",
+        json!({
+            "channel": "chan-a",
+            "conversation_id": "uncurated_friend_99",
+            "title": "Uncurated Client",
+            "kind": "direct"
+        }),
+    );
+    assert!(!is_err, "MCP takeover_conversation failed: {tk_mcp}");
+    assert_eq!(tk_mcp["auto_surfaced"], json!(true));
+    assert_eq!(tk_mcp["roster_entry"]["source"], json!("ai_takeover"));
+    assert_eq!(
+        tk_mcp["roster_entry"]["active_actor_id"],
+        json!("ai-mcp-responder")
+    );
+    assert_eq!(
+        tk_mcp["roster_entry"]["channel_display_name"],
+        json!("微信")
+    );
+    assert_eq!(tk_mcp["roster_entry"]["pinned"], json!(false));
+
+    // AI can stage an outbound draft on the taken-over conversation (still requires human approval, body never hits disk!).
+    let (is_err, prep_mcp) = mcp.call_tool(
+        "prepare_send",
+        json!({
+            "channel": "chan-a",
+            "target": "uncurated_friend_99",
+            "text": BODY_CANARY_MCP
+        }),
+    );
+    assert!(!is_err, "MCP prepare_send failed: {prep_mcp}");
+    assert_eq!(prep_mcp["status"], json!("pending_approval"));
+
+    // Verify `list_roster` via MCP surfaces the uncurated takeover with source channel badge!
+    let (is_err, mcp_roster) = mcp.call_tool("list_roster", json!({ "ai_only": true }));
+    assert!(!is_err);
+    let ai_items = mcp_roster["roster"].as_array().unwrap();
+    assert_eq!(ai_items.len(), 1);
+    assert_eq!(ai_items[0]["conversation_id"], json!("uncurated_friend_99"));
+    assert_eq!(ai_items[0]["channel_display_name"], json!("微信"));
+    assert_eq!(ai_items[0]["active_actor_id"], json!("ai-mcp-responder"));
+
+    mcp.close();
+
+    // 4. HARD INVARIANT: AI taking over an UNCURATED group via `emo batch --actor` auto-surfaces it too!
+    let batch_script = json!([
+        {
+            "cmd": "takeover_conversation",
+            "channel": "chan-b",
+            "conversation_id": "uncurated_grp_batch",
+            "title": "Batch Uncurated Group",
+            "kind": "group",
+            "owner_name": "Carol"
+        },
+        {
+            "cmd": "list_roster",
+            "channel": "chan-b",
+            "ai_only": true
+        }
+    ])
+    .to_string();
+    let (ok, batch_out, batch_err) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["batch", "--actor", "ai-batch-agent"],
+        Some(&batch_script),
+    );
+    assert!(ok, "emo batch takeover failed: {batch_out} {batch_err}");
+    assert_eq!(batch_out["ok"], json!(true));
+    assert_eq!(batch_out["steps"][0]["data"]["auto_surfaced"], json!(true));
+    let batch_roster = batch_out["steps"][1]["data"]["roster"].as_array().unwrap();
+    assert_eq!(batch_roster.len(), 1);
+    assert_eq!(
+        batch_roster[0]["conversation_id"],
+        json!("uncurated_grp_batch")
+    );
+    assert_eq!(batch_roster[0]["channel_display_name"], json!("Telegram"));
+    assert_eq!(batch_roster[0]["active_actor_id"], json!("ai-batch-agent"));
+    assert_eq!(batch_roster[0]["source"], json!("ai_takeover"));
+
+    let batch_session_id = batch_out["steps"][0]["data"]["session"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 5. HARD INVARIANT #4: Unpinning an entry under active AI takeover keeps it surfaced until session resolves!
+    let (ok, unpin_active, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &[
+            "roster",
+            "remove",
+            "--channel",
+            "chan-b",
+            "--conversation",
+            "uncurated_grp_batch",
+        ],
+        None,
+    );
+    assert!(ok);
+    assert_eq!(unpin_active["removed"], json!(false));
+    assert_eq!(unpin_active["still_surfaced"], json!(true));
+    assert_eq!(unpin_active["reason"], json!("active_ai_takeover"));
+
+    // 6. Verify `emo ui` endpoints: 401 without token, valid JSON/HTML with token, `/api/roster` surfaces AI takeovers!
+    let mut ui_child = Command::new(&emo_bin)
+        .args(["ui", "--port", "0"])
+        .env("EMO_HOME", &emo_home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn emo ui");
+    let mut ui_out = BufReader::new(ui_child.stdout.take().unwrap());
+    let mut url_line = String::new();
+    ui_out.read_line(&mut url_line).unwrap();
+    let _ui_guard = ChildGuard(ui_child);
+    let (ui_addr, ui_token) = url_line
+        .trim()
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once("/?token=")
+        .unwrap();
+
+    // Every endpoint MUST return 401 without token!
+    for (method, path) in [
+        ("GET", "/"),
+        ("GET", "/api/state"),
+        ("GET", "/api/roster"),
+        ("POST", "/api/roster/pin"),
+        ("POST", "/api/roster/unpin"),
+        ("POST", "/api/roster/takeover"),
+    ] {
+        let (st, _) = http_request(ui_addr, method, path, None, None);
+        assert_eq!(
+            st, 401,
+            "{method} {path} without token MUST return 401 Unauthorized"
+        );
+    }
+
+    // HTML shell loads with token and contains Telegram/WhatsApp native UI elements.
+    let (st_html, html) = http_request(ui_addr, "GET", "/", Some(ui_token), None);
+    assert_eq!(st_html, 200);
+    assert!(html.contains("backdrop-filter"));
+    assert!(html.contains("AI 接管中"));
+    assert!(html.contains("AI 自动纳入"));
+
+    // GET /api/roster returns curated + auto-surfaced entries with source channel badges!
+    let (st_r, roster_raw) = http_request(ui_addr, "GET", "/api/roster", Some(ui_token), None);
+    assert_eq!(st_r, 200);
+    let roster_json: Value = serde_json::from_str(&roster_raw).unwrap();
+    let r_arr = roster_json["roster"].as_array().unwrap();
+    assert_eq!(r_arr.len(), 4);
+
+    let (st_ai, ai_raw) = http_request(
+        ui_addr,
+        "GET",
+        "/api/roster?ai_only=true",
+        Some(ui_token),
+        None,
+    );
+    assert_eq!(st_ai, 200);
+    let ai_json: Value = serde_json::from_str(&ai_raw).unwrap();
+    assert_eq!(ai_json["roster"].as_array().unwrap().len(), 2);
+
+    // GET /api/state includes roster array.
+    let (st_state, state_raw) = http_request(ui_addr, "GET", "/api/state", Some(ui_token), None);
+    assert_eq!(st_state, 200);
+    let state_json: Value = serde_json::from_str(&state_raw).unwrap();
+    assert_eq!(state_json["roster"].as_array().unwrap().len(), 4);
+
+    // POST /api/roster/pin + /api/roster/takeover + /api/messages/prepare + /api/roster/unpin via UI API.
+    let (st_pin, pin_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/roster/pin",
+        Some(ui_token),
+        Some(
+            r#"{"channel":"chan-a","conversation_id":"ui_curated_1","title":"UI Friend","kind":"direct","group_tag":"Friends"}"#,
+        ),
+    );
+    assert_eq!(st_pin, 200, "UI /api/roster/pin failed: {pin_raw}");
+    let pin_json: Value = serde_json::from_str(&pin_raw).unwrap();
+    assert_eq!(pin_json["entry"]["channel_display_name"], json!("微信"));
+
+    let (st_tk, tk_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/roster/takeover",
+        Some(ui_token),
+        Some(
+            r#"{"channel":"chan-b","conversation_id":"ui_uncurated_tk","title":"UI AI Chat","kind":"direct","actor_id":"ai-ui-helper"}"#,
+        ),
+    );
+    assert_eq!(st_tk, 200, "UI /api/roster/takeover failed: {tk_raw}");
+    let tk_json: Value = serde_json::from_str(&tk_raw).unwrap();
+    assert_eq!(tk_json["auto_surfaced"], json!(true));
+    assert_eq!(
+        tk_json["roster_entry"]["active_actor_id"],
+        json!("ai-ui-helper")
+    );
+
+    let (st_prep, prep_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/messages/prepare",
+        Some(ui_token),
+        Some(
+            &json!({
+                "channel": "chan-a",
+                "target": "ui_curated_1",
+                "text": BODY_CANARY_UI
+            })
+            .to_string(),
+        ),
+    );
+    assert_eq!(st_prep, 200, "UI /api/messages/prepare failed: {prep_raw}");
+
+    let (st_unpin, unpin_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/roster/unpin",
+        Some(ui_token),
+        Some(r#"{"channel":"chan-a","conversation_id":"ui_curated_1"}"#),
+    );
+    assert_eq!(st_unpin, 200, "UI /api/roster/unpin failed: {unpin_raw}");
+    let unpin_json: Value = serde_json::from_str(&unpin_raw).unwrap();
+    assert_eq!(unpin_json["removed"], json!(true));
+
+    // Resolving the AI session on `uncurated_grp_batch` cleanly removes the unpinned auto-surfaced entry.
+    let (st_res, res_raw) = http_request(
+        ui_addr,
+        "POST",
+        &format!("/api/sessions/{batch_session_id}/resolve"),
+        Some(ui_token),
+        Some("{}"),
+    );
+    assert_eq!(st_res, 200, "session resolve failed: {res_raw}");
+    let (st_r2, r2_raw) = http_request(
+        ui_addr,
+        "GET",
+        "/api/roster?channel=chan-b",
+        Some(ui_token),
+        None,
+    );
+    assert_eq!(st_r2, 200);
+    let r2_json: Value = serde_json::from_str(&r2_raw).unwrap();
+    let r2_ids: Vec<&str> = r2_json["roster"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["conversation_id"].as_str().unwrap())
+        .collect();
+    assert!(
+        !r2_ids.contains(&"uncurated_grp_batch"),
+        "resolved unpinned auto-surfaced entry should be removed cleanly"
+    );
+
+    drop(_ui_guard);
+
+    // Stop daemon cleanly.
+    let (ok, stopped, _) = run_emo(&emo_bin, &emo_home, &["daemon", "stop"], None);
+    assert!(ok, "daemon stop failed: {stopped}");
+
+    // 7. ZERO message bodies anywhere in `$EMO_HOME` / `facts.db`!
+    assert!(emo_home.join("facts.db").is_file());
+    scan_dir_for_canaries(&emo_home, &[BODY_CANARY_MCP, BODY_CANARY_UI]);
+}

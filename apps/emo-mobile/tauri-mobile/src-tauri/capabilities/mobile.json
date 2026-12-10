@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "emo-mobile-minimal",
+  "description": "Minimal Tauri v2 Mobile capability: core IPC only, zero filesystem/shell/http plugin access.",
+  "windows": ["main"],
+  "platforms": ["iOS", "android"],
+  "permissions": ["core:default"]
+}

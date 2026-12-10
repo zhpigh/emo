@@ -1,0 +1,70 @@
+{
+  "manifest_version": 1,
+  "id": "feishu",
+  "channel_id": "feishu",
+  "display_name": "飞书",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "entrypoint": "bin/emo-plugin-feishu",
+  "capabilities": [
+    "receive_text",
+    "send_text",
+    "auth_oauth",
+    "auth_discover",
+    "list_conversations",
+    "list_contacts",
+    "fetch_messages"
+  ],
+  "required_env": [],
+  "optional_env": [
+    "EMO_FEISHU_MODE",
+    "EMO_FEISHU_AUTO_LAUNCH",
+    "EMO_FEISHU_USER_ACCESS_TOKEN",
+    "EMO_FEISHU_APP_ID",
+    "EMO_FEISHU_APP_SECRET",
+    "EMO_FEISHU_DOMAIN",
+    "EMO_FEISHU_BOT_OPEN_ID",
+    "EMO_FEISHU_MAX_RECONNECT_ATTEMPTS",
+    "EMO_FEISHU_RECONNECT_BASE_MS",
+    "EMO_FEISHU_RECONNECT_MAX_MS"
+  ],
+  "actions": [
+    {
+      "name": "doc_read",
+      "description": "Read a Feishu Docx document's raw content in memory",
+      "input_schema": {
+        "type": "object",
+        "required": ["document_id"],
+        "properties": {
+          "document_id": { "type": "string" }
+        }
+      },
+      "requires_approval": false
+    },
+    {
+      "name": "doc_create",
+      "description": "Create a new Feishu Docx document in the user's personal workspace",
+      "input_schema": {
+        "type": "object",
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string" },
+          "folder_token": { "type": "string" }
+        }
+      },
+      "requires_approval": true
+    },
+    {
+      "name": "calendar_list",
+      "description": "List Feishu personal calendars and optional upcoming events",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "calendar_id": { "type": "string" },
+          "limit": { "type": "integer" }
+        }
+      },
+      "requires_approval": false
+    }
+  ]
+}
