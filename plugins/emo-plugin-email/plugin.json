@@ -1,0 +1,24 @@
+{
+  "manifest_version": 1,
+  "id": "email",
+  "channel_id": "email",
+  "display_name": "邮件",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "entrypoint": "bin/emo-plugin-email",
+  "capabilities": ["receive_text", "send_text"],
+  "required_env": ["EMO_EMAIL_ADDRESS", "EMO_EMAIL_CREDENTIAL"],
+  "optional_env": [
+    "EMO_EMAIL_AUTH_MODE",
+    "EMO_EMAIL_PROVIDER",
+    "EMO_EMAIL_IMAP_HOST",
+    "EMO_EMAIL_IMAP_PORT",
+    "EMO_EMAIL_IMAP_SECURITY",
+    "EMO_EMAIL_SMTP_HOST",
+    "EMO_EMAIL_SMTP_PORT",
+    "EMO_EMAIL_SMTP_SECURITY",
+    "EMO_EMAIL_FOLDER",
+    "EMO_EMAIL_POLL_MS",
+    "EMO_EMAIL_MAX_RECONNECT_ATTEMPTS"
+  ]
+}
