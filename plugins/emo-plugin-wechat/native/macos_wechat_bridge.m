@@ -1,0 +1,698 @@
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <AppKit/AppKit.h>
+#import <Vision/Vision.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <dlfcn.h>
+#import <stdint.h>
+#import <stdlib.h>
+#import <string.h>
+
+// Zero-persistence, zero-focus native macOS WeChat desktop bridge.
+//
+// Invariants:
+// - NEVER writes images, OCR text, or clipboard contents to disk.
+// - NEVER logs any window title, friend name, message body, or clipboard text.
+// - NEVER steals foreground window focus or moves the global mouse cursor
+//   during read/watch/capture operations.
+
+typedef struct {
+    int32_t accessibility_granted;
+    int32_t screen_recording_granted;
+    int32_t screen_locked;
+    int32_t wechat_running;
+    int32_t wechat_pid;
+    int32_t is_focused;
+    uint32_t main_window_id;
+    double main_x;
+    double main_y;
+    double main_w;
+    double main_h;
+    int32_t looks_like_login_window;
+    uint32_t moments_window_id;
+    double moments_w;
+    double moments_h;
+    int32_t wechat_window_count;
+} EmoWxReadiness;
+
+typedef struct {
+    int32_t ok;
+    int32_t used_sck;
+    uint64_t full_hash;
+    uint64_t conv_list_hash;
+    uint64_t chat_pane_hash;
+    uint32_t unread_badge_count;
+    int32_t width;
+    int32_t height;
+    double capture_ms;
+} EmoWxFingerprint;
+
+typedef CGImageRef (*EmoCGWindowListCreateImageFn)(
+    CGRect,
+    CGWindowListOption,
+    CGWindowID,
+    CGWindowImageOption
+);
+
+static BOOL emo_is_wechat_owner(NSString *owner) {
+    if (!owner) return NO;
+    return [owner isEqualToString:@"WeChat"] ||
+           [owner isEqualToString:@"微信"] ||
+           [owner isEqualToString:@"xwechat_mac"];
+}
+
+static BOOL emo_is_moments_title(NSString *title) {
+    if (!title) return NO;
+    return [title isEqualToString:@"朋友圈"] ||
+           [title isEqualToString:@"Moments"] ||
+           [title containsString:@"朋友圈"] ||
+           [title containsString:@"Moments"];
+}
+
+static BOOL emo_check_screen_locked(void) {
+    CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+    if (!session) {
+        return NO;
+    }
+    NSDictionary *dict = (__bridge_transfer NSDictionary *)session;
+    NSNumber *locked = dict[@"CGSSessionScreenIsLocked"];
+    return locked && [locked boolValue];
+}
+
+void emo_wx_inspect_readiness(EmoWxReadiness *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+
+    @autoreleasepool {
+        out->accessibility_granted = AXIsProcessTrusted() ? 1 : 0;
+        out->screen_recording_granted = CGPreflightScreenCaptureAccess() ? 1 : 0;
+        out->screen_locked = emo_check_screen_locked() ? 1 : 0;
+
+        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        pid_t frontPid = front ? front.processIdentifier : -1;
+
+        NSArray<NSRunningApplication *> *apps =
+            [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.tencent.xinWeChat"];
+        if (apps.count > 0) {
+            out->wechat_running = 1;
+            out->wechat_pid = apps.firstObject.processIdentifier;
+        }
+
+        CFArrayRef list = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        NSArray *windows = (__bridge_transfer NSArray *)list;
+
+        double bestMainArea = 0.0;
+        double bestSmallArea = 0.0;
+        uint32_t smallWinId = 0;
+        CGRect smallBounds = CGRectZero;
+        double bestMomentsArea = 0.0;
+
+        for (NSDictionary *w in windows) {
+            NSString *owner = w[(id)kCGWindowOwnerName];
+            NSNumber *pidNum = w[(id)kCGWindowOwnerPID];
+            pid_t winPid = pidNum ? pidNum.intValue : -1;
+            BOOL matchesOwner = emo_is_wechat_owner(owner) ||
+                                (out->wechat_pid > 0 && winPid == out->wechat_pid);
+            if (!matchesOwner) {
+                continue;
+            }
+
+            out->wechat_running = 1;
+            if (out->wechat_pid <= 0 && winPid > 0) {
+                out->wechat_pid = winPid;
+            }
+            out->wechat_window_count += 1;
+
+            NSNumber *layer = w[(id)kCGWindowLayer];
+            if (!layer || layer.intValue != 0) {
+                continue;
+            }
+
+            CGRect b = CGRectZero;
+            CFDictionaryRef bDict = (__bridge CFDictionaryRef)w[(id)kCGWindowBounds];
+            if (!bDict || !CGRectMakeWithDictionaryRepresentation(bDict, &b)) {
+                continue;
+            }
+            double area = b.size.width * b.size.height;
+            uint32_t wid = [w[(id)kCGWindowNumber] unsignedIntValue];
+            NSString *title = w[(id)kCGWindowName];
+
+            if (emo_is_moments_title(title) && b.size.width >= 300.0 && b.size.height >= 300.0) {
+                if (area > bestMomentsArea) {
+                    bestMomentsArea = area;
+                    out->moments_window_id = wid;
+                    out->moments_w = b.size.width;
+                    out->moments_h = b.size.height;
+                }
+                continue;
+            }
+
+            if (b.size.width >= 500.0 && b.size.height >= 360.0) {
+                if (area > bestMainArea) {
+                    bestMainArea = area;
+                    out->main_window_id = wid;
+                    out->main_x = b.origin.x;
+                    out->main_y = b.origin.y;
+                    out->main_w = b.size.width;
+                    out->main_h = b.size.height;
+                }
+            } else if (b.size.width >= 240.0 && b.size.height >= 280.0) {
+                if (area > bestSmallArea) {
+                    bestSmallArea = area;
+                    smallWinId = wid;
+                    smallBounds = b;
+                }
+            }
+        }
+
+        if (out->main_window_id == 0 && smallWinId != 0) {
+            out->main_window_id = smallWinId;
+            out->main_x = smallBounds.origin.x;
+            out->main_y = smallBounds.origin.y;
+            out->main_w = smallBounds.size.width;
+            out->main_h = smallBounds.size.height;
+            out->looks_like_login_window = 1;
+        }
+
+        if (out->wechat_pid > 0 && frontPid == out->wechat_pid) {
+            out->is_focused = 1;
+        }
+    }
+}
+
+static CGImageRef emo_capture_window_sck(uint32_t window_id) {
+    __block CGImageRef result = NULL;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES
+                                               onScreenWindowsOnly:NO
+                                                 completionHandler:^(SCShareableContent *content, NSError *error) {
+        if (error || !content) {
+            dispatch_semaphore_signal(sem);
+            return;
+        }
+        SCWindow *target = nil;
+        for (SCWindow *sw in content.windows) {
+            if (sw.windowID == window_id) {
+                target = sw;
+                break;
+            }
+        }
+        if (!target) {
+            dispatch_semaphore_signal(sem);
+            return;
+        }
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
+        SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+        CGRect f = target.frame;
+        cfg.width = (size_t)(f.size.width > 0 ? f.size.width * 2.0 : 1280);
+        cfg.height = (size_t)(f.size.height > 0 ? f.size.height * 2.0 : 800);
+        cfg.scalesToFit = YES;
+        cfg.showsCursor = NO;
+
+        [SCScreenshotManager captureImageWithFilter:filter
+                                      configuration:cfg
+                                  completionHandler:^(CGImageRef img, NSError *capErr) {
+            (void)capErr;
+            if (img) {
+                result = CGImageRetain(img);
+            }
+            dispatch_semaphore_signal(sem);
+        }];
+    }];
+
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC));
+    return result;
+}
+
+static CGImageRef emo_capture_window_in_memory(uint32_t window_id, int *out_used_sck) {
+    if (out_used_sck) *out_used_sck = 0;
+    if (window_id == 0) return NULL;
+
+    // Fast path: official CoreGraphics window-scoped capture (~10-35ms, zero focus steal).
+    static EmoCGWindowListCreateImageFn cg_capture_fn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        cg_capture_fn = (EmoCGWindowListCreateImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    });
+
+    if (cg_capture_fn) {
+        CGImageRef img = cg_capture_fn(
+            CGRectNull,
+            kCGWindowListOptionIncludingWindow,
+            (CGWindowID)window_id,
+            kCGWindowImageBoundsIgnoreFraming
+        );
+        if (img && CGImageGetWidth(img) > 0 && CGImageGetHeight(img) > 0) {
+            return img;
+        }
+        if (img) {
+            CGImageRelease(img);
+        }
+    }
+
+    // Fallback: official ScreenCaptureKit desktop-independent window capture.
+    CGImageRef sck_img = emo_capture_window_sck(window_id);
+    if (sck_img && out_used_sck) {
+        *out_used_sck = 1;
+    }
+    return sck_img;
+}
+
+static uint8_t *emo_render_rgba_buffer(CGImageRef img, size_t *out_w, size_t *out_h) {
+    size_t w = CGImageGetWidth(img);
+    size_t h = CGImageGetHeight(img);
+    if (w == 0 || h == 0 || w > 8192 || h > 8192) {
+        return NULL;
+    }
+    uint8_t *rgba = (uint8_t *)calloc(w * h, 4);
+    if (!rgba) return NULL;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        rgba,
+        w,
+        h,
+        8,
+        w * 4,
+        cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        free(rgba);
+        return NULL;
+    }
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), img);
+    CGContextRelease(ctx);
+    *out_w = w;
+    *out_h = h;
+    return rgba;
+}
+
+static inline uint64_t fnv1a_mix(uint64_t h, uint8_t b) {
+    h ^= (uint64_t)b;
+    return h * 1099511628211ULL;
+}
+
+static inline BOOL is_wechat_red_badge(uint8_t r, uint8_t g, uint8_t b) {
+    return r >= 205 && g <= 90 && b <= 90 && (r - g) >= 120;
+}
+
+static inline BOOL is_wechat_green_bubble(uint8_t r, uint8_t g, uint8_t b) {
+    // Light mode (~#95EC69: r=149, g=236, b=105) or Dark mode (~#3EB575 / #28B561).
+    return g >= 135 && g > (uint16_t)r + 22 && g > (uint16_t)b + 20;
+}
+
+static NSArray<NSNumber *> *emo_detect_red_badge_ys(const uint8_t *rgba, size_t w, size_t h) {
+    NSMutableArray<NSNumber *> *centers = [NSMutableArray array];
+    if (!rgba || w < 100 || h < 100) return centers;
+
+    // Avatar unread badge sits near top-right of each avatar in the middle list column.
+    size_t x0 = (size_t)(w * 0.085);
+    size_t x1 = (size_t)(w * 0.128);
+    size_t y0 = (size_t)(h * 0.075);
+    size_t y1 = (size_t)(h * 0.985);
+
+    BOOL in_band = NO;
+    size_t band_start = 0;
+    size_t band_red_pixels = 0;
+
+    for (size_t y = y0; y < y1; y += 2) {
+        size_t row_reds = 0;
+        for (size_t x = x0; x < x1; x += 2) {
+            size_t idx = (y * w + x) * 4;
+            if (is_wechat_red_badge(rgba[idx], rgba[idx + 1], rgba[idx + 2])) {
+                row_reds++;
+            }
+        }
+        if (row_reds >= 2) {
+            if (!in_band) {
+                in_band = YES;
+                band_start = y;
+                band_red_pixels = row_reds;
+            } else {
+                band_red_pixels += row_reds;
+            }
+        } else if (in_band) {
+            if (band_red_pixels >= 4) {
+                double center_y = ((double)(band_start + y) * 0.5) / (double)h;
+                [centers addObject:@(center_y)];
+            }
+            in_band = NO;
+            band_red_pixels = 0;
+        }
+    }
+    if (in_band && band_red_pixels >= 4) {
+        double center_y = ((double)(band_start + y1) * 0.5) / (double)h;
+        [centers addObject:@(center_y)];
+    }
+    return centers;
+}
+
+static NSString *emo_classify_box_bg(
+    const uint8_t *rgba,
+    size_t w,
+    size_t h,
+    double nx,
+    double ny,
+    double nw,
+    double nh
+) {
+    if (!rgba || w < 64 || h < 64) return @"neutral";
+
+    // Sample a small margin around and inside the bounding box.
+    double pad_x = 0.006;
+    double pad_y = 0.005;
+    size_t x0 = (size_t)(fmax(0.0, nx - pad_x) * (double)w);
+    size_t x1 = (size_t)(fmin(1.0, nx + nw + pad_x) * (double)w);
+    size_t y0 = (size_t)(fmax(0.0, ny - pad_y) * (double)h);
+    size_t y1 = (size_t)(fmin(1.0, ny + nh + pad_y) * (double)h);
+    if (x1 <= x0 || y1 <= y0) return @"neutral";
+
+    size_t step_x = (x1 - x0) > 24 ? (x1 - x0) / 12 : 2;
+    size_t step_y = (y1 - y0) > 12 ? (y1 - y0) / 6 : 2;
+    if (step_x == 0) step_x = 1;
+    if (step_y == 0) step_y = 1;
+
+    size_t total = 0;
+    size_t green_hits = 0;
+    size_t red_hits = 0;
+
+    for (size_t y = y0; y < y1; y += step_y) {
+        for (size_t x = x0; x < x1; x += step_x) {
+            size_t idx = (y * w + x) * 4;
+            uint8_t r = rgba[idx];
+            uint8_t g = rgba[idx + 1];
+            uint8_t b = rgba[idx + 2];
+            total++;
+            if (is_wechat_green_bubble(r, g, b)) {
+                green_hits++;
+            } else if (is_wechat_red_badge(r, g, b)) {
+                red_hits++;
+            }
+        }
+    }
+
+    if (total == 0) return @"neutral";
+    if (green_hits * 100 >= total * 12) return @"green";
+    if (red_hits * 100 >= total * 12) return @"red";
+    return @"neutral";
+}
+
+void emo_wx_capture_fingerprint(uint32_t window_id, EmoWxFingerprint *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+
+    @autoreleasepool {
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+        int used_sck = 0;
+        CGImageRef img = emo_capture_window_in_memory(window_id, &used_sck);
+        out->capture_ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
+        out->used_sck = used_sck;
+        if (!img) {
+            out->ok = 0;
+            return;
+        }
+
+        size_t w = 0, h = 0;
+        uint8_t *rgba = emo_render_rgba_buffer(img, &w, &h);
+        CGImageRelease(img);
+        if (!rgba) {
+            out->ok = 0;
+            return;
+        }
+
+        out->width = (int32_t)w;
+        out->height = (int32_t)h;
+
+        uint64_t full_h = 14695981039346656037ULL;
+        uint64_t conv_h = 14695981039346656037ULL;
+        uint64_t chat_h = 14695981039346656037ULL;
+
+        size_t conv_x0 = (size_t)(w * 0.068);
+        size_t conv_x1 = (size_t)(w * 0.320);
+        size_t chat_x0 = (size_t)(w * 0.320);
+        size_t chat_x1 = (size_t)(w * 0.990);
+        size_t body_y0 = (size_t)(h * 0.080);
+        size_t chat_y1 = (size_t)(h * 0.785);
+
+        for (size_t y = 0; y < h; y += 8) {
+            for (size_t x = 0; x < w; x += 8) {
+                size_t idx = (y * w + x) * 4;
+                // Quantize top 5 bits per channel to ignore subtle subpixel dithering.
+                uint8_t r = rgba[idx] & 0xF8;
+                uint8_t g = rgba[idx + 1] & 0xF8;
+                uint8_t b = rgba[idx + 2] & 0xF8;
+                full_h = fnv1a_mix(fnv1a_mix(fnv1a_mix(full_h, r), g), b);
+                if (y >= body_y0 && x >= conv_x0 && x < conv_x1) {
+                    conv_h = fnv1a_mix(fnv1a_mix(fnv1a_mix(conv_h, r), g), b);
+                } else if (y >= body_y0 && y < chat_y1 && x >= chat_x0 && x < chat_x1) {
+                    chat_h = fnv1a_mix(fnv1a_mix(fnv1a_mix(chat_h, r), g), b);
+                }
+            }
+        }
+
+        NSArray<NSNumber *> *badges = emo_detect_red_badge_ys(rgba, w, h);
+        free(rgba);
+
+        out->full_hash = full_h;
+        out->conv_list_hash = conv_h;
+        out->chat_pane_hash = chat_h;
+        out->unread_badge_count = (uint32_t)badges.count;
+        out->ok = 1;
+    }
+}
+
+int32_t emo_wx_capture_and_ocr(
+    uint32_t window_id,
+    int32_t fast_mode,
+    double roi_x,
+    double roi_y,
+    double roi_w,
+    double roi_h,
+    char **out_json,
+    double *out_capture_ms,
+    double *out_ocr_ms,
+    int32_t *out_width,
+    int32_t *out_height,
+    int32_t *out_used_sck
+) {
+    if (out_json) *out_json = NULL;
+    if (out_capture_ms) *out_capture_ms = 0.0;
+    if (out_ocr_ms) *out_ocr_ms = 0.0;
+    if (out_width) *out_width = 0;
+    if (out_height) *out_height = 0;
+    if (out_used_sck) *out_used_sck = 0;
+
+    @autoreleasepool {
+        CFAbsoluteTime tc0 = CFAbsoluteTimeGetCurrent();
+        int used_sck = 0;
+        CGImageRef full_img = emo_capture_window_in_memory(window_id, &used_sck);
+        double cap_ms = (CFAbsoluteTimeGetCurrent() - tc0) * 1000.0;
+        if (out_capture_ms) *out_capture_ms = cap_ms;
+        if (out_used_sck) *out_used_sck = used_sck;
+
+        if (!full_img) {
+            return -1;
+        }
+
+        size_t full_w = CGImageGetWidth(full_img);
+        size_t full_h = CGImageGetHeight(full_img);
+        if (out_width) *out_width = (int32_t)full_w;
+        if (out_height) *out_height = (int32_t)full_h;
+
+        BOOL has_roi = (roi_w > 0.01 && roi_h > 0.01 &&
+                        (roi_x > 0.001 || roi_y > 0.001 || roi_w < 0.999 || roi_h < 0.999));
+
+        double eff_x = has_roi ? fmax(0.0, fmin(1.0, roi_x)) : 0.0;
+        double eff_y = has_roi ? fmax(0.0, fmin(1.0, roi_y)) : 0.0;
+        double eff_w = has_roi ? fmax(0.01, fmin(1.0 - eff_x, roi_w)) : 1.0;
+        double eff_h = has_roi ? fmax(0.01, fmin(1.0 - eff_y, roi_h)) : 1.0;
+
+        CGImageRef ocr_img = full_img;
+        BOOL owns_crop = NO;
+        if (has_roi) {
+            CGRect crop_rect = CGRectMake(
+                eff_x * (double)full_w,
+                eff_y * (double)full_h,
+                eff_w * (double)full_w,
+                eff_h * (double)full_h
+            );
+            CGImageRef cropped = CGImageCreateWithImageInRect(full_img, crop_rect);
+            if (cropped) {
+                ocr_img = cropped;
+                owns_crop = YES;
+            }
+        }
+
+        size_t rgba_w = 0, rgba_h = 0;
+        uint8_t *rgba = has_roi ? NULL : emo_render_rgba_buffer(full_img, &rgba_w, &rgba_h);
+
+        CFAbsoluteTime to0 = CFAbsoluteTimeGetCurrent();
+        VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] init];
+        req.recognitionLevel = fast_mode
+            ? VNRequestTextRecognitionLevelFast
+            : VNRequestTextRecognitionLevelAccurate;
+        req.recognitionLanguages = @[@"zh-Hans", @"zh-Hant", @"en-US"];
+        req.usesLanguageCorrection = !fast_mode;
+
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:ocr_img options:@{}];
+        NSError *err = nil;
+        BOOL ok = [handler performRequests:@[req] error:&err];
+        double ocr_ms = (CFAbsoluteTimeGetCurrent() - to0) * 1000.0;
+        if (out_ocr_ms) *out_ocr_ms = ocr_ms;
+
+        if (owns_crop) {
+            CGImageRelease(ocr_img);
+        }
+        CGImageRelease(full_img);
+
+        if (!ok) {
+            if (rgba) free(rgba);
+            return -2;
+        }
+
+        NSMutableArray *boxes = [NSMutableArray arrayWithCapacity:req.results.count];
+        for (VNRecognizedTextObservation *obs in req.results) {
+            VNRecognizedText *top = [[obs topCandidates:1] firstObject];
+            if (!top || top.string.length == 0) continue;
+
+            CGRect bb = obs.boundingBox; // normalized bottom-left inside ocr_img
+            double local_x = bb.origin.x;
+            double local_y_top = 1.0 - (bb.origin.y + bb.size.height);
+            double local_w = bb.size.width;
+            double local_h = bb.size.height;
+
+            double gx = eff_x + local_x * eff_w;
+            double gy = eff_y + local_y_top * eff_h;
+            double gw = local_w * eff_w;
+            double gh = local_h * eff_h;
+
+            NSString *bg = rgba
+                ? emo_classify_box_bg(rgba, rgba_w, rgba_h, gx, gy, gw, gh)
+                : @"neutral";
+
+            [boxes addObject:@{
+                @"text": top.string,
+                @"x": @(gx),
+                @"y": @(gy),
+                @"w": @(gw),
+                @"h": @(gh),
+                @"confidence": @(top.confidence),
+                @"bg": bg,
+            }];
+        }
+
+        NSArray<NSNumber *> *red_badges = rgba
+            ? emo_detect_red_badge_ys(rgba, rgba_w, rgba_h)
+            : @[];
+        if (rgba) free(rgba);
+
+        NSDictionary *payload = @{
+            @"boxes": boxes,
+            @"red_badge_ys": red_badges,
+        };
+        NSError *jsonErr = nil;
+        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&jsonErr];
+        if (!jsonData || jsonErr) {
+            return -3;
+        }
+
+        if (out_json) {
+            char *buf = (char *)malloc(jsonData.length + 1);
+            if (!buf) return -4;
+            memcpy(buf, jsonData.bytes, jsonData.length);
+            buf[jsonData.length] = '\0';
+            *out_json = buf;
+        }
+        return 0;
+    }
+}
+
+void emo_wx_free_string(char *ptr) {
+    if (ptr) {
+        free(ptr);
+    }
+}
+
+int32_t emo_wx_post_key_to_pid(int32_t pid, uint16_t keycode, uint64_t cg_flags) {
+    if (pid <= 0) return -1;
+    @autoreleasepool {
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, false);
+        if (!down || !up) {
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+            return -2;
+        }
+        if (cg_flags != 0) {
+            CGEventSetFlags(down, (CGEventFlags)cg_flags);
+            CGEventSetFlags(up, (CGEventFlags)cg_flags);
+        }
+        CGEventPostToPid((pid_t)pid, down);
+        usleep(18000);
+        CGEventPostToPid((pid_t)pid, up);
+        CFRelease(down);
+        CFRelease(up);
+        return 0;
+    }
+}
+
+int32_t emo_wx_post_click_to_pid(int32_t pid, double screen_x, double screen_y) {
+    if (pid <= 0) return -1;
+    @autoreleasepool {
+        CGPoint pt = CGPointMake(screen_x, screen_y);
+        CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, pt, kCGMouseButtonLeft);
+        CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, pt, kCGMouseButtonLeft);
+        if (!down || !up) {
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+            return -2;
+        }
+        CGEventPostToPid((pid_t)pid, down);
+        usleep(22000);
+        CGEventPostToPid((pid_t)pid, up);
+        CFRelease(down);
+        CFRelease(up);
+        return 0;
+    }
+}
+
+int32_t emo_wx_clipboard_save_and_set(const char *utf8_text, char **out_prev_text) {
+    if (out_prev_text) *out_prev_text = NULL;
+    if (!utf8_text) return -1;
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSString *prev = [pb stringForType:NSPasteboardTypeString];
+        if (prev && out_prev_text) {
+            const char *cstr = [prev UTF8String];
+            if (cstr) {
+                *out_prev_text = strdup(cstr);
+            }
+        }
+        NSString *next = [NSString stringWithUTF8String:utf8_text];
+        if (!next) return -2;
+        [pb clearContents];
+        BOOL ok = [pb setString:next forType:NSPasteboardTypeString];
+        return ok ? 0 : -3;
+    }
+}
+
+int32_t emo_wx_clipboard_restore(const char *prev_text) {
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        if (prev_text) {
+            NSString *str = [NSString stringWithUTF8String:prev_text];
+            if (str) {
+                [pb setString:str forType:NSPasteboardTypeString];
+            }
+        }
+        return 0;
+    }
+}

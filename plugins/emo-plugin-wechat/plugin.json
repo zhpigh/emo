@@ -6,9 +6,21 @@
   "version": "0.2.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-wechat",
-  "capabilities": ["receive_text", "send_text", "auth_qr"],
+  "capabilities": [
+    "receive_text",
+    "send_text",
+    "list_conversations",
+    "list_contacts",
+    "fetch_messages",
+    "auth_qr"
+  ],
   "required_env": [],
   "optional_env": [
+    "EMO_WECHAT_MODE",
+    "EMO_WECHAT_AUTO_LAUNCH",
+    "EMO_WECHAT_POLL_INTERVAL_MS",
+    "EMO_WECHAT_OCR_LEVEL",
+    "EMO_WECHAT_NOTIFICATIONS",
     "EMO_WECHAT_TRANSPORT",
     "EMO_WECHAT_TOKEN",
     "EMO_WECHAT_USER_ID",
@@ -36,5 +48,48 @@
     "EMO_WECHAT_KF_OPEN_KF_ID",
     "EMO_WECHAT_KF_API_BASE",
     "EMO_WECHAT_KF_POLL_INTERVAL_MS"
+  ],
+  "actions": [
+    {
+      "name": "moments_browse",
+      "description": "Read-only browse of WeChat Moments feed strictly in memory",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "requires_approval": false
+    },
+    {
+      "name": "moments_like",
+      "description": "Like a specific WeChat Moments post (requires explicit human approval)",
+      "input_schema": {
+        "type": "object",
+        "required": ["post_id"],
+        "properties": {
+          "post_id": { "type": "string" },
+          "author": { "type": "string" }
+        }
+      },
+      "requires_approval": true
+    },
+    {
+      "name": "miniprogram_open",
+      "description": "Open a specified WeChat MiniProgram (requires explicit human approval)",
+      "input_schema": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string" },
+          "app_id": { "type": "string" }
+        }
+      },
+      "requires_approval": true
+    }
   ]
 }
