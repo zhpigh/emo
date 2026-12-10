@@ -83,3 +83,28 @@ fn webhook_success_is_bound_to_daemon_acceptance() {
     assert!(normalized.contains("A 2xx event ACK is sent only after daemon validation"));
     assert!(normalized.contains("Dedup is committed only for that accepted result"));
 }
+
+/// Compile-time proof that the public webhook types keep the unwind
+/// properties they had before the dedup clock became injectable.
+///
+/// A `dyn` trait object erases `UnwindSafe` and `RefUnwindSafe`, so adding an
+/// `Arc<dyn DedupClock>` field to `BoundedDedup` silently dropped both auto
+/// traits from it and from every public type that contains it. The bounds are
+/// enforced by the compiler, so this test fails to build if a later refactor
+/// drops them again; nothing here runs at runtime.
+#[test]
+fn public_webhook_types_stay_unwind_safe() {
+    fn assert_unwind_safe<T: std::panic::UnwindSafe>() {}
+    fn assert_ref_unwind_safe<T: std::panic::RefUnwindSafe>() {}
+
+    assert_unwind_safe::<emo_webhook::BoundedDedup>();
+    assert_ref_unwind_safe::<emo_webhook::BoundedDedup>();
+    assert_unwind_safe::<std::sync::Arc<emo_webhook::BoundedDedup>>();
+    assert_ref_unwind_safe::<std::sync::Arc<emo_webhook::BoundedDedup>>();
+    assert_unwind_safe::<emo_webhook::queue::EventAcceptanceHandle>();
+    assert_ref_unwind_safe::<emo_webhook::queue::EventAcceptanceHandle>();
+    assert_unwind_safe::<emo_webhook::PendingWebhookEvent>();
+    assert_ref_unwind_safe::<emo_webhook::PendingWebhookEvent>();
+    assert_unwind_safe::<emo_webhook::WebhookServer>();
+    assert_ref_unwind_safe::<emo_webhook::WebhookServer>();
+}

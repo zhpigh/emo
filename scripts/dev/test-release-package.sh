@@ -10,6 +10,8 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 checker="$root/scripts/dev/check-release-package.sh"
 tmp=$(mktemp -d)
+# macOS /var and /tmp are symlinks. Test the real path, not a symlink alias.
+tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
 fail() {
@@ -65,13 +67,13 @@ if "$checker" "$tmp/empty" >/dev/null 2>&1; then
 fi
 
 # A tarball is inspected without being extracted.
-tar -czf "$tmp/complete.tar.gz" -C "$tmp/complete" .
+COPYFILE_DISABLE=1 tar --format=ustar -czf "$tmp/complete.tar.gz" -C "$tmp/complete" .
 "$checker" "$tmp/complete.tar.gz" >/dev/null ||
     fail 'a complete tarball must pass'
 "$checker" "$tmp/complete.tar.gz" --json | jq -e '.ok == true' >/dev/null ||
     fail 'the JSON report must pass for a complete tarball'
 
-tar -czf "$tmp/no-daemon.tar.gz" -C "$tmp/no-daemon" .
+COPYFILE_DISABLE=1 tar --format=ustar -czf "$tmp/no-daemon.tar.gz" -C "$tmp/no-daemon" .
 if "$checker" "$tmp/no-daemon.tar.gz" >/dev/null 2>&1; then
     fail 'a tarball without emo-daemon must fail'
 fi
@@ -96,11 +98,114 @@ if "$checker" "$tmp/does-not-exist" >/dev/null 2>&1; then
 fi
 
 # The check is read-only: it must not modify the inspected package.
-before=$(find "$tmp/complete" -type f -exec stat -f '%N %m' {} \; 2>/dev/null |
-    sort || find "$tmp/complete" -type f -exec stat -c '%n %Y' {} \; | sort)
-"$checker" "$tmp/complete" >/dev/null
-after=$(find "$tmp/complete" -type f -exec stat -f '%N %m' {} \; 2>/dev/null |
-    sort || find "$tmp/complete" -type f -exec stat -c '%n %Y' {} \; | sort)
-[[ $before == "$after" ]] || fail 'the check must not modify the inspected package'
+#
+# BSD and GNU stat do not agree on how to print a file's name and mtime, and
+# the two spellings are not interchangeable: on GNU, `stat -f` means "file
+# system", so `stat -f '%N %m'` prints a snapshot of the file system instead
+# of the file. Two such snapshots differ whenever the file system's free
+# space changes, so the comparison below reports a change on Linux even when
+# nothing was modified. Probe for the GNU spelling first, then use exactly one
+# of the two. The probe checks the output shape and not only the exit status,
+# because a wrong spelling would otherwise compare two unrelated snapshots
+# instead of the package.
+stat_probe="$tmp/stat-probe"
+: >"$stat_probe"
+probe_stat() {
+    local flag="$1" format="$2" output mtime
+    output=$(stat "$flag" "$format" "$stat_probe" 2>/dev/null) || return 1
+    # Exactly one line: a GNU file system snapshot spans several lines.
+    [[ $(printf '%s\n' "$output" | wc -l | tr -d ' ') -eq 1 ]] || return 1
+    # The line starts with the probed file's name.
+    [[ "$output" == "$stat_probe "* ]] || return 1
+    # The line ends in the mtime in whole seconds.
+    mtime="${output##* }"
+    [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+    return 0
+}
+if probe_stat -c '%n %Y'; then
+    stat_flag=-c
+    stat_format='%n %Y'
+elif probe_stat -f '%N %m'; then
+    stat_flag=-f
+    stat_format='%N %m'
+else
+    fail 'no usable stat format on this platform'
+fi
+rm -f "$stat_probe"
 
+# Print the sorted "name mtime" listing of every file under a directory.
+#
+# The find invocation is deliberately not piped. Note the reason precisely:
+# under `set -o pipefail` a pipeline reports the rightmost non-zero status,
+# so a piped fallback does run when the left side fails. The old expression's
+# fallback was unreachable because `find ... -exec ... ;` swallows the
+# utility's failure and exits 0 regardless, so the left side always
+# succeeded. The `+` form used here propagates that failure instead, and
+# this function checks the status itself: the listing is captured, its status
+# is checked, and only then is the captured text sorted.
+package_state() {
+    local directory="$1"
+    local listing sorted
+    listing=$(find "$directory" -type f -exec stat "$stat_flag" "$stat_format" {} +) ||
+        return 1
+    # An empty listing would make the comparison below vacuous.
+    [[ -n "$listing" ]] || return 1
+    sorted=$(printf '%s\n' "$listing" | sort) || return 1
+    printf '%s\n' "$sorted"
+}
+
+# Run a checker against a package directory and report what it did.
+# 0: the package is unchanged. 1: the package changed. 2: the check itself
+# did not complete, so nothing can be concluded.
+assert_package_unchanged() {
+    local checker_command="$1"
+    local directory="$2"
+    local before after
+    before=$(package_state "$directory") || return 2
+    "$checker_command" "$directory" >/dev/null 2>&1 || return 2
+    after=$(package_state "$directory") || return 2
+    [[ $before == "$after" ]] || return 1
+    return 0
+}
+
+# The real check must leave the inspected package alone.
+read_only_state=0
+assert_package_unchanged "$checker" "$tmp/complete" || read_only_state=$?
+case "$read_only_state" in
+    0) ;;
+    1) fail 'the check must not modify the inspected package' ;;
+    *) fail 'the release package check did not complete' ;;
+esac
+
+# Negative control: the read-only assertion must actually report a checker
+# that modifies the package. Each control gets its own copy of the package,
+# so one control cannot mask another.
+cat >"$tmp/backdating-checker.sh" <<'EOF'
+#!/bin/sh
+# A deliberately non-read-only checker: it changes only an mtime.
+touch -t 200001010000 "$1/bin/emo"
+EOF
+chmod +x "$tmp/backdating-checker.sh"
+
+cat >"$tmp/writing-checker.sh" <<'EOF'
+#!/bin/sh
+# A deliberately non-read-only checker: it adds a file to the package.
+printf 'tampered\n' >"$1/bin/tampered"
+EOF
+chmod +x "$tmp/writing-checker.sh"
+
+for control in backdating writing; do
+    rm -rf "$tmp/mutated-$control"
+    cp -R "$tmp/complete" "$tmp/mutated-$control"
+    read_only_state=0
+    assert_package_unchanged "$tmp/$control-checker.sh" \
+        "$tmp/mutated-$control" || read_only_state=$?
+    case "$read_only_state" in
+        1) ;;
+        2) fail "the $control negative control could not be evaluated" ;;
+        *) fail "the read-only assertion must report a $control checker" ;;
+    esac
+done
+
+python3 -I "$root/scripts/dev/lib/test-release-package.py"
 printf 'release package check offline test: PASS\n'

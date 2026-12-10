@@ -76,7 +76,12 @@ impl std::error::Error for TransportError {}
 
 impl From<TransportError> for emo_core::EmoError {
     fn from(error: TransportError) -> Self {
-        Self::Channel(error.to_string())
+        match error {
+            TransportError::Network
+            | TransportError::ResponseTooLarge
+            | TransportError::Unconfirmed => Self::DeliveryOutcomeUnknown,
+            error => Self::Channel(error.to_string()),
+        }
     }
 }
 
@@ -245,7 +250,18 @@ impl WhatsAppTransport for HttpTransport {
                     .body(request_body),
             )
             .await?;
-        parse_send_response(&response, to)
+        parse_send_response(&response, to).map_err(classify_success_response_error)
+    }
+}
+
+fn classify_success_response_error(error: TransportError) -> TransportError {
+    match error {
+        // The POST reached Meta and returned 2xx, but the response could not
+        // prove acceptance. Meta may already have accepted the message.
+        TransportError::Malformed | TransportError::RecipientMismatch => {
+            TransportError::Unconfirmed
+        }
+        error => error,
     }
 }
 
@@ -325,7 +341,9 @@ pub(crate) fn parse_json_response(
             } else if status == 401 || status == 403 {
                 TransportError::Permission
             } else if (200..300).contains(&status) {
-                TransportError::Malformed
+                // A successful POST may already have been accepted even when
+                // the body is empty or not valid JSON.
+                TransportError::Unconfirmed
             } else {
                 TransportError::Http { status }
             });
@@ -902,6 +920,24 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_transport_errors_preserve_unknown_delivery_outcome() {
+        for error in [
+            TransportError::Network,
+            TransportError::ResponseTooLarge,
+            TransportError::Unconfirmed,
+        ] {
+            assert!(matches!(
+                emo_core::EmoError::from(error),
+                emo_core::EmoError::DeliveryOutcomeUnknown
+            ));
+        }
+        assert!(matches!(
+            emo_core::EmoError::from(TransportError::NotAccepted),
+            emo_core::EmoError::Channel(_)
+        ));
+    }
+
+    #[test]
     fn unconfirmed_diagnostics_are_truthful_redacted_and_never_promise_retry() {
         let error = TransportError::Unconfirmed;
         let diagnostic = error.to_string();
@@ -1096,6 +1132,34 @@ mod tests {
             "x".repeat(MAX_BUC_HEADER_BYTES + 1).parse().unwrap(),
         );
         assert_eq!(retry_after_from_headers(&oversized), None);
+    }
+
+    #[tokio::test]
+    async fn successful_malformed_or_mismatched_responses_are_unknown() {
+        for response_body in [
+            "",
+            "not-json",
+            r#"{"messaging_product":"whatsapp","messages":[]}"#,
+            r#"{"messaging_product":"whatsapp","contacts":[{"input":"8613812345679"}],"messages":[{"id":"wamid.SYNTHETIC_MESSAGE_ID"}]}"#,
+        ] {
+            let (base_url, server) = mock_server("200 OK", response_body).await;
+            let transport = HttpTransport::new_for_test(
+                &base_url,
+                Zeroizing::new("synthetic-token-canary".to_owned()),
+            );
+            assert_eq!(
+                transport
+                    .send_text(
+                        "106540352242922",
+                        DEFAULT_GRAPH_VERSION,
+                        "8613812345678",
+                        "synthetic fixture body",
+                    )
+                    .await,
+                Err(TransportError::Unconfirmed)
+            );
+            server.await.unwrap();
+        }
     }
 
     #[test]

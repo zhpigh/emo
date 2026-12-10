@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "aes"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -135,6 +146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-padding"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8894febbff9f758034a5b8e12d87918f56dfc64a8e1fe757d65e29041538d93"
+dependencies = [
+ "generic-array",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -145,6 +165,15 @@ name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+
+[[package]]
+name = "cbc"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
+dependencies = [
+ "cipher",
+]
 
 [[package]]
 name = "cc"
@@ -179,6 +208,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "cipher"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
+dependencies = [
+ "crypto-common 0.1.7",
+ "inout",
 ]
 
 [[package]]
@@ -391,7 +430,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "emo-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "emo-core",
@@ -402,13 +441,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
  "tokio",
+ "walkdir",
  "zeroize",
 ]
 
 [[package]]
 name = "emo-audit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -423,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "emo-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -440,11 +481,11 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-bilibili"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "emo-channel-dingtalk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -463,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-discord"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -481,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-email"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -509,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-feishu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -528,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-googlechat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -546,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-line"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -559,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-mastodon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -574,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-matrix"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -589,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-messenger"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -603,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-qq"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -623,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-slack"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -638,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-teams"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -656,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-telegram"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -671,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-viber"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -685,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-wechat-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -698,8 +739,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "emo-channel-wechat-ilink"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "emo-core",
+ "futures-util",
+ "hex",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-channel-wechat-kf"
+version = "0.2.0"
+dependencies = [
+ "aes",
+ "async-trait",
+ "base64 0.22.1",
+ "cbc",
+ "emo-core",
+ "emo-webhook",
+ "hex",
+ "hmac",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "walkdir",
+ "zeroize",
+]
+
+[[package]]
 name = "emo-channel-wecom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -715,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-weibo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "emo-core",
  "serde",
@@ -725,21 +811,28 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-whatsapp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bytes",
  "emo-core",
+ "emo-webhook",
  "futures-util",
+ "hex",
+ "hmac",
+ "rand 0.9.5",
  "reqwest",
  "serde_json",
+ "sha2",
+ "tempfile",
  "tokio",
+ "url",
  "zeroize",
 ]
 
 [[package]]
 name = "emo-channel-x"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -762,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "emo-channel-xiaohongshu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -777,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "emo-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -793,12 +886,16 @@ dependencies = [
  "emo-daemon",
  "emo-email-onboarding",
  "emo-harness",
+ "emo-mcp",
  "emo-onboarding",
  "emo-plugin-host",
  "emo-store",
  "emo-testkit",
+ "emo-whatsapp-gateway",
  "fs2",
  "libc",
+ "qrcodegen",
+ "reqwest",
  "rusqlite",
  "rustix",
  "serde",
@@ -806,13 +903,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit",
+ "url",
  "walkdir",
+ "yaml-edit",
  "zeroize",
 ]
 
 [[package]]
 name = "emo-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -827,10 +926,12 @@ dependencies = [
 
 [[package]]
 name = "emo-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "aes",
  "async-trait",
  "base64 0.22.1",
+ "cbc",
  "clap",
  "dirs",
  "emo-channel-dingtalk",
@@ -846,7 +947,8 @@ dependencies = [
  "emo-channel-teams",
  "emo-channel-telegram",
  "emo-channel-viber",
- "emo-channel-wechat-desktop",
+ "emo-channel-wechat-ilink",
+ "emo-channel-wechat-kf",
  "emo-channel-whatsapp",
  "emo-channel-x",
  "emo-channel-xiaohongshu",
@@ -861,6 +963,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "subtle",
  "tempfile",
@@ -869,12 +972,13 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "walkdir",
  "zeroize",
 ]
 
 [[package]]
 name = "emo-email-onboarding"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "emo-core",
  "serde",
@@ -884,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "emo-harness"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -896,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "emo-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -906,6 +1010,7 @@ dependencies = [
  "emo-core",
  "emo-daemon",
  "emo-testkit",
+ "emo-webhook",
  "serde",
  "serde_json",
  "tempfile",
@@ -918,12 +1023,13 @@ dependencies = [
 
 [[package]]
 name = "emo-onboarding"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "emo-channel-email",
  "emo-channel-line",
  "emo-channel-mastodon",
  "emo-channel-matrix",
+ "emo-channel-wechat-kf",
  "emo-core",
  "emo-store",
  "rusqlite",
@@ -934,21 +1040,24 @@ dependencies = [
 
 [[package]]
 name = "emo-plugin-codex"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "emo-cli",
+ "emo-core",
  "emo-plugin-host",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "toml_edit",
+ "yaml-edit",
  "zeroize",
 ]
 
 [[package]]
 name = "emo-plugin-feishu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "emo-channel-feishu",
@@ -962,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "emo-plugin-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -981,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "emo-plugin-wecom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "emo-channel-wecom",
@@ -995,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "emo-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "emo-core",
  "rusqlite",
@@ -1006,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "emo-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1038,7 +1147,7 @@ dependencies = [
 
 [[package]]
 name = "emo-webhook"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "emo-core",
@@ -1051,6 +1160,27 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "emo-whatsapp-gateway"
+version = "0.2.0"
+dependencies = [
+ "clap",
+ "dirs",
+ "hex",
+ "hmac",
+ "rcgen",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
  "zeroize",
 ]
 
@@ -1518,6 +1648,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "inout"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
+dependencies = [
+ "block-padding",
+ "generic-array",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1827,6 +1967,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2133,6 +2279,15 @@ dependencies = [
  "rustls-pki-types",
  "schannel",
  "security-framework",
+]
+
+[[package]]
+name = "rustls-pemfile"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]

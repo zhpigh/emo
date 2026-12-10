@@ -1,11 +1,20 @@
-# ADR 0013: WhatsApp Cloud is outbound-only until inbound ingress is approved
+# ADR 0022: WhatsApp Cloud uses a user-owned inbound gateway
 
-- Status: Proposed
-- Date: 2026-12-06
+- Status: Accepted for the first-stage offline contract; the inbound half is
+  superseded by [ADR 0016](0016-whatsapp-per-contact-opaque-reference.md)
+- Date: 2026-12-08
+
+> **Superseded in part.** ADR 0016 replaces the outbound-only inbound seam with
+> per-contact addressing: an inbound message now yields a scoped opaque contact
+> reference, the daemon resolves it in memory, and every send is bound to one
+> explicit single-use approval. It also supplies the owner-operated gateway as
+> a separate loopback-only process. Everything else here — the send-response
+> contract, the rate-limit classification, the fail-closed outcomes, and the
+> ban on public listeners, tunnels, proxies, and cloud relays — still stands.
 
 ## Context
 
-WhatsApp Business Platform Cloud API supports official outbound messages through the Graph API, but normal inbound delivery requires Meta to send webhooks to a public HTTPS callback. The owner has paused public ingress and all cloud relays. Adding a public listener, tunnel, VPS proxy, relay, or simulated receive path would violate the current product boundary. emo also forbids message-body persistence, requires explicit send authorization, and keeps credentials in daemon environment variables only.
+WhatsApp Business Platform Cloud API supports official outbound messages through the Graph API, while inbound delivery requires Meta to send webhooks to a public HTTPS callback. `emo` must not own that public edge, tunnel, VPS proxy, relay, or cloud endpoint. The owner-operated callback may verify Meta's challenge/signature and forward over the existing private Unix ingress. emo also forbids message-body persistence, requires explicit send authorization, and keeps credentials in daemon environment variables only.
 
 ## Decision
 
@@ -13,9 +22,9 @@ Implement an independent `emo-channel-whatsapp` adapter with channel id `whatsap
 
 A local sent result requires the official send response shape: `messaging_product: "whatsapp"`, exactly one `messages[]` object containing a valid id, and matching recipient metadata when supplied. The ordinary successful send schema makes `message_status` optional, so absence is accepted; if present, only `"accepted"` is accepted. Explicit `"failed"` is reported as not accepted; held, paused, null, non-string, and unknown values leave acceptance unconfirmed and never produce `SentRef`. An unexpected top-level `message_status` is rejected and can never override or mask the message object status. Webhook delivery statuses are a separate schema (`statuses[].status`: sent, delivered, read, failed), not the send response. Parse only bounded numeric Graph API error codes, classify the documented `80008` code and HTTP `429` as rate limiting, leave undocumented numeric codes unclassified, disable environment-configured proxies, and never automatically retry an ambiguous send.
 
-Expose `receive: false`, `send_text: true`, `send_file: false`, and `download: false`. Keep `next_event` pending instead of terminating the daemon event pump or fabricating events. Reject reply references while inbound is disabled. Disable attachments, auto-reply, forwarding, polling, public listeners, tunnels, proxies, cloud relays, personal-account access, and live-account tests.
+Expose outbound text through the same exact allowlist and explicit authorization. Inbound capability is exposed only through a ready `whatsapp` webhook connection profile; the direct channel `next_event` remains pending because inbound arrives through the shared private ingress. Reject reply references, attachments, and downloads. Disable auto-reply, forwarding, polling, public listeners, tunnels, proxies, cloud relays, personal-account access, and live-account tests.
 
-Document the complete WABA, business phone-number, app/token, recipient opt-in, public HTTPS callback, verification challenge, signature, subscription, retry, and deduplication prerequisites for a future inbound decision. Full item completion remains blocked until the owner approves an inbound architecture.
+The first-stage inbound seam is implemented behind `emo-webhook`: a registered `whatsapp` connection enables GET challenge handling and POST raw-body HMAC verification, strict single-text parsing, five-minute timestamp validation, opaque references, bounded memory-only forwarding, and message-id deduplication. The public HTTPS callback, TLS certificate, WABA subscription, gateway implementation, and live account verification remain owner-operated and are not claimed by offline tests.
 
 ## Consequences
 

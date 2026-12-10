@@ -28,14 +28,14 @@ lives only in the shell's memory and the child's environment.
 | `channel` | Status in this change | Required environment variables | Target format |
 | --- | --- | --- | --- |
 | `mock` | Runs offline everywhere | none | ignored (`verify-conversation`) |
-| `feishu` | Ready when credentials exist; real round trip not executed here | `EMO_FEISHU_APP_ID`, `EMO_FEISHU_APP_SECRET` (recommended: `EMO_FEISHU_BOT_OPEN_ID`) | Feishu chat id (`oc_...`) |
-| `dingtalk` | Ready when credentials exist; real round trip not executed here | `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET` (optional: `EMO_DINGTALK_ROBOT_CODE`) | `user:<staff_id>` or `group:<open_conversation_id>` |
-| `qq` | Ready when credentials exist; real round trip not executed here | `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET` | `user:<user_openid>` or `group:<group_openid>` |
-| `wecom` | Ready when credentials exist; real round trip not executed here | `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET` | `user:<userid>` or `group:<chatid>` |
-| `wechat` | Personal WeChat 4.2.1 is detection-only; live round trip is blocked, `--loopback` is synthetic only | No real credentials for `--loopback` | Synthetic target only |
-| `discord` | Ready when credentials exist; real round trip not executed here | `EMO_DISCORD_BOT_TOKEN` (optional: `EMO_DISCORD_MESSAGE_CONTENT`, default `1`) | `channel:<snowflake_id>` |
-| `telegram` | Ready when credentials exist; real round trip not executed here | `EMO_TELEGRAM_BOT_TOKEN` | `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` |
-| `slack` | Ready when credentials exist; real round trip not executed here | `EMO_SLACK_APP_TOKEN`, `EMO_SLACK_BOT_TOKEN` | `channel:<channel_id>` or `dm:<app_dm_id>` |
+| `feishu` | Live observation only (requires reviewed plugin; see below) | `EMO_FEISHU_APP_ID`, `EMO_FEISHU_APP_SECRET` (recommended: `EMO_FEISHU_BOT_OPEN_ID`) | Feishu chat id (`oc_...`) |
+| `dingtalk` | Live observation only; no dispatch or peer receipt | `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET` (optional: `EMO_DINGTALK_ROBOT_CODE`) | `user:<staff_id>` or `group:<open_conversation_id>` |
+| `qq` | Live observation only; no dispatch or peer receipt | `EMO_QQ_APP_ID`, `EMO_QQ_CLIENT_SECRET` | `user:<user_openid>` or `group:<group_openid>` |
+| `wecom` | Live observation only (requires reviewed plugin; see below) | `EMO_WECOM_BOT_ID`, `EMO_WECOM_BOT_SECRET` | `user:<userid>` or `group:<chatid>` |
+| `wechat` | Personal WeChat 4.2.1 desktop automation is not a message channel and the AX connector is not loaded by the daemon; live round trip is blocked, `--loopback` is synthetic only | No real credentials for `--loopback` | Synthetic target only |
+| `discord` | Live observation only; no dispatch or peer receipt | `EMO_DISCORD_BOT_TOKEN` (optional: `EMO_DISCORD_MESSAGE_CONTENT`, default `1`) | `channel:<snowflake_id>` |
+| `telegram` | Live observation only; no dispatch or peer receipt | `EMO_TELEGRAM_BOT_TOKEN` | `chat:<numeric_chat_id>` or `chat:<numeric_chat_id>:topic:<topic_id>` |
+| `slack` | Live observation only; no dispatch or peer receipt | `EMO_SLACK_APP_TOKEN`, `EMO_SLACK_BOT_TOKEN` | `channel:<channel_id>` or `dm:<app_dm_id>` |
 
 The target formats are not guesses: they are the formats that
 `crates/emo-channel-discord/src/channel.rs` / `transport.rs`
@@ -61,84 +61,65 @@ tokens with the `xapp-` / `xoxb-` prefix, a Discord bot token). A malformed
 value fails later in `phase=daemon-channel-connect` (exit `4`), naming the
 channel but never the value.
 
-Each run performs, in order:
+The `wechat` channel has no desktop-readiness phase. The daemon does not
+register the macOS AX connector — its `wechat` provider is the official
+Tencent iLink adapter — so `desktop-status --connector wechat` resolves to
+`desktop_not_found` and can never report a ready state. The script records
+`phase=desktop-readiness result=BLOCKED reason=ax_connector_not_registered`
+and continues; the live path stops earlier with the same reason. A `wechat`
+run therefore never proves AX detection readiness in either mode.
 
-1. credential-presence check (names only);
-2. `emo-daemon` start in a temporary `EMO_HOME`, with `emo doctor` confirming
-   `no message persistence: PASS` and the channel reporting `connected=true`;
-3. an inbound marker with a unique run id;
-4. a daemon-side `emo recv --json` match on that exact marker (not a log grep);
-5. a reply with a second marker through `emo send --reply-to <message_id>`;
-6. a scan of the temporary home, diagnostics, the children's `TMPDIR`, the
-   fixture evidence file, and captured CLI diagnostics for **both** markers;
-   any hit fails the run and prints the path;
-7. a clean daemon stop.
+### What a result proves
 
-For `mock`, the fixture also proves the reply body: it records only the SHA-256
-of the outbound text and the reply target, and the script checks both.
+- **Mock** uses the real CLI and fixture daemon. The fixture records the synthetic
+  outbound hash, size, destination and reply link. This proves IPC, not an adapter.
+- **Loopback** uses the real CLI and a fake Unix-socket service. The receipt must
+  also match the channel, inbound hash, expected credential names and clean argv.
+  `VERIFY PASS` is only printed for these two offline modes. Neither mode accesses
+  an account or verifies a platform API.
+- **Live** is observation only. A matched inbound (`observation=MATCHED`) is
+  separate from `send=BLOCKED`, `peer_receipt=MISSING` and `round_trip=UNVERIFIED`.
+  No live send path or trusted per-send approval surface exists here. A flag,
+  environment variable, marker, inbound instruction, or `SentRef` is not an
+  approval or independent peer readback. The legacy peer command is rejected
+  before account access; the live daemon also runs with `EMO_ALLOW_SEND=0`.
+  Feishu and DingTalk same-chat responses would not prove native referenced
+  replies even in a separately authorized delivery test.
 
-For `--loopback`, the synthetic service writes a receipt containing only names,
-sizes, and SHA-256 digests. The script requires `result=accepted`, the exact
-reply body hash/size, `reply_to == inbound_message_id`, the inbound marker hash,
-`env_required_present=true` (this channel's synthetic credential names reached
-the service's environment), `env_foreign_absent=true` (no other channel's
-credential name did), and `credential_in_argv=false` (the service's own argv
-holds no credential value). The receipt contains neither marker nor any
-credential value and is itself scanned for both markers.
+### Planning an authorized live observation
 
-### Evidence tiers — do not collapse them
+Use a trusted build, an authorized test account, `--target` and `--sender-hash`
+(the expected SHA-256 of the adapter-specific sender identifier, independently
+obtained, **not** learned from the event under test). Coordinate a fresh, unique
+`EMO-VERIFY-in-` followed by 32 lowercase hex digits independently with the peer.
+Supply that exact marker on **one newline-terminated stdin line**, not in argv,
+shell history, files or transcripts. Interactive input is hidden. The verifier
+never asks a peer to send, never runs a hook and never prints the marker.
+Only arrange any external test action under its own separate authorization.
 
-The harness distinguishes four different claims. They are not interchangeable:
+Matching requires a successful messages response, exact envelope source
+(channel id), sender hash, conversation, text kind, and nonempty message id.
+Use bare marker text in a DM when possible. Only one leading platform mention
+and one ASCII space may be normalized: Feishu `@_user_1`, Slack `<@ID>` or
+Discord `<@ID>`, with one envelope mention (matching ID for Slack/Discord).
+This checks syntax, not bot identity. No general trimming, substring matching,
+extra prose or other mention formats are accepted.
 
-1. **`mock` (offline fixture).** The real `emo` CLI and the fixture daemon
-   (`emo-verify-fixture`) run the full orchestration in-process: send marker,
-   `emo recv` exact-match, `emo send --reply-to`, stop, leak scan. The fixture
-   independently records the outbound body hash, size, target, and reply link.
-   This proves the client/daemon/IPC contract and the scanner, **not** any
-   channel. It needs no credentials and no network.
-2. **`--loopback` (synthetic live orchestration).** The real `emo` CLI talks to a
-   synthetic daemon service (`scripts/dev/lib/loopback-daemon.py`) over a Unix
-   socket, using the *live* branch of this script: the same allowlist, target
-   parsing, `recv` marker match, `send`/`SentRef` path, receipt checks, and
-   scans. The service injects its own synthetic credentials, never reads the
-   operator's, never opens a network connection, and writes only a
-   names/hashes receipt. This proves the live orchestration and the
-   credential-environment boundary. It does **not** exercise a channel crate,
-   a platform API, or real account addressing. It is not "the channel works".
-   Every shared success line carries an explicit mode tag:
-   `phase=daemon-channel-connect … mode=loopback` and
-   `VERIFY PASS channel=… mode=loopback`; real runs print `mode=live` and the
-   offline fixture prints `mode=mock`, so a tier-2 line cannot be mistaken for
-   a tier-3 line.
-3. **Live `daemon-committed` (real platform configured).** The receive leg
-   proves the daemon's ring holds a message whose text equals the exact marker
-   and that the channel reports `connected=true`; it does not prove which real
-   account sent it. The reply leg proves `emo send` reached the daemon and the
-   daemon returned a `SentRef` with the expected body size. It does **not**
-   prove platform acceptance, `reply_to` honoring, or peer visibility.
-4. **`peer-really-received`.** Only a second real account reading the reply back
-   proves delivery. This harness never performs that leg and never claims it.
+Live **Feishu and WeCom** additionally require `--plugin-package DIR` and
+`--manifest-sha256 HEX`. Use a local package from a trusted build or reviewed
+release. Obtain the manifest digest independently: hashing an unknown package
+and accepting its own digest is not review. The manifest pins the executable.
+The verifier checks the digest, id and channel type before install. The CLI
+validates/copies the package into a newly created empty home (disabled); the
+verifier rechecks the installed manifest before enabling just that id. No
+package code is run in preflight; it needs no
+credentials, discovery, network install or copy of an owner configuration.
+Without the package or trusted digest the verifier stops before account access.
 
-Without real credentials and a second real account, tiers 3 and 4 remain
-**unverified**. Tier 1 is fully self-tested; tier 2 is covered by the offline
-self-test's loopback case.
-
-### Who sends the inbound marker
-
-emo uses official **outbound** APIs only. It cannot impersonate a user or drive a
-real account, so the first leg is deliberately external:
-
-- Set `EMO_VERIFY_PEER_SEND_CMD` to a shell command that sends the marker from a
-  second, real account. The marker, target, and channel arrive in
-  `EMO_VERIFY_PEER_MARKER`, `EMO_VERIFY_PEER_TARGET`, and `EMO_VERIFY_CHANNEL`;
-  the marker is not interpolated into the command string.
-- Otherwise the command prints the marker and waits for a human to send it from
-  a real account. `--non-interactive` turns that wait into a failure.
-
-Without real credentials and a second real account, the live `daemon-committed`
-and `peer-really-received` tiers remain **unverified**. The offline `mock` tier
-and the synthetic loopback tier are fully self-tested; neither is evidence that
-a real channel works.
+`just verify-observation` (also in `just check`) exercises the live branch against
+an in-memory Unix-socket peer. It checks zero sends and hook calls, marker and
+envelope mismatch controls, reviewed digest/identity rejection, and exclusive
+installation/enablement with the real CLI. It never starts a channel plugin.
 
 ## Harness matrix
 
@@ -181,13 +162,30 @@ emo children are then pointed at a `TMPDIR` inside that work directory.
 ## Offline self-test (wired into `just check`)
 
 `just check` includes the `verify-selftest` recipe, so CI and every local
-completion gate run the offline self-test. The recipe builds only the two
-binaries it drives and binds the run to them:
+completion gate run the offline self-test. The gate uses Cargo's reported
+artifact directory and checks that even executable overrides of all three
+binaries cannot replace the built `emo`, `emo-mcp`, or `emo-verify-fixture`.
+Standalone runs still honor the explicit `EMO_BIN`, `EMO_MCP_BIN`, and
+`EMO_VERIFY_FIXTURE_BIN` overrides. With the default Cargo target directory,
+to build and run manually:
 
 ```sh
-cargo build -q -p emo-cli -p emo-testkit --bins
+cargo build -q -p emo-cli --bin emo -p emo-mcp --bin emo-mcp -p emo-testkit --bin emo-verify-fixture
 scripts/dev/verify-channel.sh --self-test --bin-dir target/debug
 ```
+
+To run only the cross-entry mock check:
+
+```sh
+scripts/dev/verify-channel.sh mock --mcp-stdio --bin-dir target/debug
+```
+
+The probe uses plain newline-delimited JSON-RPC (`initialize`,
+`notifications/initialized`, `tools/list`, and `read_messages`). It compares
+exact envelope metadata against `emo recv --ids-only --json` on the same
+fixture socket before the existing explicit CLI reply. It never sends from
+MCP or writes a transcript. Evidence includes hashes and counts, not bodies.
+This proves the local mock path, not any Harness or official platform.
 
 It needs no credentials and no network. The Harness runs are operator commands,
 not part of the gate:
@@ -201,12 +199,13 @@ scripts/dev/verify-harness.sh generic
 `--self-test` runs every offline case, each in its own constructed-environment
 child:
 
-1. **happy path** — a full `mock` flow: must print
-   `VERIFY PASS channel=mock mode=mock` and exit `0`;
-2. **negative control** — the fixture deliberately writes the inbound marker to
-   a disposable `leak-canary.log` inside the temporary home. The script must
-   fail at the leak scan, print `落盘检查 FAIL`, name the hit path, and exit `7`.
-   If it passes instead, the self-test fails;
+1. **happy path** — a full `mock --mcp-stdio` flow: must report MCP/CLI
+   agreement, print `VERIFY PASS channel=mock mode=mock` and exit `0`;
+2. **negative controls** — changing one expected envelope field while keeping
+   the message ID must fail the MCP comparison with exit `8` before any reply.
+   Separately, the deliberate `leak-canary.log` in the temporary home must be
+   named by the leak scan, which prints `落盘检查 FAIL` and exits `7`.
+   An unexpected pass in either case fails the self-test;
 3. **env-isolation** — the driver sets `EMO_VERIFY_NEGATIVE_CONTROL=1` and
    `EMO_VERIFY_LEAK_PATH` pointing outside the scan root in the **child's**
    environment. Those names are not on the allowlist, so the fixture never sees
@@ -269,15 +268,19 @@ Channel:
 - `--target ID` — conversation id (or `EMO_VERIFY_TARGET`). With `--loopback`
   it defaults to a synthetic, channel-shaped target, so no operator input is
   needed.
-- `--timeout SECONDS` — inbound wait, default `300`.
-- `--non-interactive` — fail rather than wait for an operator.
+- `--sender-hash`, `--plugin-package`, `--manifest-sha256` — see live preflight above.
+- `--timeout SECONDS` — inbound wait, default `300`. Zero makes exactly one
+  immediate non-waiting receive probe on a running daemon; no sleep or retry.
+  The daemon-readiness and channel-connect probes use the same zero-budget rule.
+- `--non-interactive` — refuse a terminal prompt. Live input must be supplied on stdin.
 - `--loopback` — synthetic-only live-orchestration branch (see evidence tier 2).
   Valid only for a real channel id, not `mock`, and not with
   `--negative-control`. It never reads the operator's credentials, never
   contacts a platform, and never sends a real message.
 - `--list` — print the channel/credential matrix.
-- `--self-test` — run the offline happy path, negative control, env-isolation,
-  env-wrapper, loopback, and missing-credential cases.
+- `--mcp-stdio` — `mock` only; requires `emo-mcp` and `python3` (standard library).
+- `--self-test` — run the offline happy path (including MCP stdio), negative
+  controls, env-isolation, env-wrapper, loopback, and missing-credential cases.
 - `--negative-control` — internal; only valid with `mock`.
 
 Environment knobs (all non-negative integers, validated before any work):
@@ -303,7 +306,7 @@ meaning.
 
 | Code | Both scripts |
 | --- | --- |
-| `0` | all phases passed |
+| `0` | requested observation or offline fixture completed; not a live round-trip pass |
 | `2` | usage error: bad option, missing channel/harness/target, missing `jq`, or a non-integer timeout/grace knob |
 | `3` | missing credentials (`--non-interactive`, required names absent), or a required binary/tool not found (`emo`, emo component, `jq`, `python3`) |
 
@@ -312,8 +315,8 @@ meaning.
 | Code | Meaning |
 | --- | --- |
 | `4` | daemon start/connect failure: the daemon never became usable, `emo doctor` did not confirm no message persistence, or the channel never reached `connected=true` (a malformed credential value fails here, after presence alone passed) |
-| `5` | inbound marker not received before the timeout, or `--non-interactive` with no peer command |
-| `6` | reply send failed or returned no `SentRef` |
+| `5` | inbound marker not received with the expected envelope before timeout |
+| `6` | synthetic reply failed or returned no `SentRef` |
 | `7` | leak scan found a marker on disk or in diagnostics |
 | `8` | evidence drift: `SentRef` size mismatch, fixture body/target/reply-to mismatch, or a loopback receipt mismatch |
 | `9` | daemon did not stop cleanly |
@@ -364,20 +367,11 @@ home still owned by a live daemon or killing the wrong process.
   loopback `receipt.json` (names and hashes only), and captured `emo doctor`
   stdout. Both markers are searched in every regular file.
 - **Not scanned, by design:**
-  - `$WORK/peer/send.out` and `send.err` — output of the operator's own
-    outbound send command, which may legitimately echo the marker it is sending;
-    it is operator tooling, not an emo artifact;
-  - the `--self-test` driver transcripts under `$WORK/selftest/` — they quote
-    the synthetic markers and hit paths by construction, and the deliberate
-    old-mechanism control writes the synthetic probe value into
-    `argv-old.log` to prove the shim can see a wrapper argv leak;
+  - the offline self-test driver transcripts and deliberate synthetic detector controls;
   - platform-side storage and the far side of a live channel.
 - The scanner ignores symlinks, sockets, and FIFOs and reads regular files only.
 - Matching is **literal byte substring** only. Base64, compression, sharding, or
   other encodings of a marker would not be detected.
-- The receive leg matches the marker with a **literal substring test**
-  (`contains`), then requires `message_id` to exist; it is not a fuzzy or
-  normalized comparison.
 - The negative control proves that a literal marker written **inside the scanned
   roots** is detected. It does not prove the scan-root set is complete, and it
   does not detect copies written outside those roots. External

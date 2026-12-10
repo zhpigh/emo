@@ -12,7 +12,10 @@ type HmacSha256 = Hmac<sha2::Sha256>;
 /// Product channel ids are stable. Subject type, application type, scopes, and
 /// ingress are connection details and never become additional channel ids.
 pub fn is_known_product_channel(channel: &str) -> bool {
-    matches!(channel, "douyin" | "kuaishou" | "xiaohongshu")
+    matches!(
+        channel,
+        "douyin" | "kuaishou" | "xiaohongshu" | "whatsapp" | "wechat-kf"
+    )
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +176,10 @@ pub struct ConnectionProfile {
     /// Environment-variable name only. The secret value is never serialized.
     #[serde(default)]
     pub signing_secret_env: Option<String>,
+    /// Platform-owned identity bound to this connection, such as a phone-number
+    /// id. The value is metadata only and is never treated as a credential.
+    #[serde(default)]
+    pub platform_identity: Option<String>,
 }
 
 impl ConnectionProfile {
@@ -192,6 +199,7 @@ impl ConnectionProfile {
             permissions: PermissionManifest::default(),
             capabilities: CapabilityManifest::default(),
             signing_secret_env: None,
+            platform_identity: None,
         }
     }
 
@@ -212,6 +220,9 @@ impl ConnectionProfile {
         }
         if let Some(name) = &self.signing_secret_env {
             validate_identifier("signing_secret_env", name)?;
+        }
+        if let Some(identity) = &self.platform_identity {
+            validate_identifier("platform_identity", identity)?;
         }
         if self.capabilities.attachment_receive && !self.capabilities.inbound_event {
             return Err(EmoError::InvalidInput(
@@ -557,6 +568,14 @@ pub enum VerifiedRequest {
         event: Box<WebhookEvent>,
         ack: AckResponse,
     },
+    Events {
+        events: Vec<WebhookEvent>,
+        /// Verified platform items this slice intentionally does not forward,
+        /// such as delivery-status callbacks. Count only: ignored items are
+        /// never queued, logged, serialized, or persisted.
+        ignored: usize,
+        ack: AckResponse,
+    },
 }
 
 /// Platform adapters verify the untouched body and original signature headers,
@@ -874,5 +893,15 @@ mod tests {
             let profile = ConnectionProfile::new("conn-1", channel, "enterprise", "app");
             assert!(profile.validate().is_err());
         }
+    }
+
+    #[test]
+    fn the_wechat_customer_service_channel_is_a_valid_webhook_profile() {
+        // The WeChat Customer Service callback is the official inbound seam
+        // for that channel, so unlike the personal-WeChat channel it must be
+        // accepted as a webhook profile.
+        let profile =
+            ConnectionProfile::new("kf-main", "wechat-kf", "enterprise", "customer_service");
+        assert!(profile.validate().is_ok());
     }
 }
