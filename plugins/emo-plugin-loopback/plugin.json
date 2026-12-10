@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "id": "loopback",
+  "channel_id": "loopback",
+  "display_name": "Loopback",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "entrypoint": "bin/emo-plugin-loopback",
+  "capabilities": ["receive_text", "send_text"],
+  "required_env": [],
+  "optional_env": ["EMO_LOOPBACK_CONTROL_SOCK", "EMO_LOOPBACK_ECHO"]
+}

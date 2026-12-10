@@ -1,26 +1,44 @@
-//! Resident process owning channel connections and the in-memory event ring.
+//! Resident emo v2 daemon: owns exclusive `$EMO_HOME` lock, private Unix socket
+//! with per-start capability token, out-of-process stdio NDJSON plugin host,
+//! in-memory ring + approvals + Stage 2 sessions, and metadata-only `facts.db`.
 //!
-//! No channel implementation runs inside an MCP server or CLI process. Those
-//! processes authenticate to this daemon over a local Unix socket.
+//! Zero channel SDK crates are linked here.
 
 pub mod client;
-pub mod collab;
-pub mod confirmation;
-pub mod host_channels;
-pub mod ipc;
-pub mod lock;
-pub mod login;
 pub mod paths;
-pub mod ring;
+pub mod plugin_host;
+pub mod plugin_mgmt;
 pub mod server;
-pub mod staged;
 
-pub use client::{IpcClient, ensure_running};
-pub use collab::{BoundActor, SessionAuthority};
-pub use ipc::{Command, Request, Response, ResponseBody};
-pub use lock::ExclusiveFileLock;
-pub use paths::EmoPaths;
-pub use ring::{BoundedRing, RingConfig, RingStats};
-pub use server::{
-    ChannelFactory, ChannelSource, DaemonHandle, ServerConfig, start, start_with_channels,
+pub use client::IpcClient;
+pub use paths::EmoHome;
+pub use plugin_mgmt::{
+    disable_plugin, enable_plugin, install_plugin, list_installed_plugins, remove_plugin,
 };
+pub use server::{DaemonConfig, run_daemon};
+
+#[derive(Debug, thiserror::Error)]
+pub enum DaemonError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("store error: {0}")]
+    Store(#[from] emo_store::StoreError),
+    #[error("protocol error: {0}")]
+    Proto(#[from] emo_proto::ProtoError),
+    #[error("core error: {0}")]
+    Core(#[from] emo_core::CoreError),
+    #[error("daemon already running for this EMO_HOME")]
+    AlreadyRunning,
+    #[error("daemon is not running (socket not found at {0})")]
+    NotRunning(String),
+    #[error("unauthorized IPC request")]
+    Unauthorized,
+    #[error("plugin error: {0}")]
+    Plugin(String),
+    #[error("IPC error ({code}): {message}")]
+    Ipc { code: String, message: String },
+    #[error("timeout waiting for response")]
+    Timeout,
+}

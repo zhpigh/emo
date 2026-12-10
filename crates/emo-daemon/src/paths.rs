@@ -1,113 +1,111 @@
-use std::io;
+use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmoPaths {
-    pub root: PathBuf,
+use crate::DaemonError;
+
+#[derive(Debug, Clone)]
+pub struct EmoHome {
+    root: PathBuf,
 }
 
-impl EmoPaths {
-    pub fn discover() -> Self {
-        if let Some(value) = std::env::var_os("EMO_HOME") {
-            return Self {
-                root: PathBuf::from(value),
-            };
+impl EmoHome {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    pub fn resolve(override_path: Option<PathBuf>) -> Self {
+        if let Some(path) = override_path {
+            return Self::new(path);
         }
-        let base = dirs::data_local_dir().unwrap_or_else(|| {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(".local")
-                .join("share")
-        });
-        Self {
-            root: base.join("emo"),
+        if let Ok(env_home) = std::env::var("EMO_HOME")
+            && !env_home.trim().is_empty()
+        {
+            return Self::new(PathBuf::from(env_home));
         }
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self::new(home.join(".emo"))
     }
 
-    pub fn from_home(home: impl Into<PathBuf>) -> Self {
-        Self { root: home.into() }
-    }
-
-    pub fn socket(&self) -> PathBuf {
-        self.run_dir().join("emo.sock")
-    }
-
-    pub fn token(&self) -> PathBuf {
-        self.run_dir().join("capability")
-    }
-
-    pub fn webhook_socket(&self) -> PathBuf {
-        self.run_dir().join("webhook.sock")
-    }
-
-    pub fn lock(&self) -> PathBuf {
-        self.run_dir().join("daemon.lock")
-    }
-
-    pub fn database(&self) -> PathBuf {
-        self.root.join("facts.db")
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn run_dir(&self) -> PathBuf {
         self.root.join("run")
     }
 
-    pub fn prepare(&self) -> io::Result<()> {
-        std::fs::create_dir_all(&self.root)?;
-        std::fs::create_dir_all(self.run_dir())?;
-        set_private_permissions(&self.root)?;
-        set_private_permissions(&self.run_dir())
+    pub fn lock_path(&self) -> PathBuf {
+        self.run_dir().join("daemon.lock")
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        self.run_dir().join("emo.sock")
+    }
+
+    pub fn token_path(&self) -> PathBuf {
+        self.run_dir().join("daemon.token")
+    }
+
+    pub fn facts_db_path(&self) -> PathBuf {
+        self.root.join("facts.db")
+    }
+
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.root.join("plugins")
+    }
+
+    pub fn bin_dir(&self) -> PathBuf {
+        self.root.join("bin")
+    }
+
+    pub fn ensure_private_dirs(&self) -> Result<(), DaemonError> {
+        ensure_dir_0700(&self.root)?;
+        ensure_dir_0700(&self.run_dir())?;
+        ensure_dir_0700(&self.plugins_dir())?;
+        ensure_dir_0700(&self.bin_dir())?;
+        Ok(())
     }
 }
 
-#[cfg(unix)]
-fn set_private_permissions(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-fn set_private_permissions(_path: &Path) -> io::Result<()> {
-    Ok(())
-}
-
-#[cfg(unix)]
-pub fn set_file_private_permissions(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-pub fn set_file_private_permissions(_path: &Path) -> io::Result<()> {
-    Ok(())
-}
-
-/// Make a directory owner-only (`0700`).
-///
-/// A directory that holds collaboration credentials must not be listable or
-/// traversable by another local user.
-#[cfg(unix)]
-pub fn set_private_dir_permissions(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-pub fn set_private_dir_permissions(_path: &Path) -> io::Result<()> {
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paths_are_under_one_home() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = EmoPaths::from_home(temp.path());
-        assert!(paths.socket().starts_with(temp.path()));
-        assert!(paths.database().starts_with(temp.path()));
-        assert!(paths.token().starts_with(temp.path()));
-        assert!(paths.webhook_socket().starts_with(temp.path()));
+pub fn ensure_dir_0700(path: &Path) -> Result<(), DaemonError> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
+    Ok(())
+}
+
+pub fn write_private_file_atomic(path: &Path, content: &[u8]) -> Result<(), DaemonError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("path has no parent"))?;
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        f.write_all(content)?;
+        f.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(&tmp_path, content)?;
+    }
+    fs::rename(&tmp_path, path)?;
+    Ok(())
 }

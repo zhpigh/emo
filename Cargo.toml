@@ -1,47 +1,11 @@
 [workspace]
 members = [
-    "crates/emo-core",
-    "crates/emo-collab",
-    "crates/emo-api",
-    "crates/emo-bench",
-    "crates/emo-webhook",
+    "crates/emo-proto",
     "crates/emo-store",
-    "crates/emo-audit",
-    "crates/emo-testkit",
-    "crates/emo-onboarding",
+    "crates/emo-core",
     "crates/emo-daemon",
-    "crates/emo-channel-feishu",
-    "crates/emo-channel-dingtalk",
-    "crates/emo-channel-discord",
-    "crates/emo-channel-qq",
-    "crates/emo-channel-wechat-desktop",
-    "crates/emo-channel-wechat-ilink",
-    "crates/emo-channel-wechat-kf",
-    "crates/emo-channel-wecom",
-    "crates/emo-channel-email",
-    "crates/emo-channel-x",
-    "crates/emo-channel-slack",
-    "crates/emo-channel-teams",
-    "crates/emo-channel-telegram",
-    "crates/emo-channel-viber",
-    "crates/emo-channel-xiaohongshu",
-    "crates/emo-channel-googlechat",
-    "crates/emo-channel-line",
-    "crates/emo-channel-whatsapp",
-    "crates/emo-whatsapp-gateway",
-    "crates/emo-channel-matrix",
-    "crates/emo-channel-mastodon",
-    "crates/emo-channel-messenger",
-    "crates/emo-channel-weibo",
-    "crates/emo-channel-bilibili",
-    "crates/emo-email-onboarding",
-    "crates/emo-mcp",
-    "crates/emo-harness",
-    "crates/emo-cli",
-    "crates/emo-plugin-host",
-    "crates/emo-plugin-feishu",
-    "crates/emo-plugin-wecom",
-    "crates/emo-plugin-codex",
+    "crates/emo",
+    "plugins/emo-plugin-loopback",
 ]
 resolver = "3"
 
@@ -53,77 +17,30 @@ license = "Apache-2.0"
 repository = "https://github.com/zhpigh/emo"
 
 [workspace.dependencies]
-emo-core = { path = "crates/emo-core" }
-emo-collab = { path = "crates/emo-collab" }
-emo-api = { path = "crates/emo-api" }
-emo-plugin-host = { path = "crates/emo-plugin-host" }
-emo-plugin-wecom = { path = "crates/emo-plugin-wecom" }
-emo-webhook = { path = "crates/emo-webhook" }
+emo-proto = { path = "crates/emo-proto" }
 emo-store = { path = "crates/emo-store" }
-emo-audit = { path = "crates/emo-audit" }
+emo-core = { path = "crates/emo-core" }
 emo-daemon = { path = "crates/emo-daemon" }
-emo-channel-feishu = { path = "crates/emo-channel-feishu" }
-emo-channel-dingtalk = { path = "crates/emo-channel-dingtalk" }
-emo-channel-discord = { path = "crates/emo-channel-discord" }
-emo-channel-qq = { path = "crates/emo-channel-qq" }
-emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
-emo-channel-wechat-ilink = { path = "crates/emo-channel-wechat-ilink" }
-emo-channel-wechat-kf = { path = "crates/emo-channel-wechat-kf" }
-emo-channel-wecom = { path = "crates/emo-channel-wecom" }
-emo-channel-email = { path = "crates/emo-channel-email" }
-emo-channel-x = { path = "crates/emo-channel-x" }
-emo-channel-slack = { path = "crates/emo-channel-slack" }
-emo-channel-teams = { path = "crates/emo-channel-teams" }
-emo-channel-telegram = { path = "crates/emo-channel-telegram" }
-emo-channel-viber = { path = "crates/emo-channel-viber" }
-emo-channel-xiaohongshu = { path = "crates/emo-channel-xiaohongshu" }
-emo-channel-googlechat = { path = "crates/emo-channel-googlechat" }
-emo-channel-line = { path = "crates/emo-channel-line" }
-emo-channel-whatsapp = { path = "crates/emo-channel-whatsapp" }
-emo-whatsapp-gateway = { path = "crates/emo-whatsapp-gateway" }
-emo-channel-matrix = { path = "crates/emo-channel-matrix" }
-emo-channel-mastodon = { path = "crates/emo-channel-mastodon" }
-emo-channel-messenger = { path = "crates/emo-channel-messenger" }
-emo-channel-weibo = { path = "crates/emo-channel-weibo" }
-emo-email-onboarding = { path = "crates/emo-email-onboarding" }
-emo-testkit = { path = "crates/emo-testkit" }
-emo-mcp = { path = "crates/emo-mcp" }
-emo-harness = { path = "crates/emo-harness" }
-emo-onboarding = { path = "crates/emo-onboarding" }
-anyhow = "1"
-aes = "0.8"
-async-trait = "0.1"
-base64 = "0.22"
-bytes = "1"
-cbc = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 fs2 = "0.4"
-futures-util = "0.3"
 hex = "0.4"
-hmac = "0.12"
-# Terminal QR rendering for `emo wechat login`: pure Rust, MIT, no dependencies.
-qrcodegen = "1.8"
 rand = "0.9"
-reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha1 = "0.11"
 sha2 = "0.10"
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "fs", "io-util", "io-std"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "fs", "io-util", "io-std", "process"] }
 toml_edit = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
-walkdir = "2"
-yaml-edit = "0.3.6"
 zeroize = { version = "1", features = ["derive"] }
-url = "2"
-feishu-ws = "0.1"
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
 
 [profile.release]
 strip = "symbols"
+lto = "thin"
+codegen-units = 1
+opt-level = "s"

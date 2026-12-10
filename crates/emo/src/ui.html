@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>emo v2 — Local Control Plane</title>
+<style>
+  :root {
+    --bg: #0f1117; --card: #171a23; --border: #262b38;
+    --text: #e6e9f2; --muted: #8b93a7; --accent: #5b8cff;
+    --ok: #2ecc71; --warn: #f1c40f; --err: #e74c3c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--card); }
+  header h1 { margin: 0; font-size: 16px; letter-spacing: 0.02em; }
+  header .meta { font-size: 12px; color: var(--muted); display: flex; gap: 12px; align-items: center; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; padding: 18px; max-width: 1440px; margin: 0 auto; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  h2 { margin: 0 0 12px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .item { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; background: #12151d; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge.ok { color: var(--ok); border-color: var(--ok); }
+  .badge.warn { color: var(--warn); border-color: var(--warn); }
+  .badge.err { color: var(--err); border-color: var(--err); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+  .body { margin: 8px 0; padding: 8px; border-radius: 6px; background: #0c0e14; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+  button { cursor: pointer; border: 1px solid var(--border); background: #202534; color: var(--text); border-radius: 6px; padding: 6px 12px; font-size: 12px; }
+  button.approve { background: #164b2c; border-color: var(--ok); color: #d8ffe7; }
+  button.reject { background: #4d1919; border-color: var(--err); color: #ffd9d9; }
+  button:hover { filter: brightness(1.12); }
+  .empty { color: var(--muted); font-size: 13px; font-style: italic; }
+</style>
+</head>
+<body>
+<header>
+  <h1>emo v2 · Local Control Plane (127.0.0.1)</h1>
+  <div class="meta">
+    <span id="status">connecting...</span>
+    <button id="refreshBtn">Refresh</button>
+  </div>
+</header>
+<main>
+  <section>
+    <h2>Pending Send Approvals</h2>
+    <div id="approvals"></div>
+  </section>
+  <section>
+    <h2>Live Channels</h2>
+    <div id="channels"></div>
+  </section>
+  <section>
+    <h2>Stage 2 Sessions &amp; Handoffs</h2>
+    <div id="sessions"></div>
+  </section>
+  <section>
+    <h2>In-Memory Messages (Zero Disk Persistence)</h2>
+    <div id="messages"></div>
+  </section>
+</main>
+<script>
+const params = new URLSearchParams(window.location.search);
+const TOKEN = params.get("token") || "";
+
+async function api(path, method = "GET", body = null) {
+  const opts = {
+    method,
+    headers: { "X-Emo-Token": TOKEN }
+  };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+function renderApprovals(list) {
+  const root = document.getElementById("approvals");
+  root.replaceChildren();
+  if (!list || list.length === 0) {
+    root.appendChild(el("div", "empty", "No approvals."));
+    return;
+  }
+  for (const item of list) {
+    const m = item.meta;
+    const card = el("div", "item");
+    const top = el("div", "row");
+    top.appendChild(el("strong", "", m.channel + " → " + m.target));
+    const bcls = m.state === "pending" ? "badge warn" : (m.state === "approved" ? "badge ok" : "badge err");
+    top.appendChild(el("span", bcls, m.state));
+    card.appendChild(top);
+    card.appendChild(el("div", "mono", "id=" + m.approval_id + " · by=" + m.requested_by + " · sha256=" + m.body_sha256.slice(0, 12)));
+    if (item.preview) {
+      card.appendChild(el("div", "body", item.preview));
+    }
+    if (m.state === "pending") {
+      const actions = el("div", "row");
+      const okBtn = el("button", "approve", "Approve & Send");
+      okBtn.onclick = async () => {
+        try { await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", {}); await refresh(); }
+        catch (e) { alert("Approve failed: " + e.message); }
+      };
+      const noBtn = el("button", "reject", "Reject");
+      noBtn.onclick = async () => {
+        try { await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/reject", "POST", {}); await refresh(); }
+        catch (e) { alert("Reject failed: " + e.message); }
+      };
+      actions.appendChild(okBtn);
+      actions.appendChild(noBtn);
+      card.appendChild(actions);
+    }
+    root.appendChild(card);
+  }
+}
+
+function renderChannels(list) {
+  const root = document.getElementById("channels");
+  root.replaceChildren();
+  if (!list || list.length === 0) {
+    root.appendChild(el("div", "empty", "No channel plugins installed."));
+    return;
+  }
+  for (const ch of list) {
+    const card = el("div", "item");
+    const top = el("div", "row");
+    top.appendChild(el("strong", "", ch.display_name + " (" + ch.channel_id + ")"));
+    top.appendChild(el("span", ch.connected ? "badge ok" : "badge warn", ch.connected ? "connected" : "offline"));
+    card.appendChild(top);
+    card.appendChild(el("div", "mono", "plugin=" + ch.plugin_id + " · caps=" + (ch.capabilities || []).join(",")));
+    root.appendChild(card);
+  }
+}
+
+function renderSessions(list) {
+  const root = document.getElementById("sessions");
+  root.replaceChildren();
+  if (!list || list.length === 0) {
+    root.appendChild(el("div", "empty", "No active Stage 2 sessions."));
+    return;
+  }
+  for (const s of list) {
+    const card = el("div", "item");
+    const top = el("div", "row");
+    top.appendChild(el("strong", "", s.channel + " / " + s.conversation_id));
+    top.appendChild(el("span", "badge ok", s.state + " · rev " + s.revision));
+    card.appendChild(top);
+    card.appendChild(el("div", "mono", "id=" + s.session_id + " · assigned=" + (s.assigned_actor_id || "none")));
+    if (s.last_handoff) {
+      card.appendChild(el("div", "mono", "last handoff: " + s.last_handoff.from_actor + " → " + s.last_handoff.to_actor + " (" + s.last_handoff.target_visibility + ")"));
+    }
+    root.appendChild(card);
+  }
+}
+
+function renderMessages(list) {
+  const root = document.getElementById("messages");
+  root.replaceChildren();
+  if (!list || list.length === 0) {
+    root.appendChild(el("div", "empty", "No in-memory messages yet."));
+    return;
+  }
+  for (const msg of list.slice().reverse()) {
+    const card = el("div", "item");
+    const env = msg.envelope;
+    card.appendChild(el("div", "mono", "#" + msg.seq + " · " + env.source + "/" + env.conversation_id + " · " + env.message_id));
+    card.appendChild(el("div", "body", msg.text === null ? "[redacted: metadata only]" : msg.text));
+    root.appendChild(card);
+  }
+}
+
+async function refresh() {
+  try {
+    const data = await api("/api/state");
+    renderApprovals(data.approvals);
+    renderChannels(data.channels);
+    renderSessions(data.sessions);
+    renderMessages(data.messages);
+    document.getElementById("status").textContent = "live · updated " + new Date().toLocaleTimeString();
+  } catch (e) {
+    document.getElementById("status").textContent = "error: " + e.message;
+  }
+}
+
+document.getElementById("refreshBtn").onclick = refresh;
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

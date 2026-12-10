@@ -1,0 +1,343 @@
+//! Stateless stdio MCP server proxying to `emo-daemon` as an `Agent` actor.
+//! All visibility, session ownership, and send-approval rules are enforced
+//! server-side by `emo-daemon`.
+
+use emo_daemon::{EmoHome, IpcClient};
+use emo_proto::{Actor, IpcCommand, Visibility};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+
+pub async fn run_mcp(home: EmoHome, actor_id: String) -> Result<(), String> {
+    let client = IpcClient::new(home, Actor::agent(actor_id));
+    let stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    let mut reader = BufReader::new(stdin);
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        let n = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|e| format!("stdin read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(_) => {
+                // Never echo raw line (could contain message body).
+                let err_resp = jsonrpc_error(Value::Null, -32700, "parse error");
+                write_json_line(&mut stdout, &err_resp).await?;
+                continue;
+            }
+        };
+
+        let Some(id) = req.get("id").cloned() else {
+            // JSON-RPC notification (e.g. notifications/initialized) -> no response.
+            continue;
+        };
+
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+        let response = match method {
+            "initialize" => {
+                let client_proto = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or(MCP_PROTOCOL_VERSION);
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "protocolVersion": client_proto,
+                        "capabilities": {
+                            "tools": {}
+                        },
+                        "serverInfo": {
+                            "name": "emo",
+                            "version": env!("CARGO_PKG_VERSION")
+                        }
+                    }),
+                )
+            }
+            "ping" => jsonrpc_ok(id, json!({})),
+            "tools/list" => jsonrpc_ok(id, json!({ "tools": tool_definitions() })),
+            "tools/call" => {
+                let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                match dispatch_tool(&client, tool_name, args).await {
+                    Ok(data) => jsonrpc_ok(
+                        id,
+                        json!({
+                            "content": [{
+                                "type": "text",
+                                "text": serde_json::to_string(&data).unwrap_or_else(|_| "{}".into())
+                            }],
+                            "structuredContent": data,
+                            "isError": false
+                        }),
+                    ),
+                    Err((code, msg)) => jsonrpc_ok(
+                        id,
+                        json!({
+                            "content": [{
+                                "type": "text",
+                                "text": serde_json::to_string(&json!({
+                                    "error_code": code,
+                                    "error": msg
+                                })).unwrap_or_default()
+                            }],
+                            "isError": true
+                        }),
+                    ),
+                }
+            }
+            _ => jsonrpc_error(id, -32601, &format!("method not found: {method}")),
+        };
+
+        write_json_line(&mut stdout, &response).await?;
+    }
+
+    Ok(())
+}
+
+async fn dispatch_tool(
+    client: &IpcClient,
+    name: &str,
+    args: Value,
+) -> Result<Value, (String, String)> {
+    let cmd = match name {
+        "list_channels" => IpcCommand::ListChannels,
+        "list_conversations" => IpcCommand::ListConversations {
+            channel: opt_str(&args, "channel"),
+        },
+        "read_messages" => IpcCommand::ReadMessages {
+            channel: opt_str(&args, "channel"),
+            conversation_id: opt_str(&args, "conversation_id"),
+            since_seq: args.get("since_seq").and_then(Value::as_u64),
+            limit: args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize),
+        },
+        "wait_messages" => IpcCommand::WaitMessages {
+            channel: opt_str(&args, "channel"),
+            conversation_id: opt_str(&args, "conversation_id"),
+            since_seq: args.get("since_seq").and_then(Value::as_u64).unwrap_or(0),
+            timeout_ms: args
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(10_000),
+            limit: args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize),
+        },
+        "prepare_send" => {
+            let channel = req_str(&args, "channel")?;
+            let target = req_str(&args, "target")?;
+            let text = req_str(&args, "text")?;
+            IpcCommand::PrepareSend {
+                channel,
+                target,
+                text,
+                reply_to: opt_str(&args, "reply_to"),
+                session_id: opt_str(&args, "session_id"),
+                ttl_ms: args.get("ttl_ms").and_then(Value::as_u64),
+            }
+        }
+        "list_sessions" => IpcCommand::ListSessions,
+        "handoff_session" => {
+            let session_id = req_str(&args, "session_id")?;
+            let to_actor = req_str(&args, "to_actor")?;
+            let target_visibility = match opt_str(&args, "target_visibility").as_deref() {
+                None => None,
+                Some("source_body") => Some(Visibility::SourceBody),
+                Some("handoff_payload") => Some(Visibility::HandoffPayload),
+                Some("metadata") => Some(Visibility::Metadata),
+                Some(other) => {
+                    return Err((
+                        "invalid_input".into(),
+                        format!("invalid target_visibility: {other}"),
+                    ));
+                }
+            };
+            IpcCommand::HandoffSession {
+                session_id,
+                to_actor,
+                target_visibility,
+                expected_revision: args.get("expected_revision").and_then(Value::as_u64),
+                note: opt_str(&args, "note"),
+            }
+        }
+        _ => {
+            return Err(("unknown_tool".into(), format!("unknown tool: {name}")));
+        }
+    };
+
+    client.call(cmd).await.map_err(|err| match err {
+        emo_daemon::DaemonError::Ipc { code, message } => (code, message),
+        other => ("daemon_error".into(), other.to_string()),
+    })
+}
+
+fn opt_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn req_str(args: &Value, key: &str) -> Result<String, (String, String)> {
+    opt_str(args, key).ok_or_else(|| {
+        (
+            "invalid_input".into(),
+            format!("missing required string argument `{key}`"),
+        )
+    })
+}
+
+fn jsonrpc_ok(id: Value, result: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    })
+}
+
+fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message
+        }
+    })
+}
+
+async fn write_json_line<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    value: &Value,
+) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec(value).map_err(|e| format!("serialize error: {e}"))?;
+    bytes.push(b'\n');
+    writer
+        .write_all(&bytes)
+        .await
+        .map_err(|e| format!("stdout write failed: {e}"))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("stdout flush failed: {e}"))
+}
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "list_channels",
+            "description": "List installed and connected emo channel plugins.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_conversations",
+            "description": "List active in-memory conversations (metadata only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "read_messages",
+            "description": "Read in-memory messages subject to daemon-side actor visibility (unauthorized actors receive text: null).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string" },
+                    "conversation_id": { "type": "string" },
+                    "since_seq": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "wait_messages",
+            "description": "Wait server-side for new inbound messages after since_seq without polling.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string" },
+                    "conversation_id": { "type": "string" },
+                    "since_seq": { "type": "integer", "minimum": 0 },
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 60000 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "prepare_send",
+            "description": "Stage an outbound message pending explicit single-use human approval.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["channel", "target", "text"],
+                "properties": {
+                    "channel": { "type": "string" },
+                    "target": { "type": "string" },
+                    "text": { "type": "string" },
+                    "reply_to": { "type": "string" },
+                    "session_id": { "type": "string" },
+                    "ttl_ms": { "type": "integer", "minimum": 1000, "maximum": 1800000 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_sessions",
+            "description": "List Stage 2 collaboration sessions visible to this actor.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "handoff_session",
+            "description": "Atomically hand off an assigned collaboration session to another actor.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["session_id", "to_actor"],
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "to_actor": { "type": "string" },
+                    "target_visibility": {
+                        "type": "string",
+                        "enum": ["source_body", "handoff_payload", "metadata"]
+                    },
+                    "expected_revision": { "type": "integer", "minimum": 1 },
+                    "note": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }
+    ])
+}
