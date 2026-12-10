@@ -1,0 +1,21 @@
+{
+  "manifest_version": 1,
+  "id": "feishu",
+  "channel_id": "feishu",
+  "display_name": "飞书",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "entrypoint": "bin/emo-plugin-feishu",
+  "capabilities": ["receive_text", "send_text"],
+  "required_env": [
+    "EMO_FEISHU_APP_ID",
+    "EMO_FEISHU_APP_SECRET"
+  ],
+  "optional_env": [
+    "EMO_FEISHU_DOMAIN",
+    "EMO_FEISHU_BOT_OPEN_ID",
+    "EMO_FEISHU_MAX_RECONNECT_ATTEMPTS",
+    "EMO_FEISHU_RECONNECT_BASE_MS",
+    "EMO_FEISHU_RECONNECT_MAX_MS"
+  ]
+}
