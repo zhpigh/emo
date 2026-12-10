@@ -66,8 +66,9 @@ POPULATED = ["oneword", "twowords", "onenumber"]
 LETTER = {"unset": "u", "empty": "e", "full": "f"}
 
 # The empty prefix is written "none" in the matrix, so that every row
-# splits into the same number of fields.
-PREFIXES = ["none", "!", "#"]
+# splits into the same number of fields, and the "#" prefix is written
+# "hash" so that no data row can be mistaken for a comment line.
+PREFIXES = ["none", "!", "hash"]
 OPS = ["plain", "plus", "cplus", "minus", "cminus", "equals", "cequals",
        "question", "cquestion", "bang", "hash", "hash2", "pct", "pct2",
        "slash", "slash2", "caret", "caret2", "comma", "comma2", "at",
@@ -139,7 +140,7 @@ def main():
 
     for prefix in PREFIXES:
         # The empty prefix is the "" that the criterion compares against.
-        shown = "" if prefix == "none" else prefix
+        shown = {"none": "", "hash": "#"}.get(prefix, prefix)
         for op in OPS:
             print(f'            if (c_prefix == "{shown}" && c_op == "{op}") {{')
             for kind in KINDS:

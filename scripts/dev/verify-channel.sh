@@ -981,154 +981,154 @@ run_selftest() {
                 if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "plain") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "u"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "u"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "eu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "plus") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "cplus") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "minus") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "cminus") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "equals") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "cequals") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "question") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "cquestion") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "bang") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "hash") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "hash2") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "pct") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "pct2") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "slash") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "slash2") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "caret") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "caret2") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "comma") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "comma2") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "at") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "tilde") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "badcolon") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "slice") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             if (c_prefix == "#" && c_op == "slicelen") {
-                if (c_sub_kind == "elem") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "num") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "name") { c_S = ""; c_O = ""; return }
-                if (c_sub_kind == "scalar") { c_S = ""; c_O = ""; return }
+                if (c_sub_kind == "elem") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "num") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "name") { c_S = "efu"; c_O = ""; return }
+                if (c_sub_kind == "scalar") { c_S = "efu"; c_O = ""; return }
             }
             c_S = "uef"; c_O = "uef"; return
         }
