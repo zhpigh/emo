@@ -39,12 +39,14 @@ the name `emo`. Its tool surface is:
 | `connection_status` | readiness of one connection |
 | `list_conversations` | conversations held in the daemon's bounded in-memory ring |
 | `read_messages` | read recent messages from that ring |
-| `desktop_status` | metadata-only detection for opt-in personal WeChat 4.2.1 |
+| `desktop_status` | whether a desktop connector is configured; the personal WeChat 4.2.1 AX connector is not loaded by the daemon |
 | `list_desktop_conversations` | compatibility tool; native personal WeChat listing is paused |
 | `read_desktop_conversation` | compatibility tool; native personal WeChat reading is paused |
 | `send_message` | send a text message through a connected channel |
 
-Personal WeChat does not list, read, receive, or send in this release. WeCom
+Personal WeChat does not list, read, receive, or send in this release, and the
+daemon does not load the AX desktop connector, so `desktop_status` reports it as
+not configured. WeCom
 (`wecom`) remains an independent official send/receive channel.
 
 The MCP protocol version is `2025-06-18` and the server name is `emo`.

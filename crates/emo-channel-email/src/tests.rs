@@ -100,7 +100,7 @@ fn wire_text(state: &mock::MockSmtpState) -> String {
 }
 
 async fn approve(channel: &EmailChannel, draft: &str) {
-    channel.approve_email(draft).await.unwrap();
+    channel.approve_email_for_test(draft).await.unwrap();
 }
 
 async fn send_approved(
@@ -1126,7 +1126,7 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         Err(EmoError::HumanApprovalUnavailable)
     ));
     channel
-        .approve_email(&prepared.conversation_id)
+        .approve_email_for_test(&prepared.conversation_id)
         .await
         .unwrap();
     let changed_name = channel
@@ -1141,7 +1141,7 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         .await
         .unwrap();
     channel
-        .approve_email(&changed_body.conversation_id)
+        .approve_email_for_test(&changed_body.conversation_id)
         .await
         .unwrap();
     assert!(matches!(
@@ -1159,7 +1159,7 @@ async fn changed_body_and_attachment_are_not_covered_by_a_prepared_draft() {
         .await
         .unwrap();
     channel
-        .approve_email(&prepared.conversation_id)
+        .approve_email_for_test(&prepared.conversation_id)
         .await
         .unwrap();
     let changed_bytes = channel
@@ -1218,8 +1218,16 @@ async fn attachment_send_requires_exact_single_use_owner_approval() {
     assert!(review.attachments[0].starts_with("approved.bin:"));
     assert!(!format!("{review:?}").contains("friend@example.test"));
     assert!(!format!("{review:?}").contains("approved.bin"));
-    channel.approve_email(&draft.conversation_id).await.unwrap();
-    assert!(channel.approve_email(&draft.conversation_id).await.is_err());
+    channel
+        .approve_email_for_test(&draft.conversation_id)
+        .await
+        .unwrap();
+    assert!(
+        channel
+            .approve_email_for_test(&draft.conversation_id)
+            .await
+            .is_err()
+    );
     channel
         .send_email_prepared(&draft.conversation_id, &body, Some("approved.bin"))
         .await
@@ -1255,7 +1263,10 @@ async fn attachment_send_requires_exact_single_use_owner_approval() {
             .await,
         Err(EmoError::HumanApprovalUnavailable)
     ));
-    channel.approve_email(&text.conversation_id).await.unwrap();
+    channel
+        .approve_email_for_test(&text.conversation_id)
+        .await
+        .unwrap();
     channel
         .send_email_prepared(&text.conversation_id, &body, None)
         .await
@@ -1293,7 +1304,10 @@ async fn attachment_approval_cannot_cross_drafts_or_change_recipients() {
         )
         .await
         .unwrap();
-    channel.approve_email(&first.conversation_id).await.unwrap();
+    channel
+        .approve_email_for_test(&first.conversation_id)
+        .await
+        .unwrap();
     assert!(matches!(
         channel
             .send_email_prepared(&second.conversation_id, &body, Some("approved.bin"))
@@ -1308,7 +1322,7 @@ async fn attachment_approval_cannot_cross_drafts_or_change_recipients() {
     assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn expired_attachment_approval_fails_closed() {
     let mut config = EmailConfig {
         allow_attachments: true,
@@ -1329,10 +1343,11 @@ async fn expired_attachment_approval_fails_closed() {
         .await
         .unwrap();
     channel
-        .approve_email(&prepared.conversation_id)
+        .approve_email_for_test(&prepared.conversation_id)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    // Advance only the monotonic clock, to the *inclusive* expiry boundary.
+    tokio::time::advance(Duration::from_secs(1)).await;
     assert!(matches!(
         channel
             .send_email_prepared(&prepared.conversation_id, &body, Some("approved.bin"))
@@ -1372,7 +1387,9 @@ async fn production_owner_approval_fails_closed_for_text_and_attachments() {
             .await
             .unwrap();
         assert!(matches!(
-            channel.approve_email(&prepared.conversation_id).await,
+            channel
+                .approve_email_for_test(&prepared.conversation_id)
+                .await,
             Err(EmoError::HumanApprovalUnavailable)
         ));
         assert!(matches!(
@@ -1388,6 +1405,41 @@ async fn production_owner_approval_fails_closed_for_text_and_attachments() {
         );
     }
     assert!(smtp_state.lock().unwrap().submissions.is_empty());
+}
+
+#[tokio::test]
+async fn reviewed_subject_is_the_submitted_header() {
+    for (subject, expected) in [
+        (None, "(no subject)"),
+        (Some(""), ""),
+        (Some(" first\nsecond "), "first second"),
+    ] {
+        let (channel, smtp) = mock_channel(single_account_config());
+        let body = SecretBytes::from_text("sample");
+        let mut request = request(None, &["friend@example.test"]);
+        request.subject = subject.map(str::to_owned);
+        let draft = channel
+            .prepare_email(&request_json(&request), &body, None)
+            .await
+            .unwrap()
+            .conversation_id;
+        // The ordinary Channel contract cannot approve even on an instance
+        // that has a synthetic issuer compiled in.
+        assert!(matches!(
+            channel.approve_email(&draft).await,
+            Err(EmoError::HumanApprovalUnavailable)
+        ));
+        let review = channel.email_approval_review(&draft).unwrap();
+        assert!(review.subject.as_deref() == Some(expected));
+        send_approved(&channel, &draft, &body, None).await;
+        let state = smtp.lock().unwrap();
+        assert_eq!(state.submissions.len(), 1);
+        assert!(
+            wire_text(&state)
+                .split("\r\n")
+                .any(|line| line.strip_prefix("Subject: ") == Some(expected))
+        );
+    }
 }
 
 #[tokio::test]
@@ -1420,7 +1472,7 @@ async fn text_only_external_send_requires_per_send_approval_even_when_allowliste
     assert_eq!(smtp.lock().unwrap().submissions.len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn expired_draft_cannot_send() {
     let mut config = single_account_config();
     config.confirmation_ttl = Duration::from_secs(1);
@@ -1437,7 +1489,8 @@ async fn expired_draft_cannot_send() {
         )
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    // Advance only the monotonic clock, to the *inclusive* expiry boundary.
+    tokio::time::advance(Duration::from_secs(1)).await;
     let result = channel
         .send_email_prepared(&prepared.conversation_id, &body, None)
         .await;
@@ -1622,7 +1675,7 @@ async fn binary_attachment_is_never_interpreted_as_utf8() {
         .await
         .unwrap();
     channel
-        .approve_email(&prepared.conversation_id)
+        .approve_email_for_test(&prepared.conversation_id)
         .await
         .unwrap();
     channel

@@ -44,6 +44,82 @@ Packages install disabled. Enable, disable, and remove all require the daemon to
 be stopped. Start the daemon after enabling the desired plugins. See
 [plugin lifecycle](plugins/lifecycle.md).
 
+`just plugin-packages` refuses to write into an existing `target/plugin-packages`,
+so it fails on a machine that already built the packages. Use
+`just plugin-packages-rebuild` to regenerate a directory that holds only the
+packaged plugins; it refuses a directory that holds anything else.
+
+### Upgrading from a previous release
+
+Upgrade the core binaries in place; the home directory is reused, so already
+installed plugin packages stay on disk. An installed package keeps the manifest
+it was built with, including its `core_compatibility` range: installing copies
+the manifest verbatim and never rewrites it. An upgrade does not rewrite it
+either. So if that range does not cover the new core version, the package
+becomes **incompatible with the running core**.
+
+That is what happens to a package built for `0.1.0` and then upgraded in place.
+It still declares `0.1.0..=0.1.0`, which excludes the `0.2.0` core, so the
+channel it provides stops loading after the upgrade. The protocol and host API
+versions did not change between the two releases, so the old package is still
+wire-compatible, but wire compatibility is not what decides loading: the
+declared range is.
+
+An incompatible package is not a broken package. It stays installed and
+visible, and the daemon still starts:
+
+- It is not loaded. It never becomes an available channel and no child process
+  is spawned for it.
+- `emo plugin list` shows it marked `incompatible-with-this-core`, and
+  `emo plugin info <id>` reports `core_compatible: false`.
+- `emo plugin enable <id>` is rejected, because enabling revalidates the
+  manifest.
+
+To bring the plugin back, stop the daemon, remove the stale package, and
+install a package built for the new core version:
+
+```sh
+emo-daemon stop
+emo plugin disable <id>     # disable does not revalidate the manifest
+emo plugin remove <id>      # remove requires the package to be disabled
+just plugin-packages-rebuild
+emo plugin install ./target/plugin-packages/<id>
+emo plugin enable <id>
+```
+
+`just plugin-packages-rebuild` regenerates `target/plugin-packages`. The
+packaging script refuses to overwrite an existing output directory, on
+purpose: it must never replace a package you already reviewed and installed.
+`--rebuild` is the explicit regeneration intent, and it replaces the directory
+only when it holds nothing but the packages the script produces. A directory an
+earlier release of the script created has exactly that layout, so the rebuild
+works on a machine whose packages were built before this script grew an
+ownership marker. A directory holding anything else — operator notes, a
+foreign package — is refused and left untouched. A plain `just plugin-packages`
+keeps failing on an existing output directory, so use the rebuild recipe when
+the packages were built before.
+
+That recipe builds the three first-party packages only: `feishu`, `wecom`,
+and `codex`. So `<id>` above is one of those three. The Harness adapter
+descriptors under `packaging/harness-adapters/` are planning metadata and
+have no packaging script, so no installable package is produced for them by
+this step.
+
+The packages this release builds declare the cores they work with:
+
+- The `feishu` and `wecom` channel packages declare `0.1.0..=0.2.0`. They only
+  speak the plugin protocol and depend on no core command, so a package built
+  from this release loads on a `0.1.0` core as well as on a `0.2.0` core.
+- The `codex` package declares `0.2.0..=0.2.0`. It installs a Codex Skill that
+  names the `access-guide` CLI command, which only the `0.2.0` core provides,
+  so it must not claim support for an older core.
+- The Harness adapter descriptors declare `0.1.0..=0.2.0`.
+
+These ranges describe the packages you build or reinstall from this release.
+They do not widen a package that is already on disk: reinstalling is what
+replaces the stale manifest with one that covers the running core. See
+[plugin lifecycle](plugins/lifecycle.md#upgrading-the-core-with-packages-already-installed).
+
 If `emo` is already on `PATH` (or you invoke the release binary directly),
 `emo setup` is the one command. Preview it without touching files:
 
@@ -102,14 +178,21 @@ onboarding — it fails the `emo-mcp` or `emo-daemon` prerequisite check.
 Check a built directory or archive before publishing it:
 
 ```sh
-scripts/dev/check-release-package.sh target/release
-scripts/dev/check-release-package.sh dist/emo-0.1.0.tar.gz
-scripts/dev/check-release-package.sh dist/emo-0.1.0.tar.gz --json
+scripts/dev/check-release-package.sh --build-dir target/release  # build preflight only
+scripts/dev/check-release-package.sh dist/emo                  # exact package contents
+scripts/dev/check-release-package.sh dist/emo-0.2.0.tar.gz
+scripts/dev/check-release-package.sh dist/emo-0.2.0.tar.gz --json
 ```
 
-The check is read-only and offline. It never runs a packaged binary and never
-inspects credentials, message content or user configuration. It exits nonzero
-and names each missing binary, so a packaging step can gate on it.
+The default check requires exactly three sibling regular Unix executables, with no
+extra files, links or ambiguous paths. It accepts a staged directory (flat or
+`bin/`), an ordinary USTAR/GNU tar (optionally gzip, bzip2 or xz compressed), or
+a Unix-mode ZIP with the same layout, optionally inside one archive wrapper.
+Extension headers and special metadata are not part of the release format. The
+checker reads archive headers and streams data without extracting or running
+anything. Use physical paths, not symlinks or `..`. A Cargo build directory
+normally contains extra files: `--build-dir` checks only the named build inputs
+and **does not** certify a directory for distribution.
 
 Distinguish the two failure modes before filing a defect:
 
@@ -127,11 +210,13 @@ The check is wired into the real build flow, not only synthetic layout tests:
   `target/release` with this script, and only then runs `emo setup`.
 - `just package` builds the real workspace, stages `dist/emo/` and
   `dist/emo.tar.gz` with `scripts/dev/package-release.sh`, and checks both. It
-  never publishes a release.
-- `just release-package-test` is the offline contract test for the checker
-  itself; it builds synthetic package layouts (including missing-binary
-  negative cases) and never builds or runs a real emo binary. A synthetic
-  package is not evidence that a real build shipped all three binaries.
+  requires **both output names to be absent**. For another build, choose a fresh
+  name (e.g. `just package dist/emo-next`); an existing directory or archive is
+  never cleared or overwritten. The packager copies file bytes only, not macOS
+  resource forks or extended attributes. It never publishes a release.
+- `just release-package-test` exercises the real staging and checking scripts
+  with synthetic executables, including refused layouts and preserved outputs;
+  it never builds or runs a real emo binary.
 
 A dry run writes nothing and does not start the daemon, so it reports
 `EMO_HOME` as `UNVERIFIED` and labels any generic MCP recipe as a candidate.
@@ -395,6 +480,12 @@ Every Harness connects to the same resident daemon over the local Unix socket.
 
 ## Manual fallback
 
+For the [portable access contract](unified-access.md), use `emo --home <home> access-guide`
+from a trusted installed binary even without a checkout. Its `--format manifest`
+and `--format schema` outputs are the release-matched template and validation
+schema for the **unexpanded release template only**. After substituting trusted absolute paths, use the native Harness to validate its config. Bind every CLI child to the same configured MCP home by passing `--home <home>`; never fall back to an ambient home. Adapt native Skill frontmatter and config rather than copying a generic
+Markdown guide verbatim.
+
 Use these when a Harness stores configuration somewhere else, when setup could
 not detect it, or when you want to review the change first. Setup honors
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` automatically; a project-scoped
@@ -450,38 +541,39 @@ Restart Codex after editing.
 }
 ```
 
-The server speaks newline-delimited JSON-RPC 2.0 on stdio and exposes
-`list_channels`, `list_conversations`, `read_messages`, `wait_messages`,
-`cancel_wait`, `send_message`, `desktop_status`, `list_desktop_conversations`,
-and `read_desktop_conversation`.
-Personal WeChat 4.2.1 is detection-only: use `emo desktop-status --connector
-wechat` on the opt-in, isolated macOS connector. Listing personal conversations,
-reading, receiving, and sending are unsupported. Enterprise WeChat (`wecom`)
-is a separate official channel loaded through its own plugin. Before reconnecting
-an existing Harness, follow the [same-home daemon upgrade procedure](subsystems/emo-channel-wechat-desktop.md#upgrade-an-existing-home).
+The server speaks newline-delimited JSON-RPC 2.0 on stdio; use live
+`tools/list` for the complete catalog and exact input schemas. It may start the
+resident daemon automatically; do not launch a separate daemon from a Harness.
+Personal WeChat 4.2.1 is not a message channel: the desktop AX connector never
+lists personal conversations, reads, receives, or sends, and the daemon does
+not load it, so `emo desktop-status --connector wechat` reports that the
+connector is not configured rather than a runtime detection state. Enterprise
+WeChat (`wecom`) is a separate official channel loaded through its own plugin.
+Before reconnecting an existing Harness, follow the [same-home daemon upgrade procedure](subsystems/emo-channel-wechat-desktop.md#upgrade-an-existing-home).
 Rejected desktop list/read requests return a nonzero CLI status or MCP `isError: true`.
 
 ### CLI-only Harness
 
-```sh
-emo doctor --offline --json
-emo doctor
-emo status
-emo channels
-emo recv --conversation <conversation-id>
-emo recv --conversation <conversation-id> --wait --timeout 30 --wait-id incoming-1
-emo cancel-wait --wait-id incoming-1
-emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram|googlechat|matrix|whatsapp|mastodon|messenger|teams|viber|x> --to <conversation-id> [--reply-to <reference>] --text <text>
-printf '%s\n%s' '<json-header>' '<body>' | emo send --channel email # metadata stays out of argv
-emo send --channel <feishu|dingtalk|qq|discord|wecom|slack|telegram> --to <conversation-id> --text-stdin
-emo send --channel <feishu|dingtalk|qq|discord|wecom|telegram|googlechat|matrix|whatsapp|mastodon|messenger|viber|slack|line> --to <conversation-id> [--reply-to <reference>] --text <text>
-emo approve-line-send <operation_id> [--yes]
-# Feishu and WeCom send commands require their installed, enabled runtime channel plugin.
-emo desktop-status --connector wechat
+```text
+emo --home <home> doctor --offline --json
+emo --home <home> doctor                  # live; may start the resident daemon
+emo --home <home> status
+emo --home <home> channels
+emo --home <home> --json recv --conversation <conversation-id> --ids-only
+emo --home <home> --json recv --conversation <conversation-id> --ids-only --wait --timeout 30 --wait-id incoming-1
+emo --home <home> cancel-wait --wait-id incoming-1
+emo --home <home> desktop-status --connector wechat   # exit 4, desktop_not_found: no AX desktop connector
 ```
 
-Microsoft Teams rejects `--reply-to`. Set `EMO_SEND_ROOT` to enable file sends;
-arbitrary local paths are rejected.
+For non-email text send, use the [portable direct argv and in-memory stdin
+recipe](unified-access.md#portable-fallback-v1); do not put bodies or email
+metadata in shell commands or history. Before any send, get explicit user
+approval of the exact channel, destination, and text or intended file. LINE
+requires separate owner confirmation; X requires human-confirmed CLI. Feishu
+and WeCom require their installed, enabled runtime channel plugins.
+
+Microsoft Teams rejects `--reply-to`. File sends on supported channels require
+`EMO_SEND_ROOT`; arbitrary local paths are rejected.
 Email sends read one bounded JSON header line and the body from stdin. Supply
 `{"from":"owner@example.test","to":["friend@example.test"],"subject":"..."}`
 first; the daemon returns an opaque draft. Repeat with the identical body and
@@ -555,12 +647,14 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   integration test was available. See
   [the email subsystem page](subsystems/emo-channel-email.md) for the complete
   environment-only configuration and unverified deployment items.
-- Personal WeChat (`wechat`, 微信): `EMO_WECHAT_DESKTOP=1` opts in to detection
-  only. The app path and literal version prefix select the client to inspect;
-  neither enables personal conversation operations. Detection requires an
-  isolated unlocked macOS session, process-specific Accessibility permission,
-  and owner acceptance of ToS and account risk. See the
-  [detection guide](subsystems/emo-channel-wechat-desktop.md).
+- Personal WeChat (`wechat`, 微信): set `EMO_WECHAT_ILINK=1`,
+  `EMO_WECHAT_ILINK_TOKEN`, `EMO_WECHAT_ILINK_USER_ID`, and exact
+  `EMO_WECHAT_ILINK_ALLOWED_TARGETS` after the owner completes the official QR
+  authorization. The beta iLink adapter uses HTTPS JSON direct text only,
+  stores token/session metadata in memory, requires per-send approval, and
+  rejects groups/media. It has no AX or desktop automation path. See the
+  [iLink guide](subsystems/emo-channel-wechat-ilink.md); real-account A/B
+  receive/send validation remains outstanding.
 - Slack adapter: `EMO_SLACK_APP_TOKEN` (`xapp-`), `EMO_SLACK_BOT_TOKEN`
   (`xoxb-`); both are required by the official Socket Mode adapter.
 - Telegram adapter: `EMO_TELEGRAM_BOT_TOKEN`; text targets use
@@ -602,10 +696,33 @@ Set these in the environment that starts `emo-daemon`, never in the repository:
   `EMO_WHATSAPP_GRAPH_VERSION` defaults to `v27.0`. The allowlist is a bounded,
   non-empty comma-separated list of exact canonical `phone:<8-15 decimal
   digits>` targets, and the adapter rejects every other recipient before
-  transport. Only explicitly authorized outbound text is implemented; receive,
-  file send, downloads, replies, and templates are not. Meta normally requires
-  a public HTTPS webhook for inbound, and public ingress/cloud relays remain
-  paused. See [emo-channel-whatsapp](subsystems/emo-channel-whatsapp.md).
+  transport. The AI addresses a person by the scoped opaque contact reference
+  learned from that person's inbound message; the daemon resolves it in memory
+  and requires one explicit single-use approval per send, bound to the
+  canonical destination and the body hash. Inbound text is received through the
+  owner-operated callback gateway, which the owner runs as a separate
+  loopback-only process (`emo whatsapp gateway`); file send, downloads,
+  replies, and templates are not. The public edge and any tunnel stay
+  owner-operated: emo never starts one, and cloud relays remain paused. See
+  [emo-channel-whatsapp](subsystems/emo-channel-whatsapp.md) and
+  [emo-whatsapp-gateway](subsystems/emo-whatsapp-gateway.md).
+- WeChat Customer Service (`wechat-kf`): `EMO_WECHAT_KF_CORP_ID`,
+  `EMO_WECHAT_KF_CORP_SECRET`, `EMO_WECHAT_KF_CALLBACK_TOKEN`,
+  `EMO_WECHAT_KF_ENCODING_AES_KEY`, and `EMO_WECHAT_KF_OPEN_KF_ID` are all
+  required together; a partial configuration is a configuration error, not a
+  silent fallback. This is the official per-person WeChat channel: it reads
+  different people's messages in real time and sends to a chosen person, whose
+  destination is the opaque per-person ref carried by the inbound message.
+  Text only. Every outbound message requires a single-use owner approval
+  bound to the channel, the destination, and the body; MCP cannot mint or
+  satisfy it, so the send is driven from `emo-cli`. The official limits are
+  enforced fail-closed: at most 5 messages per customer within 48 hours of
+  that customer's last message, and no send outside that window. Inbound needs
+  an owner-operated public HTTPS gateway forwarding to emo's private Unix
+  ingress; emo opens no public listener and runs no relay. This path requires
+  a verified enterprise entity and a created customer-service account, and it
+  has not been verified against a real tenant. See
+  [emo-channel-wechat-kf](subsystems/emo-channel-wechat-kf.md).
 - Matrix (`matrix`): `EMO_MATRIX_ACCESS_TOKEN`, `EMO_MATRIX_HOMESERVER`
   (validated HTTPS base URL), and `EMO_MATRIX_ROOMS` (comma-separated raw room IDs
   such as `!room:example.org`). Sending is disabled by default; set
@@ -669,6 +786,7 @@ invitations are manual administrator work and cannot be automated by emo:
 - [Google Chat owner checklist](subsystems/emo-channel-googlechat.md#owner-supplied-requirements)
 - [LINE boundary and future inbound prerequisites](subsystems/emo-channel-line.md#prerequisites-for-a-future-inbound-slice)
 - [WhatsApp Cloud owner and inbound checklist](subsystems/emo-channel-whatsapp.md#owner-supplied-outbound-requirements)
+- [WeChat Customer Service enterprise prerequisite](subsystems/emo-channel-wechat-kf.md#enterprise-entity-prerequisite)
 - [Matrix owner checklist](subsystems/emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](subsystems/emo-channel-mastodon.md#owner-supplied-requirements)
 - [X owner checklist](subsystems/emo-channel-x.md#readiness-and-live-acceptance)

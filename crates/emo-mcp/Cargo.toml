@@ -16,6 +16,7 @@ base64 = "0.22"
 emo-api.workspace = true
 emo-core.workspace = true
 emo-daemon.workspace = true
+emo-webhook.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true

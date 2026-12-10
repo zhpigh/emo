@@ -14,6 +14,8 @@ members = [
     "crates/emo-channel-discord",
     "crates/emo-channel-qq",
     "crates/emo-channel-wechat-desktop",
+    "crates/emo-channel-wechat-ilink",
+    "crates/emo-channel-wechat-kf",
     "crates/emo-channel-wecom",
     "crates/emo-channel-email",
     "crates/emo-channel-x",
@@ -25,6 +27,7 @@ members = [
     "crates/emo-channel-googlechat",
     "crates/emo-channel-line",
     "crates/emo-channel-whatsapp",
+    "crates/emo-whatsapp-gateway",
     "crates/emo-channel-matrix",
     "crates/emo-channel-mastodon",
     "crates/emo-channel-messenger",
@@ -42,7 +45,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -62,6 +65,8 @@ emo-channel-dingtalk = { path = "crates/emo-channel-dingtalk" }
 emo-channel-discord = { path = "crates/emo-channel-discord" }
 emo-channel-qq = { path = "crates/emo-channel-qq" }
 emo-channel-wechat-desktop = { path = "crates/emo-channel-wechat-desktop" }
+emo-channel-wechat-ilink = { path = "crates/emo-channel-wechat-ilink" }
+emo-channel-wechat-kf = { path = "crates/emo-channel-wechat-kf" }
 emo-channel-wecom = { path = "crates/emo-channel-wecom" }
 emo-channel-email = { path = "crates/emo-channel-email" }
 emo-channel-x = { path = "crates/emo-channel-x" }
@@ -73,6 +78,7 @@ emo-channel-xiaohongshu = { path = "crates/emo-channel-xiaohongshu" }
 emo-channel-googlechat = { path = "crates/emo-channel-googlechat" }
 emo-channel-line = { path = "crates/emo-channel-line" }
 emo-channel-whatsapp = { path = "crates/emo-channel-whatsapp" }
+emo-whatsapp-gateway = { path = "crates/emo-whatsapp-gateway" }
 emo-channel-matrix = { path = "crates/emo-channel-matrix" }
 emo-channel-mastodon = { path = "crates/emo-channel-mastodon" }
 emo-channel-messenger = { path = "crates/emo-channel-messenger" }
@@ -83,15 +89,19 @@ emo-mcp = { path = "crates/emo-mcp" }
 emo-harness = { path = "crates/emo-harness" }
 emo-onboarding = { path = "crates/emo-onboarding" }
 anyhow = "1"
+aes = "0.8"
 async-trait = "0.1"
 base64 = "0.22"
 bytes = "1"
+cbc = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 fs2 = "0.4"
 futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"
+# Terminal QR rendering for `emo wechat login`: pure Rust, MIT, no dependencies.
+qrcodegen = "1.8"
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

@@ -1,14 +1,38 @@
 # emo-channel-feishu
 
-Feishu/Lark self-built app adapter. Stage 1 also implements the
+Feishu/Lark self-built app adapter. Feishu (`feishu` / 飞书) is one of the six
+owner-approved Stage 1 acceptance channels — WeChat, DingTalk, Feishu,
+Telegram, WhatsApp Cloud, and Slack — together with one standard CLI / MCP /
+Skill / custom-script access layer (see
+[unified access](../unified-access.md)).
+
+The repository implements more channels than Stage 1 requires, and each of them
+is implemented and supported: the official
 [DingTalk adapter](emo-channel-dingtalk.md), the official
 [QQ Bot adapter](emo-channel-qq.md), the official
 [Discord Bot adapter](emo-channel-discord.md), the official
 [WeCom Intelligent Bot adapter](emo-channel-wecom.md), and the official
-[Slack](emo-channel-slack.md) and [Telegram](emo-channel-telegram.md) adapters. The separate personal [WeChat desktop connector](emo-channel-wechat-desktop.md)
-(macOS Accessibility with explicit user consent) is opt-in and non-official;
-WeCom and WeChat do not share configuration or credentials. Unofficial WeChat
-and QQ personal-account protocols remain out of scope.
+[Slack](emo-channel-slack.md) and [Telegram](emo-channel-telegram.md)
+adapters, among the rest of
+[the capability matrix](../channel-capability-matrix.md). Those extra channels
+sit outside the Stage 1 acceptance scope; they are not missing, unimplemented,
+or broken.
+
+The supported personal WeChat path is the official Tencent iLink/ClawBot
+opt-in beta channel, not desktop automation. The separate
+[WeChat desktop connector](emo-channel-wechat-desktop.md) (macOS
+Accessibility) is not a message channel and is not loaded by the daemon: it
+never lists conversations, reads, or sends, and the daemon exposes no runtime
+detection state for it. WeCom and
+WeChat do not share configuration or credentials. Unofficial WeChat and QQ
+personal-account protocols remain out of scope.
+
+## Runtime boundary
+
+The daemon uses only the explicitly installed and enabled [Feishu plugin](emo-plugin-feishu.md).
+It exposes text events and same-chat text posts, not a native referenced reply,
+file upload, or download. The attachment operations and resource scope below
+belong to the underlying adapter crate, not the shipped plugin.
 
 ## Connection model
 

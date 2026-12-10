@@ -17,7 +17,7 @@ use std::path::Path;
 use emo_core::SecretBytes;
 use emo_core::config::{
     DINGTALK_ENDPOINT, FEISHU_ENDPOINT, OfficialEndpoint, QQ_API_ENDPOINT, QQ_TOKEN_ENDPOINT,
-    WECOM_ENDPOINT, WHATSAPP_GRAPH_ENDPOINT, parse_whatsapp_allowed_recipients,
+    WECHAT_KF_ENDPOINT, WECOM_ENDPOINT, WHATSAPP_GRAPH_ENDPOINT, parse_whatsapp_allowed_recipients,
     valid_whatsapp_account_id, valid_whatsapp_graph_version,
 };
 use serde::Serialize;
@@ -87,6 +87,10 @@ pub enum FieldValidation {
     MessengerSendAuthorization,
     ViberSenderName,
     ViberReceivers,
+    WeChatKfCorpId,
+    WeChatKfCallbackToken,
+    WeChatKfEncodingAesKey,
+    WeChatKfOpenKfId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -197,8 +201,13 @@ const REASON_METADATA: &[ReasonMetadata] = &[
     },
     ReasonMetadata {
         code: "desktop_operations_paused",
-        remediation: "check_daemon_desktop_status",
-        summary: "Personal WeChat is detection-only; offline doctor cannot check lock, Accessibility permission, app version, or AX tree.",
+        remediation: "build_and_run_ax_probe",
+        summary: "Personal WeChat desktop automation is paused and the AX connector is not loaded by the daemon, so the daemon reports no detection state; only the standalone probe observes AX structure. Offline doctor cannot check lock, Accessibility permission, app version, or AX tree.",
+    },
+    ReasonMetadata {
+        code: "legacy_desktop_disabled",
+        remediation: "configure_official_wechat_ilink",
+        summary: "Legacy desktop WeChat mode is disabled and cannot satisfy official iLink configuration.",
     },
     ReasonMetadata {
         code: "email_not_configured",
@@ -319,8 +328,70 @@ const WECOM_FIELDS: &[ConfigField] = &[
 
 const WECHAT_FIELDS: &[ConfigField] = &[
     ConfigField {
+        name: "EMO_WECHAT_ILINK",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::WeChatOptIn),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_TOKEN",
+        // Optional: without the pair the daemon waits for `emo wechat login`.
+        required: false,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_USER_ID",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_BOT_ID",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_BASE_URL",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_ALLOWED_TARGETS",
+        required: false,
+        secret: false,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_POLL_TIMEOUT_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_REQUEST_TIMEOUT_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_SESSION_TTL_MS",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_ILINK_ROUTE_TAG",
+        required: false,
+        secret: false,
+        validation: Some(FieldValidation::NonEmpty),
+    },
+    // Kept as optional legacy diagnostics only; these fields do not load a daemon provider.
+    ConfigField {
         name: "EMO_WECHAT_DESKTOP",
-        required: true,
+        required: false,
         secret: false,
         validation: Some(FieldValidation::WeChatOptIn),
     },
@@ -721,6 +792,18 @@ const WHATSAPP_FIELDS: &[ConfigField] = &[
         secret: false,
         validation: Some(FieldValidation::WhatsAppSendAuthorization),
     },
+    ConfigField {
+        name: "EMO_WHATSAPP_VERIFY_TOKEN",
+        required: false,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WHATSAPP_APP_SECRET",
+        required: false,
+        secret: true,
+        validation: None,
+    },
 ];
 
 const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
@@ -730,6 +813,44 @@ const FEISHU_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     policy: Some(FEISHU_ENDPOINT),
 }];
 
+/// The official WeChat Customer Service fields.
+///
+/// Every value is read from the daemon's environment. The CorpSecret, the
+/// callback `Token`, and the `EncodingAESKey` are credentials: they are never
+/// logged, never written to disk, and never sent to a chat, an issue, or a
+/// pull request.
+const WECHAT_KF_FIELDS: &[ConfigField] = &[
+    ConfigField {
+        name: "EMO_WECHAT_KF_CORP_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::WeChatKfCorpId),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_KF_CORP_SECRET",
+        required: true,
+        secret: true,
+        validation: None,
+    },
+    ConfigField {
+        name: "EMO_WECHAT_KF_CALLBACK_TOKEN",
+        required: true,
+        secret: true,
+        validation: Some(FieldValidation::WeChatKfCallbackToken),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_KF_ENCODING_AES_KEY",
+        required: true,
+        secret: true,
+        validation: Some(FieldValidation::WeChatKfEncodingAesKey),
+    },
+    ConfigField {
+        name: "EMO_WECHAT_KF_OPEN_KF_ID",
+        required: true,
+        secret: false,
+        validation: Some(FieldValidation::WeChatKfOpenKfId),
+    },
+];
 const DINGTALK_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     id: "dingtalk",
     official_endpoint: DINGTALK_ENDPOINT.default,
@@ -916,6 +1037,17 @@ const WHATSAPP_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
     policy: Some(WHATSAPP_GRAPH_ENDPOINT),
 }];
 
+/// The official WeChat Customer Service API host.
+///
+/// The host is not overridable: the official contract is the Tencent API, and
+/// an operator-selected host would let a credential be sent somewhere else.
+const WECHAT_KF_ENDPOINTS: &[EndpointProfile] = &[EndpointProfile {
+    id: "wechat-kf-qyapi",
+    official_endpoint: WECHAT_KF_ENDPOINT.default,
+    override_var: None,
+    policy: Some(WECHAT_KF_ENDPOINT),
+}];
+
 pub const CHANNELS: &[ChannelDescriptor] = &[
     ChannelDescriptor {
         id: "feishu",
@@ -924,8 +1056,8 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         capabilities: Capabilities {
             receive: true,
             send_text: true,
-            send_file: true,
-            download: true,
+            send_file: false,
+            download: false,
         },
         fields: FEISHU_FIELDS,
         credential_pairs: &[("EMO_FEISHU_APP_ID", "EMO_FEISHU_APP_SECRET")],
@@ -934,11 +1066,10 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
             "im:message.p2p_msg:readonly",
             "im:message.group_at_msg:readonly",
             "im:message:send_as_bot",
-            "im:resource",
         ],
         default_mode: "receive_only",
-        target_format: "chat:<chat_id>",
-        docs_path: "docs/subsystems/emo-channel-feishu.md",
+        target_format: "<chat_id>",
+        docs_path: "docs/subsystems/emo-plugin-feishu.md",
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
@@ -1035,25 +1166,24 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
     ChannelDescriptor {
         id: "wechat",
         display_name: "微信",
-        official_api: false,
+        official_api: true,
         capabilities: Capabilities {
-            receive: false,
-            send_text: false,
+            receive: true,
+            send_text: true,
             send_file: false,
             download: false,
         },
         fields: WECHAT_FIELDS,
-        credential_pairs: &[],
+        credential_pairs: &[("EMO_WECHAT_ILINK_TOKEN", "EMO_WECHAT_ILINK_USER_ID")],
         endpoints: &[],
         authorizations: &[
-            "Explicit owner opt-in",
-            "Isolated unlocked macOS host",
-            "Accessibility permission for the exact emo-daemon",
-            "ToS and account-ban risk acceptance",
+            "Owner-completed official QR authorization",
+            "Tencent iLink/ClawBot beta entitlement",
+            "Exact direct-user target allowlist and per-send approval",
         ],
-        default_mode: "detection_only",
-        target_format: "unavailable",
-        docs_path: "docs/subsystems/emo-channel-wechat-desktop.md",
+        default_mode: "receive_only",
+        target_format: "opaque direct user id",
+        docs_path: "docs/subsystems/emo-channel-wechat-ilink.md",
         reasons: REASON_METADATA,
     },
     ChannelDescriptor {
@@ -1317,7 +1447,7 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
         display_name: "WhatsApp Cloud",
         official_api: true,
         capabilities: Capabilities {
-            receive: false,
+            receive: true,
             send_text: true,
             send_file: false,
             download: false,
@@ -1332,11 +1462,50 @@ pub const CHANNELS: &[ChannelDescriptor] = &[
             "Exact canonical recipients in the bounded EMO_WHATSAPP_ALLOWED_RECIPIENTS allowlist",
             "Explicit EMO_WHATSAPP_SEND_AUTHORIZED=true before any transport request",
             "Recipient opt-in and the customer-service window or an approved template",
-            "Owner-approved public HTTPS webhook ingress is required before receive can be enabled",
+            "Owner-operated public HTTPS gateway with Meta challenge, raw-body signature verification, and WABA messages subscription",
+            "Private Unix-socket forwarding into emo with bounded memory-only processing",
+            "A separate owner-started loopback gateway process (emo whatsapp gateway) that forwards untouched signed requests",
+            "Recipient opt-in inside the 24-hour customer-service window, or an approved message template",
         ],
-        default_mode: "send_only",
-        target_format: "phone:<8-15 decimal digits>",
+        default_mode: "receive_only",
+        // The AI addresses a person by the scoped opaque contact reference it
+        // learned from that person's inbound message. It never handles a
+        // phone number; the daemon resolves the reference in memory.
+        target_format: "opaque contact reference learned from a verified inbound message",
         docs_path: "docs/subsystems/emo-channel-whatsapp.md",
+        reasons: REASON_METADATA,
+    },
+    ChannelDescriptor {
+        id: "wechat-kf",
+        display_name: "微信客服",
+        official_api: true,
+        capabilities: Capabilities {
+            receive: true,
+            send_text: true,
+            send_file: false,
+            download: false,
+        },
+        fields: WECHAT_KF_FIELDS,
+        credential_pairs: &[
+            ("EMO_WECHAT_KF_CORP_ID", "EMO_WECHAT_KF_CORP_SECRET"),
+            (
+                "EMO_WECHAT_KF_CALLBACK_TOKEN",
+                "EMO_WECHAT_KF_ENCODING_AES_KEY",
+            ),
+        ],
+        endpoints: WECHAT_KF_ENDPOINTS,
+        authorizations: &[
+            "A registered Enterprise WeChat account with a verified enterprise entity",
+            "A WeChat Customer Service account (open_kfid) created by the enterprise",
+            "The official callback URL, Token, and EncodingAESKey configured on that account",
+            "An owner-operated public HTTPS gateway that forwards the untouched callback to emo's private Unix ingress",
+            "Official qyapi.weixin.qq.com access for gettoken, kf/sync_msg, and kf/send_msg",
+            "At most 5 outbound messages per customer within 48 hours of that customer's last message",
+            "An explicit single-use owner approval for every outbound message, bound to the channel, the destination, and the body",
+        ],
+        default_mode: "receive_only",
+        target_format: "opaque_<hex> per-person ref from the inbound message",
+        docs_path: "docs/subsystems/emo-channel-wechat-kf.md",
         reasons: REASON_METADATA,
     },
 ];
@@ -1611,6 +1780,14 @@ fn validate_field(
         FieldValidation::WhatsAppSendAuthorization => {
             emo_core::config::parse_config_bool(value) == Some(true)
         }
+        FieldValidation::WeChatKfCorpId => emo_channel_wechat_kf::config::valid_open_kfid(value),
+        FieldValidation::WeChatKfCallbackToken => {
+            emo_channel_wechat_kf::config::valid_callback_token(value)
+        }
+        FieldValidation::WeChatKfEncodingAesKey => {
+            emo_channel_wechat_kf::config::valid_encoding_aes_key(value)
+        }
+        FieldValidation::WeChatKfOpenKfId => emo_channel_wechat_kf::config::valid_open_kfid(value),
         FieldValidation::EmailConfirmationTtl => value
             .parse::<u64>()
             .is_ok_and(|seconds| (1..=300).contains(&seconds)),
@@ -1779,7 +1956,18 @@ fn diagnose_channel_fields(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
-    let enabled = if let Some(opt_in) = descriptor
+    let enabled = if descriptor.id == "wechat" {
+        ["EMO_WECHAT_ILINK", "EMO_WECHAT_DESKTOP"]
+            .iter()
+            .any(|name| {
+                environment
+                    .value(name)
+                    .as_deref()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .and_then(emo_core::config::parse_config_bool)
+                    == Some(true)
+            })
+    } else if let Some(opt_in) = descriptor
         .fields
         .iter()
         .find(|field| field.validation == Some(FieldValidation::WeChatOptIn))
@@ -1923,18 +2111,58 @@ fn diagnose_channel_fields(
     }
 }
 
+/// Official WeChat iLink credentials are optional: with neither set, the
+/// daemon loads the channel idle and waits for `emo wechat login`. A half-set
+/// pair, or a bot id without the pair, is fatal at daemon start, so offline
+/// doctor reports it too. Values are never read, only presence.
+fn diagnose_wechat_login_route(environment: &dyn Environment, reasons: &mut Vec<DiagnosticReason>) {
+    const TOKEN: &str = "EMO_WECHAT_ILINK_TOKEN";
+    const USER_ID: &str = "EMO_WECHAT_ILINK_USER_ID";
+    const BOT_ID: &str = "EMO_WECHAT_ILINK_BOT_ID";
+    let fields: Option<Vec<&'static str>> = match (
+        environment.present(TOKEN),
+        environment.present(USER_ID),
+        environment.present(BOT_ID),
+    ) {
+        (true, false, _) => Some(vec![USER_ID, TOKEN]),
+        (false, true, _) => Some(vec![TOKEN, USER_ID]),
+        (false, false, true) => Some(vec![TOKEN, USER_ID, BOT_ID]),
+        _ => None,
+    };
+    if let Some(fields) = fields {
+        reasons.push(DiagnosticReason::new(
+            reason("partial_credential_pair"),
+            fields,
+        ));
+    }
+}
+
 fn diagnose_channel(
     descriptor: &ChannelDescriptor,
     environment: &dyn Environment,
 ) -> ChannelDiagnostic {
     let mut diagnostic = diagnose_channel_fields(descriptor, environment);
-    if descriptor.id == "wechat" && diagnostic.enabled {
-        // This is an operational limitation, not an invalid configuration.
-        // The offline doctor must not connect to the daemon or open AX.
+    if descriptor.id == "wechat"
+        && diagnostic.enabled
+        && environment
+            .value("EMO_WECHAT_ILINK")
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(emo_core::config::parse_config_bool)
+            != Some(true)
+    {
         diagnostic.reasons.push(DiagnosticReason::new(
-            reason("desktop_operations_paused"),
-            std::iter::empty::<&str>(),
+            reason("legacy_desktop_disabled"),
+            ["EMO_WECHAT_ILINK", "EMO_WECHAT_DESKTOP"],
         ));
+    }
+    if descriptor.id == "wechat" && diagnostic.enabled {
+        diagnose_wechat_login_route(environment, &mut diagnostic.reasons);
+        diagnostic.configured = if diagnostic.reasons.is_empty() {
+            ConfiguredState::Configured
+        } else {
+            ConfiguredState::Invalid
+        };
     }
     if descriptor.id == "email" {
         diagnose_email_accounts(environment, &mut diagnostic);
@@ -2722,7 +2950,8 @@ mod tests {
                 "teams",
                 "x",
                 "line",
-                "whatsapp"
+                "whatsapp",
+                "wechat-kf"
             ]
         );
         assert!(channel("email").is_some());
@@ -2731,9 +2960,10 @@ mod tests {
         for descriptor in CHANNELS {
             assert!(!descriptor.fields.is_empty());
             let expected_mode = match descriptor.id {
-                "line" | "viber" | "whatsapp" => "send_only",
+                "line" | "viber" => "send_only",
+                "whatsapp" => "receive_only",
                 "messenger" => "outbound_only",
-                "wechat" => "detection_only",
+                "wechat" => "receive_only",
                 _ => "receive_only",
             };
             assert_eq!(descriptor.default_mode, expected_mode);
@@ -3952,10 +4182,12 @@ mod tests {
 
     #[test]
     fn partial_credential_pairs_cover_all_multi_field_channels() {
-        for descriptor in CHANNELS
-            .iter()
-            .filter(|item| !item.credential_pairs.is_empty() && item.id != "teams")
-        {
+        for descriptor in CHANNELS.iter().filter(|item| {
+            !item.credential_pairs.is_empty()
+                && item.id != "teams"
+                && item.id != "wechat"
+                && item.id != "wechat-kf"
+        }) {
             for (identifier, secret) in descriptor.credential_pairs {
                 let identifier_only = FakeEnvironment::new(&[(identifier, "synthetic-id")]);
                 let diagnostic = diagnose_channel(descriptor, &identifier_only);
@@ -4469,137 +4701,99 @@ mod tests {
         assert_eq!(report.summary.not_configured, 3);
     }
 
-    #[test]
-    fn wechat_poll_interval_matches_connector_bounds() {
-        for value in [
-            "0",
-            "100",
-            "249",
-            "250",
-            "60000",
-            "60001",
-            "18446744073709551615",
-        ] {
-            let env = FakeEnvironment::new(&[
-                ("EMO_WECHAT_DESKTOP", "1"),
-                ("EMO_WECHAT_DESKTOP_POLL_MS", value),
-            ]);
-            assert_eq!(
-                diagnose_channel(channel("wechat").unwrap(), &env).configured,
-                ConfiguredState::Configured,
-                "connector clamps parseable poll value {value}"
-            );
-        }
-        for value in ["", "-1", "abc", "1.5"] {
-            let env = FakeEnvironment::new(&[
-                ("EMO_WECHAT_DESKTOP", "1"),
-                ("EMO_WECHAT_DESKTOP_POLL_MS", value),
-            ]);
-            assert_eq!(
-                diagnose_channel(channel("wechat").unwrap(), &env).configured,
-                ConfiguredState::Invalid,
-                "connector rejects unparseable poll value {value}"
-            );
-        }
+    fn valid_wechat_ilink_environment() -> FakeEnvironment {
+        FakeEnvironment::new(&[
+            ("EMO_WECHAT_ILINK", "1"),
+            ("EMO_WECHAT_ILINK_TOKEN", "token-canary"),
+            ("EMO_WECHAT_ILINK_USER_ID", "user@id"),
+        ])
     }
 
     #[test]
-    fn wechat_version_prefix_uses_the_shared_literal_validation_rule() {
-        let root = private_tempdir();
-        for value in [
-            "4.2.1",
-            "4.2",
-            "4.2.1-beta",
-            "4.2.1_build",
-            "4.2.1+build",
-            "  4.2.1  ",
-        ] {
-            assert!(emo_core::config::valid_supported_version_prefix(value));
-            let env = FakeEnvironment::new(&[
-                ("EMO_WECHAT_DESKTOP", "1"),
-                ("EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX", value),
-            ]);
-            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
-            assert_eq!(
-                diagnostic.configured,
-                ConfiguredState::Configured,
-                "doctor must accept the same literal prefix {value:?}"
-            );
-            let report = doctor_offline(root.path(), &env, &["wechat".into()]);
-            assert_eq!(
-                report.channels[0].configured,
-                ConfiguredState::Configured,
-                "doctor report must stay configured for {value:?}"
-            );
-            assert_eq!(report.summary.configured, 1, "doctor summary for {value:?}");
-            assert_ne!(
-                report.exit_code, 1,
-                "doctor must not fail the channel for {value:?}"
-            );
-        }
-        for value in [
-            "4.*",
-            "*4.2",
-            "4.?",
-            "4.[2]",
-            "4.2|3",
-            "4.2 beta",
-            "4.2\0beta",
-            "*",
-            "",
-            "   ",
-        ] {
-            assert!(!emo_core::config::valid_supported_version_prefix(value));
-            let env = FakeEnvironment::new(&[
-                ("EMO_WECHAT_DESKTOP", "1"),
-                ("EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX", value),
-            ]);
-            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
-            assert_ne!(
-                diagnostic.configured,
-                ConfiguredState::Configured,
-                "doctor must not report invalid prefix {value:?} as configured"
-            );
-            assert!(diagnostic.reasons.iter().any(|reason| {
-                reason
-                    .fields
-                    .iter()
-                    .any(|field| field == "EMO_WECHAT_DESKTOP_SUPPORTED_VERSION_PREFIX")
-            }));
-            let report = doctor_offline(root.path(), &env, &["wechat".into()]);
-            assert_eq!(
-                report.exit_code, 1,
-                "doctor must fail closed for invalid prefix {value:?}"
-            );
-            assert_eq!(
-                report.channels[0].configured,
-                ConfiguredState::Invalid,
-                "doctor must diagnose invalid prefix {value:?} as invalid"
-            );
-        }
+    fn wechat_legacy_desktop_mode_fails_closed_without_ilink_credentials() {
+        let env = FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP", "1")]);
+        let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+        assert!(diagnostic.enabled);
+        // Missing iLink credentials alone are the login-pending route; the
+        // legacy desktop flag is what makes this configuration invalid.
+        assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
+        assert!(
+            !diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.code == "missing_field")
+        );
+        assert!(
+            diagnostic
+                .reasons
+                .iter()
+                .any(|reason| reason.code == "legacy_desktop_disabled")
+        );
     }
 
     #[test]
-    fn wechat_requires_an_explicit_enable_value() {
-        for value in ["0", "false", "FALSE", "yes", ""] {
-            let env = FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP", value)]);
+    fn wechat_without_credentials_is_configured_for_qr_login() {
+        let env = FakeEnvironment::new(&[("EMO_WECHAT_ILINK", "1")]);
+        let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+        assert!(diagnostic.enabled);
+        assert_eq!(diagnostic.configured, ConfiguredState::Configured);
+        assert!(diagnostic.reasons.is_empty());
+        assert_eq!(diagnostic.authorized, "not_checked");
+    }
+
+    #[test]
+    fn wechat_half_set_credentials_still_fail_closed() {
+        for (extra, expected) in [
+            (
+                vec![("EMO_WECHAT_ILINK_TOKEN", "token-canary")],
+                vec!["EMO_WECHAT_ILINK_USER_ID", "EMO_WECHAT_ILINK_TOKEN"],
+            ),
+            (
+                vec![("EMO_WECHAT_ILINK_USER_ID", "user@id")],
+                vec!["EMO_WECHAT_ILINK_TOKEN", "EMO_WECHAT_ILINK_USER_ID"],
+            ),
+            (
+                vec![("EMO_WECHAT_ILINK_BOT_ID", "bot@id")],
+                vec![
+                    "EMO_WECHAT_ILINK_TOKEN",
+                    "EMO_WECHAT_ILINK_USER_ID",
+                    "EMO_WECHAT_ILINK_BOT_ID",
+                ],
+            ),
+        ] {
+            let mut pairs = vec![("EMO_WECHAT_ILINK", "1")];
+            pairs.extend(extra);
+            let env = FakeEnvironment::new(&pairs);
             let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+            assert_eq!(diagnostic.configured, ConfiguredState::Invalid);
             assert!(
-                !diagnostic.enabled,
-                "connector treats {value:?} as disabled"
+                diagnostic.reasons.iter().any(|reason| {
+                    reason.code == "partial_credential_pair" && reason.fields == expected
+                }),
+                "{expected:?}"
             );
+            assert!(!format!("{diagnostic:?}").contains("token-canary"));
+        }
+    }
+
+    #[test]
+    fn wechat_requires_an_explicit_ilink_enable_value() {
+        for value in ["0", "false", "FALSE", "yes", ""] {
+            let env = FakeEnvironment::new(&[("EMO_WECHAT_ILINK", value)]);
+            let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
+            assert!(!diagnostic.enabled, "iLink treats {value:?} as disabled");
             assert_eq!(diagnostic.configured, ConfiguredState::NotConfigured);
             assert!(diagnostic.reasons.is_empty());
         }
-        let optional_only =
-            FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP_APP_PATH", "/tmp/WeChat.app")]);
+        let optional_only = FakeEnvironment::new(&[("EMO_WECHAT_ILINK_TOKEN", "token-canary")]);
         let diagnostic = diagnose_channel(channel("wechat").unwrap(), &optional_only);
         assert!(!diagnostic.enabled);
         assert_eq!(diagnostic.configured, ConfiguredState::NotConfigured);
         assert!(diagnostic.reasons.is_empty());
 
         for value in ["1", "true", "TRUE"] {
-            let env = FakeEnvironment::new(&[("EMO_WECHAT_DESKTOP", value)]);
+            let mut env = valid_wechat_ilink_environment();
+            env.set("EMO_WECHAT_ILINK", value);
             let diagnostic = diagnose_channel(channel("wechat").unwrap(), &env);
             assert!(diagnostic.enabled);
             assert_eq!(diagnostic.configured, ConfiguredState::Configured);
@@ -4670,20 +4864,25 @@ mod tests {
     }
 
     #[test]
-    fn whatsapp_registry_is_official_outbound_only_and_fail_closed() {
+    fn whatsapp_registry_is_official_gateway_receive_and_outbound() {
         let descriptor = channel("whatsapp").unwrap();
         assert!(descriptor.official_api);
         assert_eq!(
             descriptor.capabilities,
             Capabilities {
-                receive: false,
+                receive: true,
                 send_text: true,
                 send_file: false,
                 download: false,
             }
         );
-        assert_eq!(descriptor.default_mode, "send_only");
-        assert_eq!(descriptor.target_format, "phone:<8-15 decimal digits>");
+        assert_eq!(descriptor.default_mode, "receive_only");
+        // The AI addresses a person by the scoped opaque contact reference it
+        // learned from that person's inbound message, never by a phone number.
+        assert_eq!(
+            descriptor.target_format,
+            "opaque contact reference learned from a verified inbound message"
+        );
         for required in [
             "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
             "EMO_WHATSAPP_SEND_AUTHORIZED",
@@ -4701,9 +4900,12 @@ mod tests {
             descriptor.endpoints[0].official_endpoint,
             "https://graph.facebook.com"
         );
-        assert!(descriptor.authorizations.iter().any(|item| item.contains(
-            "Owner-approved public HTTPS webhook ingress is required before receive can be enabled"
-        )));
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item.contains("Owner-operated public HTTPS gateway"))
+        );
     }
 
     #[test]
@@ -4805,6 +5007,132 @@ mod tests {
                 );
                 assert_eq!(report.reasons[0].fields, [field]);
             }
+        }
+    }
+
+    #[test]
+    fn wechat_customer_service_registry_is_the_official_per_person_channel() {
+        let descriptor = channel("wechat-kf").unwrap();
+        assert!(descriptor.official_api);
+        assert_eq!(
+            descriptor.capabilities,
+            Capabilities {
+                receive: true,
+                send_text: true,
+                send_file: false,
+                download: false,
+            }
+        );
+        assert_eq!(descriptor.default_mode, "receive_only");
+        assert!(descriptor.target_format.contains("opaque_"));
+        // The endpoint is the official Tencent API and is not overridable: an
+        // operator-selected host would send the CorpSecret somewhere else.
+        assert_eq!(descriptor.endpoints.len(), 1);
+        assert_eq!(descriptor.endpoints[0].override_var, None);
+        assert_eq!(
+            descriptor.endpoints[0].official_endpoint,
+            "https://qyapi.weixin.qq.com"
+        );
+        // Every official field is declared, and the three secrets are marked
+        // secret so the doctor never reads their values.
+        for (name, secret) in [
+            ("EMO_WECHAT_KF_CORP_ID", false),
+            ("EMO_WECHAT_KF_CORP_SECRET", true),
+            ("EMO_WECHAT_KF_CALLBACK_TOKEN", true),
+            ("EMO_WECHAT_KF_ENCODING_AES_KEY", true),
+            ("EMO_WECHAT_KF_OPEN_KF_ID", false),
+        ] {
+            let field = descriptor
+                .fields
+                .iter()
+                .find(|field| field.name == name)
+                .unwrap_or_else(|| panic!("field missing for {name}"));
+            assert!(field.required, "{name} must be required");
+            assert_eq!(field.secret, secret, "{name} must have the right secrecy");
+        }
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item.contains("owner-operated public HTTPS gateway"))
+        );
+        assert!(
+            descriptor
+                .authorizations
+                .iter()
+                .any(|item| item
+                    .contains("At most 5 outbound messages per customer within 48 hours"))
+        );
+    }
+
+    #[test]
+    fn wechat_customer_service_offline_validates_metadata_without_reading_a_secret() {
+        /// An environment that reports the secrets as present but refuses to
+        /// hand out their values.
+        struct SecretPresenceOnly {
+            values: BTreeMap<&'static str, OsString>,
+        }
+
+        const SECRETS: &[&str] = &[
+            "EMO_WECHAT_KF_CORP_SECRET",
+            "EMO_WECHAT_KF_CALLBACK_TOKEN",
+            "EMO_WECHAT_KF_ENCODING_AES_KEY",
+        ];
+
+        impl Environment for SecretPresenceOnly {
+            fn present(&self, name: &str) -> bool {
+                SECRETS.contains(&name) || self.values.contains_key(name)
+            }
+
+            fn value(&self, name: &str) -> Option<OsString> {
+                assert!(
+                    !SECRETS.contains(&name),
+                    "the secret value {name} must never be read"
+                );
+                self.values.get(name).cloned()
+            }
+        }
+
+        let descriptor = channel("wechat-kf").unwrap();
+        let report = diagnose_channel(
+            descriptor,
+            &SecretPresenceOnly {
+                values: BTreeMap::from([
+                    ("EMO_WECHAT_KF_CORP_ID", OsString::from("ww-synthetic-corp")),
+                    ("EMO_WECHAT_KF_OPEN_KF_ID", OsString::from("wkSYNTHETIC")),
+                ]),
+            },
+        );
+        assert_eq!(report.configured, ConfiguredState::Configured);
+        assert_eq!(report.authorized, "not_checked");
+        assert!(
+            report
+                .credential_refs
+                .iter()
+                .all(|item| !item.value_inspected)
+        );
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("EMO_WECHAT_KF_CORP_SECRET=")
+        );
+
+        // A malformed metadata value fails closed without reading a secret.
+        for (field, invalid) in [
+            ("EMO_WECHAT_KF_CORP_ID", "  "),
+            ("EMO_WECHAT_KF_OPEN_KF_ID", ""),
+        ] {
+            let mut values = BTreeMap::from([
+                ("EMO_WECHAT_KF_CORP_ID", OsString::from("ww-synthetic-corp")),
+                ("EMO_WECHAT_KF_OPEN_KF_ID", OsString::from("wkSYNTHETIC")),
+            ]);
+            values.insert(field, OsString::from(invalid));
+            let report = diagnose_channel(descriptor, &SecretPresenceOnly { values });
+            assert_eq!(
+                report.configured,
+                ConfiguredState::Invalid,
+                "{field}={invalid:?}"
+            );
         }
     }
 }

@@ -5,23 +5,35 @@ default:
 # one-command Harness onboarding. A missing binary fails before setup.
 install:
     cargo build --release --workspace
-    scripts/dev/check-release-package.sh target/release
+    scripts/dev/check-release-package.sh --build-dir target/release
     ./target/release/emo setup
 
 # Build independently distributable plugin packages in a new empty directory.
+# The output directory must not exist; use `just plugin-packages-rebuild` to
+# regenerate the default one.
 plugin-packages:
     ./scripts/package-plugins.sh
+
+# Regenerate the default plugin package directory, replacing the packages it
+# holds. It never writes into a directory that holds anything else.
+plugin-packages-rebuild:
+    ./scripts/package-plugins.sh --rebuild
 
 # Build the real workspace, stage a releasable directory and archive, and
 # verify both carry emo, emo-mcp and emo-daemon. Never publishes a release.
 package dir="dist/emo":
     cargo build --release --workspace
-    scripts/dev/package-release.sh {{dir}}
-    scripts/dev/check-release-package.sh {{dir}}
-    scripts/dev/check-release-package.sh {{dir}}.tar.gz
+    scripts/dev/package-release.sh {{quote(dir)}}
+    scripts/dev/check-release-package.sh {{quote(dir)}}
+    scripts/dev/check-release-package.sh {{quote(dir)}}.tar.gz
 
 # The single completion gate.
-check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test
+check: fmt clippy test architecture docs dev-speed-test verify-selftest audit-guard worker-recovery release-package-test plugin-package-test verify-observation
+
+# Exercise the observe-only live path using a Unix-socket stand-in, never a provider.
+verify-observation:
+    cargo build -q -p emo-cli --bin emo
+    python3 -I scripts/dev/test-live-observation.py target/debug/emo
 
 fmt:
     cargo fmt --all -- --check
@@ -46,22 +58,35 @@ docs:
 dev-speed-test:
     scripts/dev/test-dev-speed.sh
 
-# Builds only the two binaries it drives and binds them to target/debug, so a
-# stale target/release build cannot be tested by mistake.
-#
-# Offline verification self-test (mock, negative control, env isolation,
-# env-wrapper argv shim, synthetic loopback, missing credentials).
+# Bind the gate to Cargo's actual artifacts, including custom target dirs.
+# Running with unusable inherited overrides makes any reselection fail the gate.
 verify-selftest:
-    cargo build -q -p emo-cli -p emo-testkit --bins
-    scripts/dev/verify-channel.sh --self-test --bin-dir target/debug
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin_dir=$(cargo build --locked -q --message-format=json-render-diagnostics \
+        -p emo-cli --bin emo -p emo-mcp --bin emo-mcp -p emo-testkit --bin emo-verify-fixture | \
+        jq -ers '
+          [.[] | select(.reason == "compiler-artifact" and .executable != null and .target.kind == ["bin"])]
+          | if map(.target.name) | sort == ["emo", "emo-mcp", "emo-verify-fixture"] then
+              map(.executable | sub("/[^/]+$"; "")) | unique
+              | if length == 1 then .[0] else error("expected one artifact directory") end
+            else error("expected the three verifier executables") end')
+    poison=$(type -P false)
+    EMO_BIN="$poison" EMO_MCP_BIN="$poison" EMO_VERIFY_FIXTURE_BIN="$poison" \
+        scripts/dev/verify-channel.sh --self-test --built-bin-dir "$bin_dir"
 
 # Offline contract test for the read-only release-package content check.
 release-package-test:
     scripts/dev/test-release-package.sh
 
+# Offline contract test for the plugin packaging script's output ownership
+# rules. It never builds a real plugin.
+plugin-package-test:
+    scripts/dev/test-package-plugins.sh
+
 # Inspect a built release directory or archive for emo, emo-mcp and emo-daemon.
 release-package-check directory:
-    scripts/dev/check-release-package.sh {{directory}}
+    scripts/dev/check-release-package.sh {{quote(directory)}}
 
 # Offline, read-only isolation audit (prints metadata-only JSON).
 audit:

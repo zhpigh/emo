@@ -6,7 +6,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | Crate | Responsibility |
 | --- | --- |
 | [emo-core](emo-core.md) | Domain types, envelope, errors, policy, redaction |
-| [emo-api](emo-api.md) | Shared typed application layer and stable CLI envelope |
+| [emo-api](emo-api.md) | Shared typed application layer, stable CLI envelope, and Stage 2 collaboration contract |
 | [emo-plugin-host](emo-plugin-host.md) | Local package validation, lifecycle, bounded subprocess protocol |
 | [emo-plugin-feishu](emo-plugin-feishu.md) | Independent Feishu channel executable |
 | [emo-plugin-wecom](emo-plugin-wecom.md) | Independent WeCom channel executable |
@@ -17,7 +17,9 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-dingtalk](emo-channel-dingtalk.md) | DingTalk Stream callbacks and OpenAPI transport |
 | [emo-channel-qq](emo-channel-qq.md) | Official QQ Bot gateway and OpenAPI v2 transport |
 | [emo-channel-discord](emo-channel-discord.md) | Official Discord Bot Gateway and REST text channel |
-| [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Opt-in WeChat channel `wechat` / `微信` desktop AX connector |
+| [emo-channel-wechat-ilink](emo-channel-wechat-ilink.md) | Official Tencent iLink/ClawBot direct text channel `wechat` / `微信` |
+| [emo-channel-wechat-kf](emo-channel-wechat-kf.md) | Official WeChat Customer Service per-person channel `wechat-kf` / `微信客服`; 48-hour and 5-message limits enforced fail-closed; public HTTPS edge remains user-owned |
+| [emo-channel-wechat-desktop](emo-channel-wechat-desktop.md) | Historical AX desktop connector; not a daemon send/receive provider and not loaded by the daemon |
 | [emo-channel-wecom](emo-channel-wecom.md) | Official WeCom Intelligent Bot channel `wecom` / `企业微信` |
 | [emo-channel-email](emo-channel-email.md) | Unified email channel over rustls IMAP/SMTP transports |
 | [emo-channel-x](emo-channel-x.md) | Official X API v2 DMs with PKCE and confirmed sends |
@@ -27,7 +29,8 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 | [emo-channel-xiaohongshu](emo-channel-xiaohongshu.md) | Official Xiaohongshu mini-program customer-service GET challenge only; POST/send/media fail closed |
 | [emo-channel-googlechat](emo-channel-googlechat.md) | Official Google Chat API polling and text sends |
 | [emo-channel-line](emo-channel-line.md) | Official LINE Messaging API text push only with per-send owner confirmation; receive/reply fail closed pending approved public webhook ingress |
-| [emo-channel-whatsapp](emo-channel-whatsapp.md) | Official WhatsApp Cloud API outbound text only; receive remains fail-closed pending owner-approved public HTTPS ingress |
+| [emo-channel-whatsapp](emo-channel-whatsapp.md) | Official WhatsApp Cloud API per-contact inbound plus per-send-approved outbound text; public HTTPS edge remains user-owned |
+| [emo-whatsapp-gateway](emo-whatsapp-gateway.md) | Separate owner-operated loopback TLS gateway that forwards untouched Meta callbacks to the daemon's private Unix socket |
 | [emo-channel-matrix](emo-channel-matrix.md) | Official Matrix Client-Server API sync and text sends |
 | [emo-channel-mastodon](emo-channel-mastodon.md) | Official Mastodon API mention polling and reply-only text sends |
 | [emo-channel-messenger](emo-channel-messenger.md) | Official Messenger Send API text replies; receive blocked |
@@ -45,6 +48,7 @@ and the [no-persistence decision](../adr/0002-no-message-storage.md).
 
 Cross-cutting material:
 
+- [Unified MCP/CLI/Skill access](../unified-access.md) — authoritative standard entry points and capability boundary
 - [System architecture and staged evolution](../architecture-and-evolution.md)
 - [Channel capability matrix](../channel-capability-matrix.md)
 - [Domestic official channel designs: Douyin, Kuaishou, Xiaohongshu](../channels/README.md)
@@ -57,7 +61,8 @@ Cross-cutting material:
 - [DingTalk owner checklist](emo-channel-dingtalk.md#owner-supplied-requirements)
 - [QQ owner checklist](emo-channel-qq.md#owner-supplied-requirements)
 - [Discord owner checklist](emo-channel-discord.md#owner-supplied-requirements)
-- [WeChat owner checklist](emo-channel-wechat-desktop.md#owner-setup)
+- [WeChat owner checklist](emo-channel-wechat-ilink.md#配置)
+- [WeChat Customer Service owner checklist](emo-channel-wechat-kf.md#enterprise-entity-prerequisite)
 - [WeCom owner checklist](emo-channel-wecom.md#owner-supplied-requirements)
 - [Slack owner checklist](emo-channel-slack.md#owner-supplied-requirements)
 - [Microsoft Teams owner checklist](emo-channel-teams.md#owner-supplied-requirements)
@@ -67,6 +72,7 @@ Cross-cutting material:
 - [Google Chat owner checklist](emo-channel-googlechat.md#owner-supplied-requirements)
 - [LINE boundary and future inbound prerequisites](emo-channel-line.md#prerequisites-for-a-future-inbound-slice)
 - [WhatsApp Cloud owner and inbound checklist](emo-channel-whatsapp.md#owner-supplied-outbound-requirements)
+- [WhatsApp Cloud per-contact addressing](emo-channel-whatsapp.md#per-contact-addressing-in-practice)
 - [Matrix owner checklist](emo-channel-matrix.md#owner-supplied-requirements)
 - [Mastodon owner checklist](emo-channel-mastodon.md#owner-supplied-requirements)
 - [Messenger owner checklist](emo-channel-messenger.md#owner-supplied-requirements)
@@ -76,7 +82,7 @@ Cross-cutting material:
 - [Isolated runtime host ADR](../adr/0003-isolated-runtime-host.md)
 - [Unified email channel](emo-channel-email.md)
 - [Unified email channel ADR](../adr/0004-unified-email-channel.md)
-- [Shared access layer, JSON, and bounded wait ADR](../adr/0011-shared-access-layer.md)
+- [Shared access layer, JSON, and bounded wait ADR](../adr/0018-shared-access-layer.md)
 - [Development RSI loop and metrics](../engineering/development-rsi.md)
 - [Read-only Orca worker recovery](../engineering/worker-recovery.md)
 - [Independent review checklist](../engineering/review-checklist.md)

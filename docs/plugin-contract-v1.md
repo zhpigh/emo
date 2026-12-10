@@ -218,7 +218,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | 5 | `plugin_type` | 是 | 必须 `harness`。 |
 | 6 | `api_version` | 是 | 必须 `1`，与 host API 对齐。 |
 | 7 | `protocol_version` | 是 | Harness **只能 1**；channel v2 不适用。 |
-| 8 | `core_compatibility` | 是 | `min_core_version`/`max_core_version`，当前示例均为 `0.1.0..=0.1.0`。 |
+| 8 | `core_compatibility` | 是 | `min_core_version`/`max_core_version`，闭区间。当前一方渠道包（feishu/wecom）与 harness descriptor 均为 `0.1.0..=0.2.0`；codex 包为 `0.2.0..=0.2.0`，因为它安装的 Codex Skill 指向只有 0.2.0 才有的 `access-guide` 子命令。区间下界不得低于该包真正能工作的 core 版本。 |
 | 9 | `entrypoint` | 是 | `bin/emo-plugin-<id>` 一类包内相对路径；descriptor 阶段允许尚未构建，但真正安装前必须存在、非符号链接、SHA-256 匹配。不能把“descriptor 存在”当成可执行。 |
 | 10 | `integrity` | 是 | `sha256: "@SHA256@"` 模板由打包步骤替换为真实摘要；禁止通配、空值或关闭校验。 |
 | 11 | `permissions` | 是 | Harness 当前必须 `capabilities: ["harness.plan"]`、`send_scope` 缺失、`attachments: false`。当前 13 个 packaging descriptor 还要求 `network_domains`、`credential_variables`、`environment_variables` 精确为空数组；通用 host 虽然允许声明合法项，但 descriptor 测试的精确期望尚未放宽。声明不是授权。 |
@@ -233,7 +233,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | `manifest_version` | JSON 数字 `1` |
 | `id` | 等于 descriptor 所在条目的 id，也等于 `ADAPTERS` 中该条目的 `id` |
 | `display_name` | 等于 registry 的 `label`（不是 `id`，也不是 `version`） |
-| `version` | 等于 registry 的 `adapter_version`（当前全为 `0.1.0`） |
+| `version` | 等于 registry 的 `adapter_version`（当前全为 `0.2.0`） |
 | `plugin_type` | 字符串 `harness` |
 | `api_version` | 等于 registry 的 `api_version`（当前全为 `1`） |
 | `protocol_version` | 等于 registry 的 `protocol_version`（当前全为 `1`） |
@@ -253,7 +253,7 @@ v1 manifest 共 13 个顶层字段，渠道与 Harness 共用：
 | `amp` 原样 | 通过 |
 | 增加 `"install_args": ["bot","tools","add"]` | 顶层键集合失败 |
 | `display_name` 从 `"Amp"` 改为 `"amp"` | 与 registry `label` 不等，失败 |
-| `version` 从 `"0.1.0"` 改为 `"0.2.0"` | 与 `adapter_version` 不等，失败 |
+| `version` 从 `"0.2.0"` 改为 `"0.3.0"` | 与 `adapter_version` 不等，失败 |
 | `entrypoint` 从 `"bin/emo-plugin-amp"` 改为 `"bin/emo-plugin-other"` | 失败 |
 | `permissions` 增加 `"send_scope": "conversation"` | 精确对象断言失败 |
 | `lifecycle.request_timeout_ms` 改为 `6000` | 精确对象断言失败（即使 host 范围允许） |
