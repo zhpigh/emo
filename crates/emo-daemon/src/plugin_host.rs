@@ -1264,6 +1264,25 @@ impl PluginHost {
         outcome.map_err(DaemonError::Plugin)
     }
 
+    /// Resolves the human-readable display name for `channel_id` from running or
+    /// installed plugin manifests, falling back cleanly to `channel_id`.
+    pub async fn resolve_channel_display_name(&self, channel_id: &str) -> String {
+        {
+            let running = self.plugins.lock().await;
+            if let Some(rp) = running.get(channel_id) {
+                return rp.installed.manifest.display_name.clone();
+            }
+        }
+        if let Ok(installed) = list_installed_plugins(&self.home) {
+            for item in installed {
+                if item.manifest.channel_id == channel_id || item.manifest.id == channel_id {
+                    return item.manifest.display_name;
+                }
+            }
+        }
+        channel_id.to_string()
+    }
+
     pub async fn list_channels(&self) -> Result<Vec<ChannelStatus>, DaemonError> {
         let installed = list_installed_plugins(&self.home)?;
         let running = self.plugins.lock().await;

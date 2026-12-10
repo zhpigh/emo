@@ -3,7 +3,7 @@
 //! server-side by `emo-daemon`.
 
 use emo_daemon::{EmoHome, IpcClient};
-use emo_proto::{Actor, GoalState, IpcCommand, ReceiptStatus, Visibility};
+use emo_proto::{Actor, GoalState, IpcCommand, PluginConversationKind, ReceiptStatus, Visibility};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -178,6 +178,51 @@ async fn dispatch_tool(
             }
         }
         "list_sessions" => IpcCommand::ListSessions,
+        "list_roster" => IpcCommand::ListRoster {
+            channel: opt_str(&args, "channel"),
+            group_tag: opt_str(&args, "group_tag"),
+            ai_only: args
+                .get("ai_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        },
+        "takeover_conversation" => {
+            let channel = req_str(&args, "channel")?;
+            let conversation_id = req_str(&args, "conversation_id")?;
+            let kind = match opt_str(&args, "kind").as_deref() {
+                None => None,
+                Some("direct") => Some(PluginConversationKind::Direct),
+                Some("group") => Some(PluginConversationKind::Group),
+                Some("channel") => Some(PluginConversationKind::Channel),
+                Some(other) => {
+                    return Err((
+                        "invalid_input".into(),
+                        format!("invalid conversation kind: {other}"),
+                    ));
+                }
+            };
+            let visibility = match opt_str(&args, "visibility").as_deref() {
+                None => None,
+                Some("source_body") => Some(Visibility::SourceBody),
+                Some("handoff_payload") => Some(Visibility::HandoffPayload),
+                Some("metadata") => Some(Visibility::Metadata),
+                Some(other) => {
+                    return Err((
+                        "invalid_input".into(),
+                        format!("invalid visibility: {other}"),
+                    ));
+                }
+            };
+            IpcCommand::TakeoverConversation {
+                channel,
+                conversation_id,
+                title: opt_str(&args, "title"),
+                kind,
+                owner_name: opt_str(&args, "owner_name"),
+                actor_id: opt_str(&args, "actor_id"),
+                visibility,
+            }
+        }
         "handoff_session" => {
             let session_id = req_str(&args, "session_id")?;
             let to_actor = req_str(&args, "to_actor")?;
@@ -468,6 +513,37 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_roster",
+            "description": "List managed emo platform roster entries (owner-curated friends/groups plus any conversations auto-surfaced by active AI takeover) with source-channel badges.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string" },
+                    "group_tag": { "type": "string" },
+                    "ai_only": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "takeover_conversation",
+            "description": "Take over a conversation (curated or uncurated) as this AI actor. Automatically surfaces uncurated conversations into the managed emo roster with their source-channel badge so the human owner always sees active AI control.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["channel", "conversation_id"],
+                "properties": {
+                    "channel": { "type": "string" },
+                    "conversation_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["direct", "group", "channel"] },
+                    "owner_name": { "type": "string" },
+                    "actor_id": { "type": "string" },
+                    "visibility": { "type": "string", "enum": ["source_body", "handoff_payload", "metadata"] }
+                },
                 "additionalProperties": false
             }
         },

@@ -15,7 +15,9 @@ use emo_daemon::{
     DaemonConfig, EmoHome, IpcClient, disable_plugin, enable_plugin, install_plugin,
     list_installed_plugins, remove_plugin, run_daemon,
 };
-use emo_proto::{Actor, GoalBudget, GoalState, GoalStepSpec, IpcCommand, Visibility};
+use emo_proto::{
+    Actor, GoalBudget, GoalState, GoalStepSpec, IpcCommand, PluginConversationKind, Visibility,
+};
 use emo_store::FactStore;
 use scripting::ScriptError;
 use serde_json::{Value, json};
@@ -163,6 +165,11 @@ enum Commands {
         #[command(subcommand)]
         action: SessionCmd,
     },
+    /// Curate the multi-channel managed platform roster and initiate AI conversation takeovers.
+    Roster {
+        #[command(subcommand)]
+        action: RosterCmd,
+    },
     /// Manage Stage 3 autonomous goals, step routing, and circuit breaker.
     Goal {
         #[command(subcommand)]
@@ -277,6 +284,75 @@ enum SessionCmd {
     },
     Resolve {
         session_id: String,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ConversationKindArg {
+    Direct,
+    Group,
+    Channel,
+}
+
+impl From<ConversationKindArg> for PluginConversationKind {
+    fn from(k: ConversationKindArg) -> Self {
+        match k {
+            ConversationKindArg::Direct => PluginConversationKind::Direct,
+            ConversationKindArg::Group => PluginConversationKind::Group,
+            ConversationKindArg::Channel => PluginConversationKind::Channel,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum RosterCmd {
+    /// List conversations in the managed emo roster (owner-curated + auto-surfaced AI takeovers).
+    List {
+        #[arg(long)]
+        channel: Option<String>,
+        #[arg(long)]
+        group_tag: Option<String>,
+        #[arg(long)]
+        ai_only: bool,
+    },
+    /// Curate (pin) a friend, group, or friend-group from any channel into the managed emo roster.
+    Add {
+        #[arg(long)]
+        channel: String,
+        #[arg(long)]
+        conversation: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, value_enum)]
+        kind: Option<ConversationKindArg>,
+        #[arg(long)]
+        owner_name: Option<String>,
+        #[arg(long)]
+        group_tag: Option<String>,
+    },
+    /// Remove (unpin) a curated conversation from the roster (stays surfaced if under active AI takeover).
+    Remove {
+        #[arg(long)]
+        channel: String,
+        #[arg(long)]
+        conversation: String,
+    },
+    /// Assign an AI actor to take over any conversation (auto-surfaces uncurated chats into the roster).
+    Takeover {
+        #[arg(long)]
+        channel: String,
+        #[arg(long)]
+        conversation: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, value_enum)]
+        kind: Option<ConversationKindArg>,
+        #[arg(long)]
+        owner_name: Option<String>,
+        #[arg(long, value_enum)]
+        visibility: Option<VisibilityArg>,
     },
 }
 
@@ -679,6 +755,64 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                     note,
                 },
                 SessionCmd::Resolve { session_id } => IpcCommand::ResolveSession { session_id },
+            };
+            let data = client
+                .call(command)
+                .await
+                .map_err(ScriptError::from_daemon)?;
+            print_json(&data)
+        }
+        Commands::Roster { action } => {
+            let client = IpcClient::new(home, Actor::human());
+            let command = match action {
+                RosterCmd::List {
+                    channel,
+                    group_tag,
+                    ai_only,
+                } => IpcCommand::ListRoster {
+                    channel,
+                    group_tag,
+                    ai_only,
+                },
+                RosterCmd::Add {
+                    channel,
+                    conversation,
+                    title,
+                    kind,
+                    owner_name,
+                    group_tag,
+                } => IpcCommand::PinRosterEntry {
+                    channel,
+                    conversation_id: conversation,
+                    title,
+                    kind: kind.map(Into::into),
+                    owner_name,
+                    group_tag,
+                },
+                RosterCmd::Remove {
+                    channel,
+                    conversation,
+                } => IpcCommand::UnpinRosterEntry {
+                    channel,
+                    conversation_id: conversation,
+                },
+                RosterCmd::Takeover {
+                    channel,
+                    conversation,
+                    actor,
+                    title,
+                    kind,
+                    owner_name,
+                    visibility,
+                } => IpcCommand::TakeoverConversation {
+                    channel,
+                    conversation_id: conversation,
+                    title,
+                    kind: kind.map(Into::into),
+                    owner_name,
+                    actor_id: Some(actor),
+                    visibility: visibility.map(Into::into),
+                },
             };
             let data = client
                 .call(command)

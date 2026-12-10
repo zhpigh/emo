@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Actor, GoalBudget, GoalState, GoalStepSpec, PROTOCOL_VERSION, ReceiptStatus, Visibility,
+    Actor, GoalBudget, GoalState, GoalStepSpec, PROTOCOL_VERSION, PluginConversationKind,
+    ReceiptStatus, Visibility,
 };
 
 /// Authenticated IPC request sent by stateless clients (`emo`, `emo mcp`, `emo ui`)
@@ -136,6 +137,44 @@ pub enum IpcCommand {
     },
     ResolveSession {
         session_id: String,
+    },
+    ListRoster {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_tag: Option<String>,
+        #[serde(default)]
+        ai_only: bool,
+    },
+    PinRosterEntry {
+        channel: String,
+        conversation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<PluginConversationKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_tag: Option<String>,
+    },
+    UnpinRosterEntry {
+        channel: String,
+        conversation_id: String,
+    },
+    TakeoverConversation {
+        channel: String,
+        conversation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<PluginConversationKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visibility: Option<Visibility>,
     },
     ListPlugins,
     ReloadPlugins,

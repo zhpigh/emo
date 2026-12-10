@@ -209,6 +209,145 @@ impl CollabEngine {
         self.sessions.get(session_id)
     }
 
+    /// Creates or updates an active collaboration session for AI takeover of a conversation
+    /// (whether curated or uncurated). Enforces fail-closed ownership:
+    /// - Agents may only take over for themselves (`actor_id` omitted or equal to `caller.id`)
+    ///   and cannot hijack a session currently assigned to another AI without an atomic handoff.
+    /// - Human owner may assign any non-human AI actor to take over any conversation.
+    ///
+    /// Returns `(session, active_actor_id)`.
+    pub fn takeover_conversation(
+        &mut self,
+        caller: &Actor,
+        channel: &str,
+        conversation_id: &str,
+        actor_id: Option<String>,
+        visibility: Option<Visibility>,
+        now_ms: i64,
+    ) -> Result<(Session, String), CoreError> {
+        let channel = canonical_target(channel)?;
+        let conversation_id = canonical_target(conversation_id)?;
+        let target_actor = match caller.kind {
+            ActorKind::Agent => {
+                if let Some(req_actor) = actor_id {
+                    let req_actor = canonical_target(&req_actor)?;
+                    if req_actor != caller.id {
+                        return Err(CoreError::Forbidden);
+                    }
+                    req_actor
+                } else {
+                    canonical_target(&caller.id)?
+                }
+            }
+            ActorKind::Human => {
+                let raw = actor_id.ok_or_else(|| {
+                    CoreError::InvalidInput(
+                        "actor_id is required when human initiates AI takeover".into(),
+                    )
+                })?;
+                let target = canonical_target(&raw)?;
+                if target.eq_ignore_ascii_case("human") {
+                    return Err(CoreError::InvalidInput(
+                        "takeover actor_id must identify an AI actor, not `human`".into(),
+                    ));
+                }
+                target
+            }
+        };
+
+        let vis = visibility.unwrap_or(Visibility::SourceBody);
+
+        // Reuse an active session for (channel, conversation_id) if one already exists.
+        let existing_id = self
+            .sessions
+            .values()
+            .filter(|s| {
+                s.state != SessionState::Resolved
+                    && s.channel == channel
+                    && s.conversation_id == conversation_id
+            })
+            .max_by_key(|s| s.updated_at_ms)
+            .map(|s| s.session_id.clone());
+
+        if let Some(sid) = existing_id {
+            let session = self.sessions.get_mut(&sid).expect("session exists");
+            match session.assigned_actor_id.as_deref() {
+                Some(current) if current == target_actor => {
+                    session
+                        .actor_visibility
+                        .entry(target_actor.clone())
+                        .and_modify(|v| {
+                            if vis > *v {
+                                *v = vis;
+                            }
+                        })
+                        .or_insert(vis);
+                    session.updated_at_ms = now_ms;
+                    return Ok((session.clone(), target_actor));
+                }
+                Some(other) => {
+                    if caller.kind != ActorKind::Human {
+                        return Err(CoreError::Forbidden);
+                    }
+                    let prev = other.to_string();
+                    if prev != session.owner_actor_id {
+                        session.actor_visibility.insert(prev, Visibility::Metadata);
+                    }
+                    session.assigned_actor_id = Some(target_actor.clone());
+                    session.actor_visibility.insert(target_actor.clone(), vis);
+                    session.revision += 1;
+                    session.updated_at_ms = now_ms;
+                    return Ok((session.clone(), target_actor));
+                }
+                None => {
+                    session.assigned_actor_id = Some(target_actor.clone());
+                    session.actor_visibility.insert(target_actor.clone(), vis);
+                    session.revision += 1;
+                    session.updated_at_ms = now_ms;
+                    return Ok((session.clone(), target_actor));
+                }
+            }
+        }
+
+        // Create a fresh active session owned by `human` with the AI actor assigned.
+        let session_id = format!("sess_{}", generate_hex_token(12));
+        let mut actor_visibility = BTreeMap::new();
+        actor_visibility.insert("human".to_string(), Visibility::SourceBody);
+        actor_visibility.insert(target_actor.clone(), vis);
+
+        let session = Session {
+            session_id: session_id.clone(),
+            channel,
+            conversation_id,
+            owner_actor_id: "human".to_string(),
+            assigned_actor_id: Some(target_actor.clone()),
+            state: SessionState::Active,
+            revision: 1,
+            actor_visibility,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            last_handoff: None,
+        };
+        self.sessions.insert(session_id, session.clone());
+        Ok((session, target_actor))
+    }
+
+    /// Returns the most recently updated active AI actor assigned to `(channel, conversation_id)`.
+    pub fn active_ai_actor_for(&self, channel: &str, conversation_id: &str) -> Option<String> {
+        self.sessions
+            .values()
+            .filter(|s| {
+                s.state != SessionState::Resolved
+                    && s.channel == channel
+                    && s.conversation_id == conversation_id
+                    && s.assigned_actor_id
+                        .as_deref()
+                        .is_some_and(|a| !a.eq_ignore_ascii_case("human"))
+            })
+            .max_by_key(|s| s.updated_at_ms)
+            .and_then(|s| s.assigned_actor_id.clone())
+    }
+
     pub fn get_handoff_note(&self, caller: &Actor, handoff_id: &str) -> Option<String> {
         let note = self.handoff_notes.get(handoff_id)?;
         if caller.kind == ActorKind::Human {

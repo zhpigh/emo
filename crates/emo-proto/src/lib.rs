@@ -11,7 +11,9 @@ pub mod ipc;
 pub mod plugin;
 
 pub use approval::{ApprovalMetadata, ApprovalState, ApprovalView};
-pub use collab::{Actor, ActorKind, Handoff, Session, SessionState, Visibility};
+pub use collab::{
+    Actor, ActorKind, Handoff, RosterEntry, RosterSource, Session, SessionState, Visibility,
+};
 pub use dispatch::{
     ClaimedStep, Goal, GoalBudget, GoalState, GoalStep, GoalStepSpec, GoalView, ReceiptStatus,
     RegisteredActor, StepReceipt, StepState,
@@ -111,6 +113,53 @@ mod tests {
         let mut no_recv = sample_manifest();
         no_recv.capabilities = vec!["send_text".into()];
         assert!(no_recv.validate().is_err());
+    }
+
+    #[test]
+    fn manifest_action_name_allows_dots_and_rejects_malformed_names() {
+        for valid in [
+            "chat.mark_read",
+            "moments.browse",
+            "doc.read",
+            "ping_ext",
+            "v1.group-info.get_2",
+        ] {
+            let mut m = sample_manifest();
+            m.actions = vec![PluginActionSpec {
+                name: valid.into(),
+                description: "valid action".into(),
+                input_schema: serde_json::json!({}),
+                requires_approval: false,
+            }];
+            assert!(
+                m.validate().is_ok(),
+                "expected dotted action name `{valid}` to validate"
+            );
+        }
+
+        for invalid in [
+            "",
+            ".leading_dot",
+            "trailing_dot.",
+            "double..dot",
+            "a...b",
+            "Upper.Case",
+            "has space",
+            "ctrl\x07char",
+            "-leading-dash",
+        ] {
+            let mut m = sample_manifest();
+            m.actions = vec![PluginActionSpec {
+                name: invalid.into(),
+                description: "invalid action".into(),
+                input_schema: serde_json::json!({}),
+                requires_approval: false,
+            }];
+            assert!(
+                m.validate().is_err(),
+                "expected invalid action name `{invalid:?}` to be rejected"
+            );
+        }
     }
 
     #[test]

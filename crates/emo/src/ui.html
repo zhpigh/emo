@@ -1,224 +1,915 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>emo v2 — Local Control Plane</title>
+<title>emo — Local AI Messaging Plane</title>
 <style>
   :root {
-    --bg: #0b0e14; --surface: #121620; --card: #171c28; --border: #252c3d;
-    --text: #e8ecf4; --muted: #8b95ad; --accent: #5b8cff; --accent-soft: #1b2847;
-    --ok: #2ecc71; --warn: #f1c40f; --err: #e74c3c;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+    --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+
+    /* Adaptive macOS Light Palette (Telegram Desktop + WhatsApp macOS native feel) */
+    --bg-app: #eef1f5;
+    --bg-rail: rgba(242, 244, 247, 0.86);
+    --bg-sidebar: rgba(255, 255, 255, 0.84);
+    --bg-main: #ffffff;
+    --bg-canvas: #efeae2;
+    --bg-canvas-tint: rgba(235, 241, 247, 0.72);
+    --bg-surface: rgba(255, 255, 255, 0.92);
+    --bg-elevated: #ffffff;
+    --bg-hover: rgba(0, 0, 0, 0.045);
+    --bg-active: rgba(0, 122, 255, 0.11);
+    --bg-input: rgba(118, 118, 128, 0.10);
+    --bg-pill: rgba(118, 118, 128, 0.09);
+
+    --bubble-in: #ffffff;
+    --bubble-out: #d9f2e6;
+    --bubble-out-text: #111b21;
+    --bubble-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.06);
+
+    --hairline: rgba(0, 0, 0, 0.085);
+    --hairline-strong: rgba(0, 0, 0, 0.14);
+
+    --text: #1c1c1e;
+    --text-secondary: #636366;
+    --text-tertiary: #8e8e93;
+
+    --accent: #007aff;
+    --accent-soft: rgba(0, 122, 255, 0.12);
+    --ok: #1f9d55;
+    --ok-soft: rgba(31, 157, 85, 0.13);
+    --warn: #b7791f;
+    --warn-soft: rgba(214, 158, 46, 0.16);
+    --ai: #6d28d9;
+    --ai-soft: rgba(109, 40, 217, 0.11);
+    --ai-auto: #c2410c;
+    --ai-auto-soft: rgba(234, 88, 12, 0.13);
+    --err: #d93025;
+    --err-soft: rgba(217, 48, 37, 0.12);
+
+    --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
   }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg-app: #0f1419;
+      --bg-rail: rgba(22, 27, 34, 0.88);
+      --bg-sidebar: rgba(26, 33, 43, 0.84);
+      --bg-main: #111921;
+      --bg-canvas: #0e1621;
+      --bg-canvas-tint: rgba(14, 22, 33, 0.96);
+      --bg-surface: rgba(24, 34, 45, 0.90);
+      --bg-elevated: #1c2733;
+      --bg-hover: rgba(255, 255, 255, 0.055);
+      --bg-active: rgba(78, 164, 246, 0.16);
+      --bg-input: rgba(255, 255, 255, 0.075);
+      --bg-pill: rgba(255, 255, 255, 0.07);
+
+      --bubble-in: #182533;
+      --bubble-out: #1d4d42;
+      --bubble-out-text: #eaf6f2;
+      --bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+
+      --hairline: rgba(255, 255, 255, 0.085);
+      --hairline-strong: rgba(255, 255, 255, 0.16);
+
+      --text: #f2f4f8;
+      --text-secondary: #9ba7b4;
+      --text-tertiary: #6d7b8a;
+
+      --accent: #4ea4f6;
+      --accent-soft: rgba(78, 164, 246, 0.17);
+      --ok: #34d399;
+      --ok-soft: rgba(52, 211, 153, 0.16);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.16);
+      --ai: #a78bfa;
+      --ai-soft: rgba(167, 139, 250, 0.17);
+      --ai-auto: #fb923c;
+      --ai-auto-soft: rgba(251, 146, 60, 0.18);
+      --err: #f87171;
+      --err-soft: rgba(248, 113, 113, 0.16);
+
+      --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg-app: #0f1419;
+    --bg-rail: rgba(22, 27, 34, 0.88);
+    --bg-sidebar: rgba(26, 33, 43, 0.84);
+    --bg-main: #111921;
+    --bg-canvas: #0e1621;
+    --bg-canvas-tint: rgba(14, 22, 33, 0.96);
+    --bg-surface: rgba(24, 34, 45, 0.90);
+    --bg-elevated: #1c2733;
+    --bg-hover: rgba(255, 255, 255, 0.055);
+    --bg-active: rgba(78, 164, 246, 0.16);
+    --bg-input: rgba(255, 255, 255, 0.075);
+    --bg-pill: rgba(255, 255, 255, 0.07);
+
+    --bubble-in: #182533;
+    --bubble-out: #1d4d42;
+    --bubble-out-text: #eaf6f2;
+    --bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+
+    --hairline: rgba(255, 255, 255, 0.085);
+    --hairline-strong: rgba(255, 255, 255, 0.16);
+
+    --text: #f2f4f8;
+    --text-secondary: #9ba7b4;
+    --text-tertiary: #6d7b8a;
+
+    --accent: #4ea4f6;
+    --accent-soft: rgba(78, 164, 246, 0.17);
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.16);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.16);
+    --ai: #a78bfa;
+    --ai-soft: rgba(167, 139, 250, 0.17);
+    --ai-auto: #fb923c;
+    --ai-auto-soft: rgba(251, 146, 60, 0.18);
+    --err: #f87171;
+    --err-soft: rgba(248, 113, 113, 0.16);
+
+    --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  }
+
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
-  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 22px; border-bottom: 1px solid var(--border); background: var(--surface); position: sticky; top: 0; z-index: 20; }
-  header h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: 0.01em; display: flex; align-items: center; gap: 8px; }
-  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); color: var(--muted); }
-  .pill.ok { color: var(--ok); border-color: rgba(46, 204, 113, 0.45); }
-  .pill.warn { color: var(--warn); border-color: rgba(241, 196, 15, 0.5); }
-  .meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  nav.tabs { display: flex; gap: 4px; padding: 10px 22px 0; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; }
-  nav.tabs button.tab { background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; color: var(--muted); padding: 10px 14px; font-size: 13px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-  nav.tabs button.tab:hover { color: var(--text); background: rgba(255,255,255,0.03); }
-  nav.tabs button.tab.active { color: var(--text); border-bottom-color: var(--accent); background: rgba(91,140,255,0.08); }
-  .count { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: #22293a; color: var(--muted); }
-  .count.alert { background: #5a430c; color: #ffe787; font-weight: 600; }
-  main { max-width: 1400px; margin: 0 auto; padding: 18px 22px 40px; }
-  .panel { display: none; }
-  .panel.active { display: block; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
-  .split { display: grid; grid-template-columns: 340px 1fr; gap: 16px; }
-  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
-  section.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-  h2 { margin: 0 0 12px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-  h3 { margin: 0 0 8px; font-size: 14px; }
-  .item { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: var(--surface); }
-  .item.highlight { border-color: rgba(241, 196, 15, 0.55); background: #191810; }
-  .item.clickable { cursor: pointer; }
-  .item.clickable:hover { border-color: var(--accent); }
-  .item.selected { border-color: var(--accent); background: var(--accent-soft); }
-  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
-  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
-  .badge.ok { color: var(--ok); border-color: rgba(46,204,113,0.5); }
-  .badge.warn { color: var(--warn); border-color: rgba(241,196,15,0.5); }
-  .badge.err { color: var(--err); border-color: rgba(231,76,60,0.5); }
-  .badge.accent { color: #9fc0ff; border-color: rgba(91,140,255,0.5); }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); word-break: break-all; }
-  .body { margin: 8px 0; padding: 9px 10px; border-radius: 6px; background: #0a0d13; white-space: pre-wrap; word-break: break-word; font-size: 13px; border: 1px solid #1e2433; }
-  button { cursor: pointer; border: 1px solid var(--border); background: #202636; color: var(--text); border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; }
-  button.primary { background: #22448f; border-color: var(--accent); color: #eef4ff; }
-  button.approve { background: #144d2d; border-color: var(--ok); color: #d8ffe7; }
-  button.reject { background: #4f1a1a; border-color: var(--err); color: #ffd9d9; }
-  button:hover { filter: brightness(1.12); }
-  button:disabled { opacity: 0.5; cursor: not-allowed; }
-  input, select, textarea { width: 100%; background: #0c1018; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; font-size: 13px; font-family: inherit; }
-  textarea { min-height: 70px; resize: vertical; }
-  label.field { display: block; margin-bottom: 8px; font-size: 12px; color: var(--muted); }
-  label.field span { display: block; margin-bottom: 4px; }
-  .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-bottom: 8px; }
-  .empty { color: var(--muted); font-size: 13px; font-style: italic; padding: 6px 0; }
-  .steps { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-  .step { border-left: 2px solid var(--border); padding: 6px 9px; background: #0b0e14; border-radius: 0 6px 6px 0; }
-  .step.dispatched { border-left-color: var(--accent); }
-  .step.awaiting_approval { border-left-color: var(--warn); }
-  .step.completed { border-left-color: var(--ok); }
-  .step.failed, .step.canceled { border-left-color: var(--err); }
-  .actors { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-  .actor-chip { font-size: 11px; padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); }
-  .actor-chip.ok { border-color: rgba(46,204,113,0.5); }
-  .actor-chip.err { border-color: rgba(231,76,60,0.4); color: var(--muted); }
-  .breaker { margin-top: 6px; padding: 7px 9px; border-radius: 6px; background: #3b1313; border: 1px solid var(--err); color: #ffd9d9; font-size: 12px; }
-  .qr-box { margin-top: 10px; padding: 14px; border-radius: 8px; background: #0c1018; border: 1px solid var(--accent); display: flex; flex-direction: column; align-items: center; gap: 10px; }
-  .qr-frame { background: #ffffff; padding: 10px; border-radius: 8px; width: 210px; height: 210px; display: flex; align-items: center; justify-content: center; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    font-size: 13.5px;
+    line-height: 1.4;
+    background: var(--bg-app);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 3-Zone Telegram + WhatsApp macOS Shell */
+  .shell {
+    display: grid;
+    grid-template-columns: 64px 320px 1fr;
+    height: 100vh;
+    width: 100vw;
+    overflow: hidden;
+    background: var(--bg-app);
+  }
+  .shell.with-inspector {
+    grid-template-columns: 64px 320px 1fr 312px;
+  }
+  @media (max-width: 1040px) {
+    .shell.with-inspector { grid-template-columns: 64px 280px 1fr 276px; }
+  }
+  @media (max-width: 820px) {
+    .shell, .shell.with-inspector { grid-template-columns: 56px 260px 1fr; }
+    .inspector { position: fixed; right: 0; top: 0; bottom: 0; width: 310px; z-index: 40; box-shadow: var(--shadow-pop); }
+  }
+
+  /* Zone 1: Slim Native macOS Left Rail */
+  .rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px 0 14px;
+    background: var(--bg-rail);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border-right: 1px solid var(--hairline);
+    user-select: none;
+    z-index: 10;
+  }
+  .brand {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: -0.02em;
+    margin-bottom: 16px;
+  }
+  .rail-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+    width: 100%;
+    align-items: center;
+  }
+  .rail-btn {
+    position: relative;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 0;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .rail-btn:hover { background: var(--bg-hover); color: var(--text); }
+  .rail-btn.active { background: var(--accent-soft); color: var(--accent); }
+  .rail-btn svg { width: 20px; height: 20px; stroke-width: 1.75; }
+  .rail-btn .rail-lbl { font-size: 9.5px; font-weight: 500; letter-spacing: -0.01em; }
+  .rail-badge {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: var(--accent);
+    color: #fff;
+  }
+  .rail-badge.show { display: inline-flex; }
+  .rail-badge.alert { background: var(--err); }
+  .rail-bottom {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .dot-status {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--text-tertiary);
+    transition: background 0.2s;
+  }
+  .dot-status.ok { background: var(--ok); }
+  .dot-status.err { background: var(--err); }
+
+  /* Zone 2: Translucent Vibrancy Sidebar */
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-sidebar);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border-right: 1px solid var(--hairline);
+    min-width: 0;
+    overflow: hidden;
+  }
+  .sb-head {
+    padding: 12px 14px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .sb-title {
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    margin: 0;
+  }
+  .sb-search-wrap {
+    padding: 0 12px 8px;
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .search-pill {
+    flex: 1;
+    height: 32px;
+    border-radius: 999px;
+    border: none;
+    background: var(--bg-input);
+    color: var(--text);
+    padding: 0 13px;
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+    transition: box-shadow 0.15s ease;
+  }
+  .search-pill:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
+  .search-pill::placeholder { color: var(--text-tertiary); }
+
+  .pill-strip {
+    display: flex;
+    gap: 5px;
+    padding: 0 12px 9px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .pill-strip::-webkit-scrollbar { display: none; }
+  .fpill {
+    flex-shrink: 0;
+    border: none;
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background 0.12s, color 0.12s;
+  }
+  .fpill:hover { background: var(--bg-hover); color: var(--text); }
+  .fpill.active { background: var(--accent); color: #fff; }
+  .fpill.ai-pill.active { background: var(--ai); color: #fff; }
+
+  .sb-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 8px 16px;
+  }
+  .sb-foot {
+    padding: 8px 14px;
+    border-top: 1px solid var(--hairline);
+    font-size: 11px;
+    color: var(--text-tertiary);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  /* Chat & Directory Rows */
+  .chat-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: background 0.12s ease;
+    position: relative;
+    margin-bottom: 2px;
+  }
+  .chat-row:hover { background: var(--bg-hover); }
+  .chat-row.selected { background: var(--bg-active); }
+  .avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    font-size: 15px;
+    color: #fff;
+    user-select: none;
+  }
+  .avatar.sm { width: 34px; height: 34px; font-size: 13px; }
+  .chat-body { flex: 1; min-width: 0; }
+  .chat-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 3px;
+  }
+  .chat-name {
+    font-weight: 560;
+    font-size: 13.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .chat-sub {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .chat-id-sub {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Crisp Native Source-Channel & AI Badges */
+  .ch-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1.5px 6.5px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    flex-shrink: 0;
+    line-height: 1.35;
+  }
+  .tag-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 500;
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+  }
+  .ai-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1.5px 6.5px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--ai-soft);
+    color: var(--ai);
+  }
+  .ai-tag.auto {
+    background: var(--ai-auto-soft);
+    color: var(--ai-auto);
+  }
+  .owner-tag {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+  }
+
+  /* Zone 3: Main Workspace / Telegram-WhatsApp Conversation Canvas */
+  .main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg-main);
+    position: relative;
+  }
+  .pane-header {
+    height: 56px;
+    padding: 0 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--bg-surface);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    flex-shrink: 0;
+    z-index: 5;
+  }
+  .hdr-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .hdr-title-wrap { min-width: 0; }
+  .hdr-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 14.5px;
+    font-weight: 620;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hdr-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hdr-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* Native Minimal Buttons & Inputs */
+  .btn {
+    border: 1px solid var(--hairline);
+    background: var(--bg-elevated);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 520;
+    font-family: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+  }
+  .btn:hover { background: var(--bg-hover); border-color: var(--hairline-strong); }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--text-secondary); }
+  .btn.ghost:hover { background: var(--bg-hover); color: var(--text); }
+  .btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+  .btn.primary:hover { opacity: 0.9; background: var(--accent); }
+  .btn.ok { background: var(--ok); border-color: transparent; color: #fff; }
+  .btn.ok:hover { opacity: 0.9; background: var(--ok); }
+  .btn.danger { background: var(--err-soft); border-color: transparent; color: var(--err); }
+  .btn.danger:hover { background: var(--err); color: #fff; }
+  .btn.ai-btn { background: var(--ai-soft); border-color: transparent; color: var(--ai); }
+  .btn.ai-btn:hover { opacity: 0.88; }
+  .btn.sm { padding: 3.5px 9px; font-size: 11.5px; border-radius: 7px; }
+  .btn.icon-only { width: 30px; height: 30px; padding: 0; justify-content: center; border-radius: 8px; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .inp, .sel, .txt {
+    width: 100%;
+    background: var(--bg-input);
+    color: var(--text);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .inp:focus, .sel:focus, .txt:focus {
+    border-color: var(--accent);
+    background: var(--bg-elevated);
+  }
+  .txt { min-height: 68px; resize: vertical; }
+  .mono { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary); word-break: break-all; }
+
+  /* Chat Canvas & Native Bubbles */
+  .chat-canvas {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 24px 20px;
+    background: var(--bg-canvas-tint);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .canvas-notice {
+    align-self: center;
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: var(--bg-surface);
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    padding: 3px 12px;
+    margin-bottom: 8px;
+  }
+  .bubble-wrap {
+    display: flex;
+    flex-direction: column;
+    max-width: 72%;
+    align-self: flex-start;
+  }
+  .bubble-wrap.out { align-self: flex-end; align-items: flex-end; }
+  .bubble {
+    background: var(--bubble-in);
+    color: var(--text);
+    padding: 9px 13px;
+    border-radius: 16px 16px 16px 5px;
+    box-shadow: var(--bubble-shadow);
+    border: 1px solid var(--hairline);
+    font-size: 13.5px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .bubble-wrap.out .bubble {
+    background: var(--bubble-out);
+    color: var(--bubble-out-text);
+    border-radius: 16px 16px 5px 16px;
+    border-color: transparent;
+  }
+  .bubble-meta {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    margin-top: 3px;
+    padding: 0 4px;
+    display: flex;
+    gap: 6px;
+  }
+
+  /* Inline Pending Approval Bar above Composer */
+  .inline-approvals {
+    border-top: 1px solid var(--hairline);
+    background: var(--bg-surface);
+    padding: 10px 18px;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .inline-approvals.show { display: flex; }
+  .apr-inline-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--warn-soft);
+    border: 1px solid rgba(214, 158, 46, 0.28);
+  }
+  .apr-inline-info { min-width: 0; flex: 1; }
+  .apr-inline-preview {
+    font-size: 13px;
+    color: var(--text);
+    margin-top: 2px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* Pill-Shaped Bottom Composer (Telegram + WhatsApp macOS style) */
+  .composer-bar {
+    padding: 10px 18px 14px;
+    border-top: 1px solid var(--hairline);
+    background: var(--bg-surface);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    flex-shrink: 0;
+  }
+  .composer-pill {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--hairline);
+    border-radius: 22px;
+    padding: 6px 8px 6px 16px;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .composer-pill:focus-within {
+    border-color: var(--accent);
+    background: var(--bg-elevated);
+  }
+  .composer-pill textarea {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13.5px;
+    line-height: 1.4;
+    resize: none;
+    outline: none;
+    min-height: 22px;
+    max-height: 110px;
+    padding: 4px 0;
+  }
+  .composer-pill textarea::placeholder { color: var(--text-tertiary); }
+  .send-circle {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: opacity 0.12s, transform 0.1s;
+  }
+  .send-circle:hover { opacity: 0.9; }
+  .send-circle:active { transform: scale(0.95); }
+  .composer-hint {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    margin-top: 5px;
+    padding: 0 8px;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Collapsible Right Inspector Drawer */
+  .inspector {
+    display: none;
+    flex-direction: column;
+    background: var(--bg-sidebar);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border-left: 1px solid var(--hairline);
+    overflow-y: auto;
+    min-width: 0;
+  }
+  .shell.with-inspector .inspector { display: flex; }
+  .insp-section {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .insp-title {
+    font-size: 11px;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-tertiary);
+    margin: 0 0 10px;
+  }
+
+  /* Non-Chat Clean Workspace Views (Approvals, Goals, Channels) */
+  .workspace-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px 26px 40px;
+    background: var(--bg-main);
+  }
+  .ws-inner { max-width: 920px; margin: 0 auto; }
+  .ws-block {
+    padding: 16px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .ws-block:last-child { border-bottom: none; }
+  .ws-row-item {
+    padding: 12px 14px;
+    border-radius: 11px;
+    border: 1px solid var(--hairline);
+    background: var(--bg-surface);
+    margin-bottom: 8px;
+  }
+  .ws-row-item.pending {
+    border-color: rgba(214, 158, 46, 0.35);
+    background: var(--warn-soft);
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  label.fld { display: block; font-size: 11.5px; color: var(--text-secondary); margin-bottom: 6px; }
+  label.fld > span { display: block; margin-bottom: 4px; font-weight: 500; }
+
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .row-inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .empty-state {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 40px 24px;
+    color: var(--text-secondary);
+    gap: 8px;
+  }
+  .empty-state h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+  .empty-state p { margin: 0; font-size: 12.5px; max-width: 360px; }
+
+  /* Popover / Modal Sheet */
+  .popover {
+    position: absolute;
+    top: 52px;
+    right: 16px;
+    width: 320px;
+    background: var(--bg-elevated);
+    border-radius: 12px;
+    box-shadow: var(--shadow-pop);
+    padding: 14px;
+    z-index: 30;
+    display: none;
+  }
+  .popover.show { display: block; }
+
+  .qr-panel {
+    padding: 16px;
+    border-radius: 12px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--bg-surface);
+    margin-bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .qr-frame {
+    background: #fff;
+    padding: 10px;
+    border-radius: 10px;
+    width: 200px;
+    height: 200px;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+  }
   .qr-frame svg { width: 100%; height: 100%; display: block; }
-  .toast { position: fixed; right: 18px; bottom: 18px; max-width: 420px; padding: 10px 14px; border-radius: 8px; background: #1e2638; border: 1px solid var(--accent); color: var(--text); font-size: 13px; display: none; z-index: 50; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
-  .toast.err { border-color: var(--err); background: #381717; }
+
+  .step-line {
+    border-left: 2px solid var(--hairline-strong);
+    padding: 5px 10px;
+    margin-top: 6px;
+    border-radius: 0 6px 6px 0;
+    background: var(--bg-hover);
+    font-size: 12px;
+  }
+  .step-line.completed { border-left-color: var(--ok); }
+  .step-line.dispatched, .step-line.running { border-left-color: var(--accent); }
+  .step-line.awaiting_approval { border-left-color: var(--warn); }
+  .step-line.failed, .step-line.canceled { border-left-color: var(--err); }
+
+  .toast {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    max-width: 380px;
+    padding: 9px 14px;
+    border-radius: 10px;
+    background: var(--bg-elevated);
+    color: var(--text);
+    box-shadow: var(--shadow-pop);
+    font-size: 12.5px;
+    display: none;
+    z-index: 60;
+  }
+  .toast.err { color: var(--err); }
   details { margin-top: 8px; }
-  details summary { cursor: pointer; font-size: 12px; color: var(--accent); user-select: none; }
+  details summary { cursor: pointer; font-size: 12px; color: var(--accent); font-weight: 500; user-select: none; }
 </style>
 </head>
 <body>
-<header>
-  <h1>
-    emo v2 · Local Control Plane
-    <span class="pill">127.0.0.1</span>
-    <span class="pill ok">Zero Disk Bodies</span>
-  </h1>
-  <div class="meta">
-    <span id="daemonMeta" class="pill">connecting...</span>
-    <span id="status">syncing...</span>
-    <button id="refreshBtn">Refresh</button>
-  </div>
-</header>
-
-<nav class="tabs" id="tabNav">
-  <button class="tab active" data-tab="channels">Channels &amp; Connect <span id="cntChannels" class="count">0</span></button>
-  <button class="tab" data-tab="conversations">Conversations <span id="cntConversations" class="count">0</span></button>
-  <button class="tab" data-tab="approvals">Pending Send Approvals <span id="cntApprovals" class="count">0</span></button>
-  <button class="tab" data-tab="sessions">Sessions &amp; Handoffs <span id="cntSessions" class="count">0</span></button>
-  <button class="tab" data-tab="goals">Goals &amp; Dispatch <span id="cntGoals" class="count">0</span></button>
-</nav>
-
-<main>
-  <!-- TAB 1: CHANNELS & CONNECT (100% plugin-manifest & generic-auth driven) -->
-  <div id="tab-channels" class="panel active">
-    <section class="card">
-      <h2>Installed Channel Plugins &amp; Generic Connect</h2>
-      <div id="authModalSlot"></div>
-      <div id="pluginsGrid" class="grid"></div>
-    </section>
-  </div>
-
-  <!-- TAB 2: CONVERSATIONS + CONTACTS + ON-DEMAND HISTORY + COMPOSER -->
-  <div id="tab-conversations" class="panel">
-    <div class="split">
-      <div>
-        <section class="card">
-          <h2>Live Conversations</h2>
-          <div id="conversationsList"></div>
-        </section>
-        <section class="card">
-          <h2>Contacts &amp; Groups (In-Memory)</h2>
-          <div class="actions" style="margin-top:0;margin-bottom:8px;">
-            <input id="contactQuery" placeholder="Filter contacts or groups..." style="flex:1">
-            <button id="contactSearchBtn">Search</button>
-          </div>
-          <div id="contactsList"></div>
-        </section>
-      </div>
-      <div>
-        <section class="card">
-          <div class="row" style="margin-bottom:8px;">
-            <h2 style="margin:0;">Compose Outbound Message (Stages Approval)</h2>
-            <span class="badge warn">Human Approval Required</span>
-          </div>
-          <div class="form-row">
-            <label class="field"><span>Channel</span><input id="compChannel" placeholder="channel id"></label>
-            <label class="field"><span>Target Conversation</span><input id="compTarget" placeholder="conversation id"></label>
-          </div>
-          <label class="field"><span>Message Text</span><textarea id="compText" placeholder="Write draft message..."></textarea></label>
-          <div class="actions">
-            <button id="composeBtn" class="primary">Stage for Approval</button>
-          </div>
-        </section>
-        <section class="card">
-          <div class="row" style="margin-bottom:10px;">
-            <h2 style="margin:0;" id="streamHeading">In-Memory Messages (Zero Disk Persistence)</h2>
-            <div class="actions" style="margin:0;">
-              <button id="loadHistoryBtn" style="display:none;">Pull History On-Demand</button>
-              <button id="clearFilterBtn" style="display:none;">Show All</button>
-            </div>
-          </div>
-          <div id="messagesList"></div>
-        </section>
-      </div>
+<div id="appShell" class="shell">
+  <!-- ZONE 1: SLIM LEFT RAIL -->
+  <aside class="rail">
+    <div class="brand" title="emo v2 · Local Zero-Storage Control Plane">emo</div>
+    <nav class="rail-nav" id="railNav">
+      <button class="rail-btn active" data-view="chats" title="Chats · Managed Platform Roster">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        <span class="rail-lbl">Chats</span>
+        <span id="badgeChats" class="rail-badge">0</span>
+      </button>
+      <button class="rail-btn" data-view="directory" title="All Contacts & Groups · Multi-Channel Directory">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span class="rail-lbl">Contacts</span>
+      </button>
+      <button class="rail-btn" data-view="approvals" title="Pending Send Approvals">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+        <span class="rail-lbl">Approve</span>
+        <span id="badgeApprovals" class="rail-badge alert">0</span>
+      </button>
+      <button class="rail-btn" data-view="goals" title="Goals &amp; Dispatch · AI Agents">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="3" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="21"/><line x1="3" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="21" y2="12"/></svg>
+        <span class="rail-lbl">Goals</span>
+        <span id="badgeGoals" class="rail-badge">0</span>
+      </button>
+      <button class="rail-btn" data-view="channels" title="Channels & Setup">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span class="rail-lbl">Setup</span>
+      </button>
+    </nav>
+    <div class="rail-bottom">
+      <div id="daemonDot" class="dot-status" title="Daemon status"></div>
+      <button id="themeBtn" class="rail-btn" style="height:34px;width:34px;" title="Toggle Light / Dark Theme">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+      <button id="refreshBtn" class="rail-btn" style="height:34px;width:34px;" title="Sync State">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+      </button>
     </div>
-  </div>
+  </aside>
 
-  <!-- TAB 3: APPROVALS -->
-  <div id="tab-approvals" class="panel">
-    <section class="card">
-      <h2>Pending Send Approvals</h2>
-      <div id="approvalsList"></div>
-    </section>
-  </div>
+  <!-- ZONE 2: TRANSLUCENT SIDEBAR -->
+  <section class="sidebar">
+    <div class="sb-head">
+      <h1 id="sbTitle" class="sb-title">Chats</h1>
+      <div id="sbHeadActions" class="row-inline"></div>
+    </div>
+    <div id="sbSearchWrap" class="sb-search-wrap">
+      <input id="sbSearch" class="search-pill" placeholder="Search roster, tags, AI...">
+    </div>
+    <div id="sbFilters" class="pill-strip"></div>
+    <div id="sbList" class="sb-list"></div>
+    <div class="sb-foot">
+      <span id="daemonMeta">connecting...</span>
+      <span>127.0.0.1 · 0 disk bodies</span>
+    </div>
+  </section>
 
-  <!-- TAB 4: SESSIONS & HANDOFFS (STAGE 2) -->
-  <div id="tab-sessions" class="panel">
-    <section class="card">
-      <h2>Create Stage 2 Collaboration Session</h2>
-      <div class="form-row">
-        <label class="field"><span>Channel</span><input id="sessChannel" placeholder="channel id"></label>
-        <label class="field"><span>Conversation ID</span><input id="sessConv" placeholder="conversation id"></label>
-        <label class="field"><span>Assign AI Actor (optional)</span><input id="sessActor" placeholder="e.g. ai-a"></label>
-        <label class="field">
-          <span>Visibility</span>
-          <select id="sessVis">
-            <option value="source_body">source_body</option>
-            <option value="handoff_payload">handoff_payload</option>
-            <option value="metadata">metadata</option>
-          </select>
-        </label>
-      </div>
-      <div class="actions">
-        <button id="createSessionBtn" class="primary">Create Session</button>
-      </div>
-    </section>
-    <section class="card">
-      <h2>Stage 2 Sessions &amp; Atomic Handoffs</h2>
-      <div id="sessionsList"></div>
-    </section>
-  </div>
+  <!-- ZONE 3: MAIN CONVERSATION OR WORKSPACE PANE -->
+  <main class="main" id="mainPane">
+    <div id="actionPopover" class="popover"></div>
+    <div id="mainContent" style="display:flex;flex-direction:column;flex:1;min-height:0;"></div>
+  </main>
 
-  <!-- TAB 5: GOALS & DISPATCH (STAGE 3) -->
-  <div id="tab-goals" class="panel">
-    <section class="card">
-      <h2>AI Actor Registry</h2>
-      <div id="actorsList" class="actors"></div>
-    </section>
-    <section class="card">
-      <h2>Create &amp; Dispatch Goal</h2>
-      <div class="form-row">
-        <label class="field"><span>Goal Description</span><input id="goalDesc" placeholder="Describe the autonomous goal"></label>
-        <label class="field"><span>Channel (optional)</span><input id="goalChannel" placeholder="channel id"></label>
-        <label class="field"><span>Target (optional)</span><input id="goalTarget" placeholder="conversation id"></label>
-      </div>
-      <label class="field">
-        <span>Steps JSON (GoalStepSpec[])</span>
-        <textarea id="goalStepsJson" class="mono">[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"Analyze latest context"}]</textarea>
-      </label>
-      <div class="actions">
-        <button id="createGoalBtn" class="primary">Create &amp; Dispatch Goal</button>
-      </div>
-    </section>
-    <section class="card">
-      <h2>Goals &amp; Dispatch</h2>
-      <div id="goalsList"></div>
-    </section>
-  </div>
-</main>
+  <!-- COLLAPSIBLE RIGHT INSPECTOR DRAWER -->
+  <aside id="inspectorDrawer" class="inspector"></aside>
+</div>
 
 <div id="toast" class="toast"></div>
 
@@ -226,26 +917,29 @@
 const params = new URLSearchParams(window.location.search);
 const TOKEN = params.get("token") || "";
 
-let currentTab = "channels";
-let selectedConv = null; // { channel, conversation_id }
-let historyMessages = null;
-let activeAuth = null; // { plugin_id, auth_session_id, kind, challenge_status, qr, oauth_url, fields, detail, pollTimer }
+let currentView = "chats"; // chats | directory | approvals | goals | channels
 let latestState = null;
+let selectedChat = null; // { channel_id, conversation_id }
+let historyCache = {};   // key -> MessageView[]
+let inspectorOpen = false;
+let searchText = "";
+let rosterFilter = { aiOnly: false, channel: "", groupTag: "" };
+let directoryChannelFilter = "";
+let activeAuth = null;
+
+function chatKey(ch, conv) { return ch + "\0" + conv; }
 
 function showToast(msg, isErr = false) {
-  const node = document.getElementById("toast");
-  node.textContent = msg;
-  node.className = "toast" + (isErr ? " err" : "");
-  node.style.display = "block";
+  const n = document.getElementById("toast");
+  n.textContent = msg;
+  n.className = "toast" + (isErr ? " err" : "");
+  n.style.display = "block";
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => { node.style.display = "none"; }, 4200);
+  showToast._t = setTimeout(() => { n.style.display = "none"; }, 3800);
 }
 
 async function api(path, method = "GET", body = null) {
-  const opts = {
-    method,
-    headers: { "X-Emo-Token": TOKEN }
-  };
+  const opts = { method, headers: { "X-Emo-Token": TOKEN } };
   if (body !== null) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
@@ -257,32 +951,121 @@ async function api(path, method = "GET", body = null) {
 }
 
 function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text !== undefined && text !== null) node.textContent = text;
-  return node;
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = text;
+  return n;
 }
 
-function stateBadgeClass(state) {
-  if (state === "completed" || state === "approved" || state === "active") return "badge ok";
-  if (state === "running" || state === "dispatched" || state === "pending" || state === "ready" || state === "awaiting_approval") return "badge warn";
-  return "badge err";
-}
-
-function switchTab(tab) {
-  currentTab = tab;
-  for (const btn of document.querySelectorAll("nav.tabs button.tab")) {
-    btn.classList.toggle("active", btn.dataset.tab === tab);
+// Deterministic muted native color for channel badges & avatars (channel-agnostic).
+function hashCode(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  for (const panel of document.querySelectorAll("main .panel")) {
-    panel.classList.toggle("active", panel.id === "tab-" + tab);
+  return Math.abs(h);
+}
+const AVATAR_PALETTE = ["#2f80ed","#27ae60","#8e44ad","#d97706","#0891b2","#e11d48","#4f46e5","#059669"];
+const BADGE_PALETTE = [
+  { bg: "rgba(34,197,94,0.14)", fg: "#15803d", dfg: "#4ade80" },
+  { bg: "rgba(14,165,233,0.14)", fg: "#0369a1", dfg: "#38bdf8" },
+  { bg: "rgba(99,102,241,0.14)", fg: "#4338ca", dfg: "#818cf8" },
+  { bg: "rgba(245,158,11,0.16)", fg: "#b45309", dfg: "#fbbf24" },
+  { bg: "rgba(236,72,153,0.14)", fg: "#be185d", dfg: "#f472b6" },
+  { bg: "rgba(20,184,166,0.15)", fg: "#0f766e", dfg: "#2dd4bf" },
+  { bg: "rgba(139,92,246,0.15)", fg: "#6d28d9", dfg: "#a78bfa" },
+];
+function isDarkMode() {
+  const t = document.documentElement.getAttribute("data-theme");
+  if (t === "dark") return true;
+  if (t === "light") return false;
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+function makeAvatar(label, seed, small = false) {
+  const av = el("div", "avatar" + (small ? " sm" : ""));
+  const clean = (label || "?").trim();
+  av.textContent = (clean[0] || "?").toUpperCase();
+  av.style.background = AVATAR_PALETTE[hashCode(seed || clean) % AVATAR_PALETTE.length];
+  return av;
+}
+function makeChannelBadge(channelId, displayName) {
+  const b = el("span", "ch-badge", displayName || channelId || "channel");
+  const p = BADGE_PALETTE[hashCode(channelId || "") % BADGE_PALETTE.length];
+  b.style.background = p.bg;
+  b.style.color = isDarkMode() ? p.dfg : p.fg;
+  return b;
+}
+
+function channelDisplayName(channelId) {
+  if (!latestState) return channelId;
+  const ch = (latestState.channels || []).find(c => c.channel_id === channelId);
+  if (ch && ch.display_name) return ch.display_name;
+  const pl = (latestState.plugins || []).find(p => p.channel_id === channelId || p.id === channelId);
+  if (pl && pl.display_name) return pl.display_name;
+  return channelId;
+}
+
+function activeSessionFor(channelId, convId) {
+  if (!latestState) return null;
+  return (latestState.sessions || []).find(s =>
+    s.state !== "resolved" && s.channel === channelId && s.conversation_id === convId
+  ) || null;
+}
+
+function rosterEntryFor(channelId, convId) {
+  if (!latestState) return null;
+  return (latestState.roster || []).find(r =>
+    r.channel_id === channelId && r.conversation_id === convId
+  ) || null;
+}
+
+function closePopover() {
+  const pop = document.getElementById("actionPopover");
+  pop.classList.remove("show");
+  pop.replaceChildren();
+}
+
+function openPopover(builderFn) {
+  const pop = document.getElementById("actionPopover");
+  pop.replaceChildren();
+  builderFn(pop);
+  pop.classList.add("show");
+}
+
+function toggleInspector(forceState) {
+  inspectorOpen = forceState !== undefined ? forceState : !inspectorOpen;
+  document.getElementById("appShell").classList.toggle("with-inspector", inspectorOpen && currentView === "chats" && !!selectedChat);
+  renderInspector();
+}
+
+function switchView(view) {
+  currentView = view;
+  closePopover();
+  for (const btn of document.querySelectorAll("#railNav .rail-btn")) {
+    btn.classList.toggle("active", btn.dataset.view === view);
   }
+  document.getElementById("appShell").classList.toggle("with-inspector", inspectorOpen && view === "chats" && !!selectedChat);
+  renderAll();
 }
 
-for (const btn of document.querySelectorAll("nav.tabs button.tab")) {
-  btn.onclick = () => switchTab(btn.dataset.tab);
+for (const btn of document.querySelectorAll("#railNav .rail-btn")) {
+  btn.onclick = () => switchView(btn.dataset.view);
 }
 
+document.getElementById("themeBtn").onclick = () => {
+  const next = isDarkMode() ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  renderAll();
+};
+
+document.getElementById("refreshBtn").onclick = () => refresh();
+document.getElementById("sbSearch").oninput = (e) => {
+  searchText = e.target.value || "";
+  renderSidebar();
+};
+
+// ---- Generic Plugin Auth (QR / Fields / OAuth) ----
 function buildQrSvg(qr) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
@@ -306,7 +1089,7 @@ function stopActiveAuth(cancelOnServer = false) {
   if (activeAuth.pollTimer) clearTimeout(activeAuth.pollTimer);
   const sid = activeAuth.auth_session_id;
   activeAuth = null;
-  renderActiveAuth();
+  if (currentView === "channels") renderMain();
   if (cancelOnServer && sid) {
     api("/api/plugins/auth/" + encodeURIComponent(sid) + "/cancel", "POST", {}).catch(() => {});
   }
@@ -316,13 +1099,10 @@ async function startPluginAuth(pluginId, initialParams = {}) {
   stopActiveAuth(true);
   try {
     const resp = await api("/api/plugins/" + encodeURIComponent(pluginId) + "/auth/start", "POST", {
-      params: initialParams,
-      enable: true
+      params: initialParams, enable: true
     });
     handleAuthResponse(resp);
-  } catch (e) {
-    showToast("Auth start failed: " + e.message, true);
-  }
+  } catch (e) { showToast("Auth start failed: " + e.message, true); }
 }
 
 function handleAuthResponse(resp) {
@@ -344,7 +1124,7 @@ function handleAuthResponse(resp) {
     detail: resp.detail || "",
     pollTimer: null
   };
-  renderActiveAuth();
+  if (currentView === "channels") renderMain();
   if (activeAuth.kind === "qr" || activeAuth.kind === "oauth_url") {
     activeAuth.pollTimer = setTimeout(() => pollPluginAuth({}), 1200);
   }
@@ -355,8 +1135,7 @@ async function pollPluginAuth(paramsObj) {
   const sid = activeAuth.auth_session_id;
   try {
     const resp = await api("/api/plugins/auth/" + encodeURIComponent(sid) + "/poll", "POST", {
-      params: paramsObj || {},
-      enable: true
+      params: paramsObj || {}, enable: true
     });
     if (!activeAuth || activeAuth.auth_session_id !== sid) return;
     handleAuthResponse(resp);
@@ -366,663 +1145,1192 @@ async function pollPluginAuth(paramsObj) {
   }
 }
 
-function renderActiveAuth() {
-  const slot = document.getElementById("authModalSlot");
-  slot.replaceChildren();
-  if (!activeAuth) return;
-
-  const box = el("div", "qr-box");
-  const head = el("div", "row");
-  head.style.width = "100%";
-  head.appendChild(el("strong", "", "Interactive Connect · " + activeAuth.plugin_id));
-  head.appendChild(el("span", "badge accent", activeAuth.challenge_status || activeAuth.kind || "active"));
-  box.appendChild(head);
-
-  if (activeAuth.detail) {
-    box.appendChild(el("div", "mono", activeAuth.detail));
+// ---- Render Rail Counters & Daemon Meta ----
+function renderChromeMeta() {
+  if (!latestState) return;
+  const d = latestState.daemon || {};
+  const dot = document.getElementById("daemonDot");
+  const meta = document.getElementById("daemonMeta");
+  if (d.running) {
+    dot.className = "dot-status ok";
+    const rssMb = d.rss_kb ? (d.rss_kb / 1024).toFixed(1) + " MiB" : "";
+    meta.textContent = "PID " + d.pid + (rssMb ? " · " + rssMb : "");
+  } else {
+    dot.className = "dot-status err";
+    meta.textContent = "daemon offline";
   }
 
-  if (activeAuth.kind === "qr" && activeAuth.qr) {
-    const frame = el("div", "qr-frame");
-    frame.appendChild(buildQrSvg(activeAuth.qr));
-    box.appendChild(frame);
-  }
+  const roster = latestState.roster || [];
+  const aiCount = roster.filter(r => !!r.active_actor_id).length;
+  const bChats = document.getElementById("badgeChats");
+  bChats.textContent = String(aiCount);
+  bChats.classList.toggle("show", aiCount > 0);
 
-  if (activeAuth.kind === "oauth_url" && activeAuth.oauth_url) {
-    box.appendChild(el("div", "mono", "Authorize URL: " + activeAuth.oauth_url));
-  }
+  const pendingApr = (latestState.approvals || []).filter(a => a.meta.state === "pending").length;
+  const bApr = document.getElementById("badgeApprovals");
+  bApr.textContent = String(pendingApr);
+  bApr.classList.toggle("show", pendingApr > 0);
 
-  if (activeAuth.kind === "fields" && activeAuth.fields && activeAuth.fields.length > 0) {
-    const form = el("div", "");
-    form.style.width = "100%";
-    form.style.maxWidth = "460px";
-    const inputs = {};
-    for (const f of activeAuth.fields) {
-      const lbl = el("label", "field");
-      lbl.appendChild(el("span", "", f.label + (f.required ? " *" : "")));
-      const inp = document.createElement("input");
-      inp.type = f.secret ? "password" : "text";
-      if (f.default_value) inp.value = f.default_value;
-      if (f.placeholder) inp.placeholder = f.placeholder;
-      inputs[f.key] = inp;
-      lbl.appendChild(inp);
-      form.appendChild(lbl);
-    }
-    const submitRow = el("div", "actions");
-    const submitBtn = el("button", "primary", "Submit & Continue");
-    submitBtn.onclick = () => {
-      const payload = {};
-      for (const [k, inp] of Object.entries(inputs)) {
-        if (inp.value.trim() !== "") payload[k] = inp.value.trim();
-      }
-      pollPluginAuth(payload);
-    };
-    submitRow.appendChild(submitBtn);
-    form.appendChild(submitRow);
-    box.appendChild(form);
-  }
-
-  const cancelRow = el("div", "actions");
-  const cancelBtn = el("button", "reject", "Cancel");
-  cancelBtn.onclick = () => stopActiveAuth(true);
-  cancelRow.appendChild(cancelBtn);
-  box.appendChild(cancelRow);
-
-  slot.appendChild(box);
+  const activeGoals = (latestState.goals || []).filter(g => g.state === "running" || g.state === "awaiting_approval").length;
+  const bGoals = document.getElementById("badgeGoals");
+  bGoals.textContent = String(activeGoals);
+  bGoals.classList.toggle("show", activeGoals > 0);
 }
 
-function renderPlugins(list) {
-  const root = document.getElementById("pluginsGrid");
-  root.replaceChildren();
-  const arr = list || [];
-  document.getElementById("cntChannels").textContent = String(arr.length);
-  if (arr.length === 0) {
-    root.appendChild(el("div", "empty", "No channel plugins installed yet. Install any plugin package with `emo plugin install <dir>`."));
+// ---- Render Sidebar (Zone 2) ----
+function renderSidebar() {
+  const titleNode = document.getElementById("sbTitle");
+  const headActs = document.getElementById("sbHeadActions");
+  const filters = document.getElementById("sbFilters");
+  const list = document.getElementById("sbList");
+  const searchWrap = document.getElementById("sbSearchWrap");
+  const searchInp = document.getElementById("sbSearch");
+
+  headActs.replaceChildren();
+  filters.replaceChildren();
+  list.replaceChildren();
+  if (!latestState) return;
+
+  if (currentView === "chats") {
+    titleNode.textContent = "Chats";
+    searchWrap.style.display = "flex";
+    searchInp.placeholder = "Search roster, tags, AI...";
+
+    const addBtn = el("button", "btn ghost icon-only", "+");
+    addBtn.title = "Pin conversation to emo roster";
+    addBtn.onclick = openManualPinPopover;
+    headActs.appendChild(addBtn);
+
+    const roster = latestState.roster || [];
+    const aiCount = roster.filter(r => !!r.active_actor_id).length;
+
+    const allPill = el("button", "fpill" + (!rosterFilter.aiOnly && !rosterFilter.channel && !rosterFilter.groupTag ? " active" : ""), "All (" + roster.length + ")");
+    allPill.onclick = () => { rosterFilter = { aiOnly: false, channel: "", groupTag: "" }; renderSidebar(); };
+    filters.appendChild(allPill);
+
+    const aiPill = el("button", "fpill ai-pill" + (rosterFilter.aiOnly ? " active" : ""), "AI 接管中" + (aiCount ? " · " + aiCount : ""));
+    aiPill.onclick = () => { rosterFilter.aiOnly = !rosterFilter.aiOnly; renderSidebar(); };
+    filters.appendChild(aiPill);
+
+    const tags = [...new Set(roster.map(r => r.group_tag).filter(Boolean))];
+    for (const tag of tags) {
+      const p = el("button", "fpill" + (rosterFilter.groupTag === tag ? " active" : ""), "#" + tag);
+      p.onclick = () => { rosterFilter.groupTag = rosterFilter.groupTag === tag ? "" : tag; renderSidebar(); };
+      filters.appendChild(p);
+    }
+
+    const chMap = new Map();
+    for (const r of roster) chMap.set(r.channel_id, r.channel_display_name || channelDisplayName(r.channel_id));
+    for (const [cid, cname] of chMap.entries()) {
+      const p = el("button", "fpill" + (rosterFilter.channel === cid ? " active" : ""), cname);
+      p.onclick = () => { rosterFilter.channel = rosterFilter.channel === cid ? "" : cid; renderSidebar(); };
+      filters.appendChild(p);
+    }
+
+    const q = searchText.trim().toLowerCase();
+    const filtered = roster.filter(r => {
+      if (rosterFilter.aiOnly && !r.active_actor_id) return false;
+      if (rosterFilter.channel && r.channel_id !== rosterFilter.channel) return false;
+      if (rosterFilter.groupTag && r.group_tag !== rosterFilter.groupTag) return false;
+      if (q) {
+        const hay = [r.title, r.conversation_id, r.channel_id, r.channel_display_name, r.owner_name, r.group_tag, r.active_actor_id].filter(Boolean).join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      const emp = el("div", "empty-state");
+      emp.appendChild(el("h3", "", roster.length === 0 ? "Your emo roster is empty" : "No matching chats"));
+      emp.appendChild(el("p", "", roster.length === 0 ? "Curate friends or groups from Contacts, or let an AI actor take over any chat — it surfaces here automatically." : "Try clearing your search or filter pills."));
+      if (roster.length === 0) {
+        const goDir = el("button", "btn primary sm", "Browse Multi-Channel Contacts");
+        goDir.onclick = () => switchView("directory");
+        emp.appendChild(goDir);
+      }
+      list.appendChild(emp);
+      return;
+    }
+
+    for (const entry of filtered) {
+      const isSel = selectedChat && selectedChat.channel_id === entry.channel_id && selectedChat.conversation_id === entry.conversation_id;
+      const row = el("div", "chat-row" + (isSel ? " selected" : ""));
+      row.appendChild(makeAvatar(entry.title || entry.conversation_id, entry.channel_id + ":" + entry.conversation_id));
+
+      const body = el("div", "chat-body");
+      const top = el("div", "chat-top");
+      top.appendChild(el("span", "chat-name", entry.title || entry.conversation_id));
+      top.appendChild(makeChannelBadge(entry.channel_id, entry.channel_display_name || channelDisplayName(entry.channel_id)));
+      body.appendChild(top);
+
+      const sub = el("div", "chat-sub");
+      if (entry.active_actor_id) {
+        const isAuto = entry.source === "ai_takeover";
+        sub.appendChild(el("span", "ai-tag" + (isAuto ? " auto" : ""), (isAuto ? "AI 自动纳入 · " : "AI 接管中 · ") + entry.active_actor_id));
+      }
+      if (entry.owner_name) {
+        sub.appendChild(el("span", "owner-tag", "群主: " + entry.owner_name));
+      }
+      if (entry.group_tag) {
+        sub.appendChild(el("span", "tag-pill", "#" + entry.group_tag));
+      }
+      if (!entry.active_actor_id && !entry.owner_name && !entry.group_tag) {
+        sub.appendChild(el("span", "chat-id-sub", entry.kind + " · " + entry.conversation_id));
+      }
+      body.appendChild(sub);
+      row.appendChild(body);
+
+      row.onclick = () => {
+        selectedChat = { channel_id: entry.channel_id, conversation_id: entry.conversation_id };
+        closePopover();
+        document.getElementById("appShell").classList.toggle("with-inspector", inspectorOpen);
+        renderSidebar();
+        renderMain();
+        renderInspector();
+      };
+      list.appendChild(row);
+    }
     return;
   }
 
-  for (const p of arr) {
-    const card = el("div", "item");
-    const top = el("div", "row");
-    top.appendChild(el("strong", "", p.display_name + " (" + p.id + ")"));
-    const badges = el("div", "row");
-    badges.appendChild(el("span", p.connected ? "badge ok" : (p.enabled ? "badge warn" : "badge"), p.connected ? "connected" : (p.enabled ? "enabled · offline" : "disabled")));
-    if (p.configured) {
-      badges.appendChild(el("span", "badge accent", "configured (" + (p.configured_keys || []).length + ")"));
+  if (currentView === "directory") {
+    titleNode.textContent = "All Contacts & Groups";
+    searchWrap.style.display = "flex";
+    searchInp.placeholder = "Filter friends, groups, channels...";
+
+    const liveSearchBtn = el("button", "btn sm", "Sync");
+    liveSearchBtn.onclick = async () => {
+      try {
+        const q = searchText.trim();
+        const url = "/api/contacts" + (q ? ("?query=" + encodeURIComponent(q)) : "");
+        const res = await api(url);
+        latestState.contacts = res.contacts || [];
+        renderSidebar();
+        showToast("Synced " + latestState.contacts.length + " directory entries");
+      } catch (e) { showToast(e.message, true); }
+    };
+    headActs.appendChild(liveSearchBtn);
+
+    const channels = latestState.channels || [];
+    const allP = el("button", "fpill" + (!directoryChannelFilter ? " active" : ""), "All Channels");
+    allP.onclick = () => { directoryChannelFilter = ""; renderSidebar(); };
+    filters.appendChild(allP);
+    for (const ch of channels) {
+      const p = el("button", "fpill" + (directoryChannelFilter === ch.channel_id ? " active" : ""), ch.display_name || ch.channel_id);
+      p.onclick = () => { directoryChannelFilter = directoryChannelFilter === ch.channel_id ? "" : ch.channel_id; renderSidebar(); };
+      filters.appendChild(p);
     }
-    top.appendChild(badges);
+
+    // Merge contacts + live conversations into a unified multi-channel directory.
+    const merged = new Map();
+    for (const ct of (latestState.contacts || [])) {
+      const k = chatKey(ct.channel, ct.contact_id);
+      merged.set(k, {
+        channel_id: ct.channel,
+        conversation_id: ct.contact_id,
+        title: ct.display_name || ct.contact_id,
+        kind: ct.kind === "group" ? "group" : "direct",
+        subtitle: ct.handle || ct.contact_id
+      });
+    }
+    for (const cv of (latestState.conversations || [])) {
+      const k = chatKey(cv.channel, cv.conversation_id);
+      if (!merged.has(k)) {
+        merged.set(k, {
+          channel_id: cv.channel,
+          conversation_id: cv.conversation_id,
+          title: cv.title || cv.conversation_id,
+          kind: cv.kind || "direct",
+          subtitle: cv.conversation_id
+        });
+      }
+    }
+
+    const q = searchText.trim().toLowerCase();
+    const items = [...merged.values()].filter(it => {
+      if (directoryChannelFilter && it.channel_id !== directoryChannelFilter) return false;
+      if (q) {
+        const hay = [it.title, it.conversation_id, it.channel_id, channelDisplayName(it.channel_id), it.subtitle].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (items.length === 0) {
+      const emp = el("div", "empty-state");
+      emp.appendChild(el("h3", "", "No contacts or groups yet"));
+      emp.appendChild(el("p", "", "Connect a channel plugin in Setup, or click + in Chats to pin any channel target manually."));
+      list.appendChild(emp);
+      return;
+    }
+
+    for (const item of items) {
+      const inRoster = rosterEntryFor(item.channel_id, item.conversation_id);
+      const row = el("div", "chat-row");
+      row.appendChild(makeAvatar(item.title, item.channel_id + ":" + item.conversation_id, true));
+
+      const body = el("div", "chat-body");
+      const top = el("div", "chat-top");
+      top.appendChild(el("span", "chat-name", item.title));
+      top.appendChild(makeChannelBadge(item.channel_id, channelDisplayName(item.channel_id)));
+      body.appendChild(top);
+      body.appendChild(el("div", "chat-id-sub", item.kind + " · " + item.subtitle));
+      row.appendChild(body);
+
+      const actBtn = el("button", inRoster && inRoster.pinned ? "btn sm ghost" : "btn sm primary", inRoster && inRoster.pinned ? "Added ✓" : "+ Add");
+      actBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        try {
+          await api("/api/roster/pin", "POST", {
+            channel: item.channel_id,
+            conversation_id: item.conversation_id,
+            title: item.title,
+            kind: item.kind
+          });
+          showToast("Added " + item.title + " to emo roster");
+          await refresh();
+        } catch (e) { showToast(e.message, true); }
+      };
+      row.appendChild(actBtn);
+
+      row.onclick = () => {
+        selectedChat = { channel_id: item.channel_id, conversation_id: item.conversation_id };
+        switchView("chats");
+      };
+      list.appendChild(row);
+    }
+    return;
+  }
+
+  // Secondary views: concise summary list in sidebar
+  searchWrap.style.display = "none";
+  if (currentView === "approvals") {
+    titleNode.textContent = "Approvals";
+    const aprs = (latestState.approvals || []);
+    const pending = aprs.filter(a => a.meta.state === "pending").length;
+    filters.appendChild(el("span", "tag-pill", pending + " pending · " + aprs.length + " total"));
+    for (const a of aprs.slice(0, 20)) {
+      const r = el("div", "chat-row");
+      const b = el("div", "chat-body");
+      const t = el("div", "chat-top");
+      t.appendChild(el("span", "chat-name", a.meta.target));
+      t.appendChild(makeChannelBadge(a.meta.channel, channelDisplayName(a.meta.channel)));
+      b.appendChild(t);
+      b.appendChild(el("div", "chat-id-sub", a.meta.state + " · by " + a.meta.requested_by));
+      r.appendChild(b);
+      list.appendChild(r);
+    }
+    if (aprs.length === 0) list.appendChild(el("div", "empty-state", "No pending approvals."));
+  } else if (currentView === "goals") {
+    titleNode.textContent = "Goals & AI";
+    const actors = latestState.actors || [];
+    const goals = latestState.goals || [];
+    filters.appendChild(el("span", "tag-pill", actors.length + " actors · " + goals.length + " goals"));
+    for (const g of goals) {
+      const r = el("div", "chat-row");
+      const b = el("div", "chat-body");
+      const t = el("div", "chat-top");
+      t.appendChild(el("span", "chat-name", g.goal_id));
+      t.appendChild(el("span", "tag-pill", g.state));
+      b.appendChild(t);
+      b.appendChild(el("div", "chat-id-sub", (g.channel || "any") + " / " + (g.target || "—") + " · " + (g.steps || []).length + " steps"));
+      r.appendChild(b);
+      list.appendChild(r);
+    }
+    if (goals.length === 0) list.appendChild(el("div", "empty-state", "No Stage 3 goals yet."));
+  } else if (currentView === "channels") {
+    titleNode.textContent = "Channels & Setup";
+    const plugins = latestState.plugins || [];
+    filters.appendChild(el("span", "tag-pill", plugins.filter(p => p.connected).length + " / " + plugins.length + " connected"));
+    for (const p of plugins) {
+      const r = el("div", "chat-row");
+      r.appendChild(makeAvatar(p.display_name || p.id, p.channel_id, true));
+      const b = el("div", "chat-body");
+      const t = el("div", "chat-top");
+      t.appendChild(el("span", "chat-name", p.display_name || p.id));
+      t.appendChild(el("span", "tag-pill", p.connected ? "online" : (p.enabled ? "enabled" : "off")));
+      b.appendChild(t);
+      b.appendChild(el("div", "chat-id-sub", "v" + p.version + " · " + p.channel_id));
+      r.appendChild(b);
+      list.appendChild(r);
+    }
+  }
+}
+
+// ---- Render Main Pane (Zone 3) ----
+function renderMain() {
+  const root = document.getElementById("mainContent");
+  root.replaceChildren();
+  if (!latestState) return;
+
+  if (currentView === "chats") {
+    renderChatPane(root);
+  } else if (currentView === "directory") {
+    renderDirectoryWorkspace(root);
+  } else if (currentView === "approvals") {
+    renderApprovalsWorkspace(root);
+  } else if (currentView === "goals") {
+    renderGoalsWorkspace(root);
+  } else if (currentView === "channels") {
+    renderChannelsWorkspace(root);
+  }
+}
+
+function renderChatPane(root) {
+  if (!selectedChat) {
+    const emp = el("div", "empty-state");
+    emp.appendChild(el("h3", "", "Select a conversation"));
+    emp.appendChild(el("p", "", "Choose any curated chat or auto-surfaced AI takeover from the sidebar. Every AI-managed conversation is surfaced here automatically with its source-channel badge."));
+    root.appendChild(emp);
+    return;
+  }
+
+  const chId = selectedChat.channel_id;
+  const convId = selectedChat.conversation_id;
+  const entry = rosterEntryFor(chId, convId);
+  const sess = activeSessionFor(chId, convId);
+  const title = (entry && entry.title) || convId;
+  const chName = (entry && entry.channel_display_name) || channelDisplayName(chId);
+  const activeActor = (entry && entry.active_actor_id) || (sess && sess.assigned_actor_id) || null;
+
+  // Header
+  const hdr = el("div", "pane-header");
+  const left = el("div", "hdr-left");
+  left.appendChild(makeAvatar(title, chId + ":" + convId, true));
+  const tw = el("div", "hdr-title-wrap");
+  const tRow = el("div", "hdr-title");
+  tRow.appendChild(el("span", "", title));
+  tRow.appendChild(makeChannelBadge(chId, chName));
+  if (activeActor) {
+    const isAuto = entry && entry.source === "ai_takeover";
+    tRow.appendChild(el("span", "ai-tag" + (isAuto ? " auto" : ""), (isAuto ? "AI 自动纳入 · " : "AI · ") + activeActor));
+  }
+  tw.appendChild(tRow);
+
+  const subParts = [convId];
+  if (entry && entry.owner_name) subParts.push("群主: " + entry.owner_name);
+  if (entry && entry.group_tag) subParts.push("#" + entry.group_tag);
+  if (sess) subParts.push("session rev " + sess.revision);
+  tw.appendChild(el("div", "hdr-sub", subParts.join(" · ")));
+  left.appendChild(tw);
+  hdr.appendChild(left);
+
+  const acts = el("div", "hdr-actions");
+  if (sess && activeActor) {
+    const hofBtn = el("button", "btn sm ai-btn", "Handoff");
+    hofBtn.onclick = () => openHandoffPopover(sess);
+    acts.appendChild(hofBtn);
+
+    const relBtn = el("button", "btn sm ghost", "Release AI");
+    relBtn.onclick = async () => {
+      try {
+        await api("/api/sessions/" + encodeURIComponent(sess.session_id) + "/resolve", "POST", {});
+        showToast("Released AI takeover on " + title);
+        await refresh();
+      } catch (e) { showToast(e.message, true); }
+    };
+    acts.appendChild(relBtn);
+  } else {
+    const tkBtn = el("button", "btn sm ai-btn", "AI Takeover");
+    tkBtn.onclick = () => openTakeoverPopover(chId, convId, title, entry);
+    acts.appendChild(tkBtn);
+  }
+
+  const histBtn = el("button", "btn sm ghost", "History");
+  histBtn.title = "Pull recent history on-demand (in-memory only)";
+  histBtn.onclick = async () => {
+    try {
+      const res = await api("/api/history?channel=" + encodeURIComponent(chId) + "&conversation=" + encodeURIComponent(convId) + "&limit=50");
+      historyCache[chatKey(chId, convId)] = res.messages || [];
+      showToast("Pulled " + (res.messages || []).length + " messages (" + (res.source || "memory") + ")");
+      renderMain();
+    } catch (e) { showToast(e.message, true); }
+  };
+  acts.appendChild(histBtn);
+
+  const inspBtn = el("button", "btn sm" + (inspectorOpen ? " primary" : " ghost"), "Inspector");
+  inspBtn.onclick = () => toggleInspector();
+  acts.appendChild(inspBtn);
+
+  hdr.appendChild(acts);
+  root.appendChild(hdr);
+
+  // Message Stream (Airy Telegram/WhatsApp Bubbles — strictly in-memory)
+  const canvas = el("div", "chat-canvas");
+  canvas.appendChild(el("div", "canvas-notice", "In-memory stream · Zero disk body persistence"));
+
+  const cached = historyCache[chatKey(chId, convId)];
+  const ringMsgs = (latestState.messages || []).filter(m =>
+    m.envelope.source === chId && m.envelope.conversation_id === convId
+  );
+  const msgs = cached && cached.length > 0 ? cached : ringMsgs;
+
+  if (msgs.length === 0) {
+    const emp = el("div", "empty-state");
+    emp.appendChild(el("h3", "", "No in-memory messages yet"));
+    emp.appendChild(el("p", "", "Messages stay in RAM only. Pull recent history on-demand or send a draft below."));
+    const pullBtn = el("button", "btn sm", "Pull Recent History");
+    pullBtn.onclick = histBtn.onclick;
+    emp.appendChild(pullBtn);
+    canvas.appendChild(emp);
+  } else {
+    for (const msg of msgs) {
+      const env = msg.envelope;
+      const isOut = env.sender_hash === "human" || env.sender_hash === "self";
+      const wrap = el("div", "bubble-wrap" + (isOut ? " out" : ""));
+      wrap.appendChild(el("div", "bubble", msg.text === null ? "[redacted: metadata only]" : msg.text));
+      const ts = env.timestamp_ms ? new Date(env.timestamp_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+      wrap.appendChild(el("div", "bubble-meta", "#" + msg.seq + " · " + env.sender_hash + (ts ? " · " + ts : "")));
+      canvas.appendChild(wrap);
+    }
+  }
+  root.appendChild(canvas);
+
+  // Inline Pending Approval Confirmation Bar (for this conversation)
+  const pendingHere = (latestState.approvals || []).filter(a =>
+    a.meta.state === "pending" && a.meta.channel === chId && a.meta.target === convId
+  );
+  const aprBar = el("div", "inline-approvals" + (pendingHere.length > 0 ? " show" : ""));
+  for (const item of pendingHere) {
+    const m = item.meta;
+    const row = el("div", "apr-inline-row");
+    const info = el("div", "apr-inline-info");
+    info.appendChild(el("div", "mono", "Pending Approval · by " + m.requested_by + " · sha256:" + m.body_sha256.slice(0, 10)));
+    info.appendChild(el("div", "apr-inline-preview", item.preview || "(preview hidden)"));
+    row.appendChild(info);
+    const btns = el("div", "row-inline");
+    const okBtn = el("button", "btn sm ok", "Approve & Send");
+    okBtn.onclick = async () => {
+      try {
+        await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", {
+          expected_body_sha256: m.body_sha256
+        });
+        showToast("Approved & sent");
+        await refresh();
+      } catch (e) { showToast("Approve failed: " + e.message, true); }
+    };
+    const noBtn = el("button", "btn sm danger", "Reject");
+    noBtn.onclick = async () => {
+      try {
+        await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/reject", "POST", {});
+        showToast("Rejected draft");
+        await refresh();
+      } catch (e) { showToast("Reject failed: " + e.message, true); }
+    };
+    btns.appendChild(okBtn);
+    btns.appendChild(noBtn);
+    row.appendChild(btns);
+    aprBar.appendChild(row);
+  }
+  root.appendChild(aprBar);
+
+  // Pill-Shaped Bottom Composer
+  const compBar = el("div", "composer-bar");
+  const pill = el("div", "composer-pill");
+  const ta = document.createElement("textarea");
+  ta.rows = 1;
+  ta.placeholder = "Write a message to " + title + " (stages human approval)...";
+  const sendBtn = el("button", "send-circle");
+  sendBtn.title = "Stage for Approval";
+  sendBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
+
+  const submitDraft = async () => {
+    const text = ta.value;
+    if (!text.trim()) return;
+    try {
+      await api("/api/messages/prepare", "POST", {
+        channel: chId,
+        target: convId,
+        text,
+        session_id: sess ? sess.session_id : undefined
+      });
+      ta.value = "";
+      showToast("Staged draft — confirm in approval bar above to send");
+      await refresh();
+    } catch (e) { showToast("Stage failed: " + e.message, true); }
+  };
+  sendBtn.onclick = submitDraft;
+  ta.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitDraft();
+    }
+  };
+  pill.appendChild(ta);
+  pill.appendChild(sendBtn);
+  compBar.appendChild(pill);
+  const hint = el("div", "composer-hint");
+  hint.appendChild(el("span", "", "Enter to stage · Shift+Enter for newline"));
+  hint.appendChild(el("span", "", "Explicit human approval required before send"));
+  compBar.appendChild(hint);
+  root.appendChild(compBar);
+}
+
+// ---- Collapsible Right Inspector Drawer (Roster Meta, Extension Actions, Stage 3 Goals) ----
+function renderInspector() {
+  const root = document.getElementById("inspectorDrawer");
+  root.replaceChildren();
+  if (!inspectorOpen || currentView !== "chats" || !selectedChat || !latestState) return;
+
+  const chId = selectedChat.channel_id;
+  const convId = selectedChat.conversation_id;
+  const entry = rosterEntryFor(chId, convId);
+  const sess = activeSessionFor(chId, convId);
+
+  // Section 1: Roster & Curation Metadata
+  const s1 = el("div", "insp-section");
+  const s1Head = el("div", "row-between");
+  s1Head.appendChild(el("h3", "insp-title", "Roster & Curation"));
+  const closeBtn = el("button", "btn ghost sm", "✕");
+  closeBtn.onclick = () => toggleInspector(false);
+  s1Head.appendChild(closeBtn);
+  s1.appendChild(s1Head);
+
+  const titleInp = el("input", "inp");
+  titleInp.value = (entry && entry.title) || convId;
+  const ownerInp = el("input", "inp");
+  ownerInp.placeholder = "Group owner (optional)";
+  ownerInp.value = (entry && entry.owner_name) || "";
+  const tagInp = el("input", "inp");
+  tagInp.placeholder = "Friend-group tag (e.g. VIP, Work)";
+  tagInp.value = (entry && entry.group_tag) || "";
+
+  const l1 = el("label", "fld"); l1.appendChild(el("span", "", "Display Title")); l1.appendChild(titleInp); s1.appendChild(l1);
+  const l2 = el("label", "fld"); l2.appendChild(el("span", "", "Group Owner")); l2.appendChild(ownerInp); s1.appendChild(l2);
+  const l3 = el("label", "fld"); l3.appendChild(el("span", "", "Friend-Group Tag")); l3.appendChild(tagInp); s1.appendChild(l3);
+
+  const s1Acts = el("div", "row-inline");
+  const savePinBtn = el("button", "btn primary sm", entry && entry.pinned ? "Update Roster" : "Pin to Roster");
+  savePinBtn.onclick = async () => {
+    try {
+      await api("/api/roster/pin", "POST", {
+        channel: chId,
+        conversation_id: convId,
+        title: titleInp.value.trim() || convId,
+        kind: (entry && entry.kind) || "direct",
+        owner_name: ownerInp.value.trim() || undefined,
+        group_tag: tagInp.value.trim() || undefined
+      });
+      showToast("Saved roster metadata");
+      await refresh();
+    } catch (e) { showToast(e.message, true); }
+  };
+  s1Acts.appendChild(savePinBtn);
+
+  if (entry) {
+    const unpinBtn = el("button", "btn danger sm", "Unpin");
+    unpinBtn.onclick = async () => {
+      try {
+        const res = await api("/api/roster/unpin", "POST", { channel: chId, conversation_id: convId });
+        if (res.still_surfaced) {
+          showToast("Unpinned, but kept surfaced while AI takeover is active");
+        } else {
+          showToast("Removed from roster");
+        }
+        await refresh();
+      } catch (e) { showToast(e.message, true); }
+    };
+    s1Acts.appendChild(unpinBtn);
+  }
+  s1.appendChild(s1Acts);
+
+  if (sess && sess.actor_visibility) {
+    const vWrap = el("div", "row-inline");
+    vWrap.style.marginTop = "10px";
+    for (const [aid, vis] of Object.entries(sess.actor_visibility)) {
+      vWrap.appendChild(el("span", "tag-pill", aid + ": " + vis));
+    }
+    s1.appendChild(vWrap);
+  }
+  root.appendChild(s1);
+
+  // Section 2: Channel Extension Actions
+  const s2 = el("div", "insp-section");
+  s2.appendChild(el("h3", "insp-title", "Channel Extension Actions"));
+  const pl = (latestState.plugins || []).find(p => p.channel_id === chId);
+  const actions = (pl && pl.actions) || [];
+  if (actions.length === 0) {
+    s2.appendChild(el("div", "mono", "No extension actions declared for " + chId));
+  } else {
+    for (const act of actions) {
+      const box = el("div", "ws-row-item");
+      const top = el("div", "row-between");
+      top.appendChild(el("strong", "", act.name));
+      if (act.requires_approval) top.appendChild(el("span", "tag-pill", "approval"));
+      box.appendChild(top);
+      if (act.description) box.appendChild(el("div", "mono", act.description));
+      const pInp = el("input", "inp mono");
+      pInp.value = JSON.stringify({ conversation_id: convId });
+      pInp.style.marginTop = "6px";
+      box.appendChild(pInp);
+      const out = el("div", "mono");
+      out.style.marginTop = "5px";
+      const runBtn = el("button", act.requires_approval ? "btn ok sm" : "btn primary sm", act.requires_approval ? "Approve & Run" : "Invoke");
+      runBtn.style.marginTop = "6px";
+      runBtn.onclick = async () => {
+        let pObj = {};
+        try { pObj = JSON.parse(pInp.value || "{}"); }
+        catch (e) { showToast("Invalid JSON: " + e.message, true); return; }
+        try {
+          const res = await api("/api/actions/invoke", "POST", {
+            channel: chId, action: act.name, params: pObj, approved: !!act.requires_approval
+          });
+          out.textContent = JSON.stringify(res.data);
+          showToast("Ran " + act.name);
+        } catch (e) { showToast(e.message, true); }
+      };
+      box.appendChild(runBtn);
+      box.appendChild(out);
+      s2.appendChild(box);
+    }
+  }
+  root.appendChild(s2);
+
+  // Section 3: Stage 3 Goals for this Conversation
+  const s3 = el("div", "insp-section");
+  s3.appendChild(el("h3", "insp-title", "Stage 3 Goals"));
+  const convGoals = (latestState.goals || []).filter(g => g.channel === chId && g.target === convId);
+  for (const g of convGoals) {
+    const gb = el("div", "ws-row-item");
+    const gt = el("div", "row-between");
+    gt.appendChild(el("span", "mono", g.goal_id));
+    gt.appendChild(el("span", "tag-pill", g.state));
+    gb.appendChild(gt);
+    s3.appendChild(gb);
+  }
+  const gInp = el("input", "inp");
+  gInp.placeholder = "New autonomous goal description...";
+  const gBtn = el("button", "btn primary sm", "Dispatch Goal");
+  gBtn.style.marginTop = "6px";
+  gBtn.onclick = async () => {
+    if (!gInp.value.trim()) return;
+    try {
+      await api("/api/goals", "POST", {
+        description: gInp.value.trim(),
+        channel: chId,
+        target: convId,
+        steps: [{ step_id: "step-1", depends_on: [], required_capabilities: ["analyze"], outbound_delivery: false, input: gInp.value.trim() }],
+        auto_dispatch: true
+      });
+      gInp.value = "";
+      showToast("Created & dispatched goal");
+      await refresh();
+    } catch (e) { showToast(e.message, true); }
+  };
+  s3.appendChild(gInp);
+  s3.appendChild(gBtn);
+  root.appendChild(s3);
+}
+
+// ---- Popovers for Manual Pin, AI Takeover, Handoff ----
+function openManualPinPopover() {
+  openPopover((pop) => {
+    const h = el("div", "row-between");
+    h.appendChild(el("strong", "", "Pin Friend or Group to Roster"));
+    const x = el("button", "btn ghost sm", "✕");
+    x.onclick = closePopover;
+    h.appendChild(x);
+    pop.appendChild(h);
+
+    const chInp = el("input", "inp"); chInp.placeholder = "e.g. loopback, telegram, wechat";
+    const cvInp = el("input", "inp"); cvInp.placeholder = "conversation_id";
+    const tInp = el("input", "inp"); tInp.placeholder = "Display title";
+    const kSel = el("select", "sel");
+    for (const k of ["direct", "group", "channel"]) { const o = el("option", "", k); o.value = k; kSel.appendChild(o); }
+    const oInp = el("input", "inp"); oInp.placeholder = "Group owner (optional)";
+    const gInp = el("input", "inp"); gInp.placeholder = "Friend-group tag (e.g. VIP)";
+
+    for (const [lbl, node] of [["Channel", chInp], ["Conversation ID", cvInp], ["Title", tInp], ["Kind", kSel], ["Owner Name", oInp], ["Group Tag", gInp]]) {
+      const f = el("label", "fld"); f.style.marginTop = "6px"; f.appendChild(el("span", "", lbl)); f.appendChild(node); pop.appendChild(f);
+    }
+    const btn = el("button", "btn primary sm", "Pin to emo Roster");
+    btn.style.marginTop = "8px";
+    btn.onclick = async () => {
+      try {
+        await api("/api/roster/pin", "POST", {
+          channel: chInp.value.trim(),
+          conversation_id: cvInp.value.trim(),
+          title: tInp.value.trim() || undefined,
+          kind: kSel.value,
+          owner_name: oInp.value.trim() || undefined,
+          group_tag: gInp.value.trim() || undefined
+        });
+        selectedChat = { channel_id: chInp.value.trim(), conversation_id: cvInp.value.trim() };
+        closePopover();
+        showToast("Curated into emo roster");
+        await refresh();
+      } catch (e) { showToast(e.message, true); }
+    };
+    pop.appendChild(btn);
+  });
+}
+
+function openTakeoverPopover(chId, convId, title, entry) {
+  openPopover((pop) => {
+    const h = el("div", "row-between");
+    h.appendChild(el("strong", "", "Assign AI Takeover"));
+    const x = el("button", "btn ghost sm", "✕"); x.onclick = closePopover; h.appendChild(x);
+    pop.appendChild(h);
+
+    const aInp = el("input", "inp"); aInp.placeholder = "AI actor id (e.g. ai-assistant)";
+    const vSel = el("select", "sel");
+    for (const v of ["source_body", "handoff_payload", "metadata"]) { const o = el("option", "", v); o.value = v; vSel.appendChild(o); }
+    const f1 = el("label", "fld"); f1.style.marginTop = "8px"; f1.appendChild(el("span", "", "AI Actor ID")); f1.appendChild(aInp); pop.appendChild(f1);
+    const f2 = el("label", "fld"); f2.appendChild(el("span", "", "Visibility")); f2.appendChild(vSel); pop.appendChild(f2);
+
+    const btn = el("button", "btn primary sm", "Start AI Takeover");
+    btn.style.marginTop = "8px";
+    btn.onclick = async () => {
+      try {
+        await api("/api/roster/takeover", "POST", {
+          channel: chId,
+          conversation_id: convId,
+          title,
+          kind: (entry && entry.kind) || "direct",
+          owner_name: (entry && entry.owner_name) || undefined,
+          actor_id: aInp.value.trim(),
+          visibility: vSel.value
+        });
+        closePopover();
+        showToast("AI actor " + aInp.value.trim() + " took over " + title);
+        await refresh();
+      } catch (e) { showToast(e.message, true); }
+    };
+    pop.appendChild(btn);
+  });
+}
+
+function openHandoffPopover(sess) {
+  openPopover((pop) => {
+    const h = el("div", "row-between");
+    h.appendChild(el("strong", "", "Atomic AI Handoff"));
+    const x = el("button", "btn ghost sm", "✕"); x.onclick = closePopover; h.appendChild(x);
+    pop.appendChild(h);
+
+    const toInp = el("input", "inp"); toInp.placeholder = "Target AI actor (e.g. ai-specialist)";
+    const vSel = el("select", "sel");
+    for (const v of ["source_body", "handoff_payload", "metadata"]) { const o = el("option", "", v); o.value = v; vSel.appendChild(o); }
+    const noteInp = el("input", "inp"); noteInp.placeholder = "Transient in-memory handoff brief (optional)";
+
+    for (const [l, n] of [["To Actor", toInp], ["Target Visibility", vSel], ["In-Memory Brief", noteInp]]) {
+      const f = el("label", "fld"); f.style.marginTop = "6px"; f.appendChild(el("span", "", l)); f.appendChild(n); pop.appendChild(f);
+    }
+    const btn = el("button", "btn primary sm", "Execute Handoff (rev " + sess.revision + ")");
+    btn.style.marginTop = "8px";
+    btn.onclick = async () => {
+      try {
+        await api("/api/sessions/" + encodeURIComponent(sess.session_id) + "/handoff", "POST", {
+          to_actor: toInp.value.trim(),
+          target_visibility: vSel.value,
+          expected_revision: sess.revision,
+          note: noteInp.value.trim() || undefined
+        });
+        closePopover();
+        showToast("Handed off to " + toInp.value.trim());
+        await refresh();
+      } catch (e) { showToast(e.message, true); }
+    };
+    pop.appendChild(btn);
+  });
+}
+
+// ---- Secondary Workspace Views ----
+function renderDirectoryWorkspace(root) {
+  const hdr = el("div", "pane-header");
+  hdr.appendChild(el("strong", "", "Curate Friends, Groups & Friend-Groups into emo"));
+  root.appendChild(hdr);
+  const ws = el("div", "workspace-scroll");
+  const inner = el("div", "ws-inner");
+
+  const b1 = el("div", "ws-block");
+  b1.appendChild(el("h3", "insp-title", "Quick Curate with Friend-Group Tag & Source Channel Badge"));
+  const fg = el("div", "form-grid");
+  const chInp = el("input", "inp"); chInp.placeholder = "Channel ID (e.g. loopback)";
+  const cvInp = el("input", "inp"); cvInp.placeholder = "Friend or Group ID";
+  const tInp = el("input", "inp"); tInp.placeholder = "Display Name / Title";
+  const kSel = el("select", "sel");
+  for (const k of ["direct", "group", "channel"]) { const o = el("option", "", k); o.value = k; kSel.appendChild(o); }
+  const oInp = el("input", "inp"); oInp.placeholder = "Group Owner (optional)";
+  const gInp = el("input", "inp"); gInp.placeholder = "Friend-Group Tag (e.g. VIP)";
+  for (const [l, n] of [["Channel", chInp], ["Conversation ID", cvInp], ["Title", tInp], ["Kind", kSel], ["Group Owner", oInp], ["Group Tag", gInp]]) {
+    const f = el("label", "fld"); f.appendChild(el("span", "", l)); f.appendChild(n); fg.appendChild(f);
+  }
+  b1.appendChild(fg);
+  const addBtn = el("button", "btn primary", "+ Add to emo Roster");
+  addBtn.onclick = async () => {
+    try {
+      await api("/api/roster/pin", "POST", {
+        channel: chInp.value.trim(),
+        conversation_id: cvInp.value.trim(),
+        title: tInp.value.trim() || undefined,
+        kind: kSel.value,
+        owner_name: oInp.value.trim() || undefined,
+        group_tag: gInp.value.trim() || undefined
+      });
+      showToast("Curated into emo roster");
+      chInp.value = ""; cvInp.value = ""; tInp.value = ""; oInp.value = ""; gInp.value = "";
+      await refresh();
+    } catch (e) { showToast(e.message, true); }
+  };
+  b1.appendChild(addBtn);
+  inner.appendChild(b1);
+
+  const b2 = el("div", "ws-block");
+  b2.appendChild(el("h3", "insp-title", "Auto-Surface on AI Takeover Invariant"));
+  b2.appendChild(el("p", "mono", "Even if a friend or group is NOT manually added here, an AI actor can still access and take it over. The instant any AI takes over an uncurated conversation, emo-daemon automatically inserts it into your Chats roster with its source-channel badge and an 'AI 自动纳入' pill — zero shadow AI takeovers."));
+  inner.appendChild(b2);
+
+  ws.appendChild(inner);
+  root.appendChild(ws);
+}
+
+function renderApprovalsWorkspace(root) {
+  const hdr = el("div", "pane-header");
+  hdr.appendChild(el("strong", "", "Outbound Send Approvals (Single-Use Human Confirmation)"));
+  root.appendChild(hdr);
+  const ws = el("div", "workspace-scroll");
+  const inner = el("div", "ws-inner");
+
+  const aprs = (latestState.approvals || []).slice().sort((a, b) => {
+    const pa = a.meta.state === "pending" ? 0 : 1;
+    const pb = b.meta.state === "pending" ? 0 : 1;
+    return pa - pb || (b.meta.created_at_ms - a.meta.created_at_ms);
+  });
+  if (aprs.length === 0) {
+    const emp = el("div", "empty-state");
+    emp.appendChild(el("h3", "", "All clear"));
+    emp.appendChild(el("p", "", "No pending or recent outbound send approvals."));
+    inner.appendChild(emp);
+  }
+  for (const item of aprs) {
+    const m = item.meta;
+    const card = el("div", "ws-row-item" + (m.state === "pending" ? " pending" : ""));
+    const top = el("div", "row-between");
+    const lhs = el("div", "row-inline");
+    lhs.appendChild(makeChannelBadge(m.channel, channelDisplayName(m.channel)));
+    lhs.appendChild(el("strong", "", "→ " + m.target));
+    top.appendChild(lhs);
+    top.appendChild(el("span", "tag-pill", m.state));
     card.appendChild(top);
-
-    card.appendChild(el("div", "mono", "v" + p.version + " · channel=" + p.channel_id + " · caps=" + (p.capabilities || []).join(", ")));
-    if (p.configured_keys && p.configured_keys.length > 0) {
-      card.appendChild(el("div", "mono", "configured keys (write-only): " + p.configured_keys.join(", ")));
+    card.appendChild(el("div", "mono", "id=" + m.approval_id + " · by=" + m.requested_by + " · sha256=" + m.body_sha256.slice(0, 12)));
+    if (item.preview) {
+      const pv = el("div", "apr-inline-preview", item.preview);
+      pv.style.margin = "8px 0";
+      card.appendChild(pv);
     }
+    if (m.state === "pending") {
+      const acts = el("div", "row-inline");
+      const okB = el("button", "btn sm ok", "Approve & Send");
+      okB.onclick = async () => {
+        try {
+          await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", { expected_body_sha256: m.body_sha256 });
+          showToast("Approved & sent " + m.approval_id);
+          await refresh();
+        } catch (e) { showToast(e.message, true); }
+      };
+      const noB = el("button", "btn sm danger", "Reject");
+      noB.onclick = async () => {
+        try {
+          await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/reject", "POST", {});
+          showToast("Rejected " + m.approval_id);
+          await refresh();
+        } catch (e) { showToast(e.message, true); }
+      };
+      acts.appendChild(okB); acts.appendChild(noB);
+      card.appendChild(acts);
+    }
+    inner.appendChild(card);
+  }
+  ws.appendChild(inner);
+  root.appendChild(ws);
+}
+
+function renderGoalsWorkspace(root) {
+  const hdr = el("div", "pane-header");
+  hdr.appendChild(el("strong", "", "Goals, AI Agents & Collaboration Sessions"));
+  root.appendChild(hdr);
+  const ws = el("div", "workspace-scroll");
+  const inner = el("div", "ws-inner");
+
+  // Actors
+  const bAct = el("div", "ws-block");
+  bAct.appendChild(el("h3", "insp-title", "Live AI Actor Registry"));
+  const actRow = el("div", "row-inline");
+  const actors = latestState.actors || [];
+  if (actors.length === 0) actRow.appendChild(el("span", "mono", "No AI actors registered yet."));
+  for (const a of actors) {
+    actRow.appendChild(el("span", "ai-tag", a.actor_id + " · [" + (a.capabilities || []).join(",") + "] · " + a.active_steps + "/" + a.max_concurrency));
+  }
+  bAct.appendChild(actRow);
+  inner.appendChild(bAct);
+
+  // Create Goal
+  const bNew = el("div", "ws-block");
+  bNew.appendChild(el("h3", "insp-title", "Create & Dispatch Stage 3 Goal"));
+  const fg = el("div", "form-grid");
+  const dInp = el("input", "inp"); dInp.placeholder = "Goal description";
+  const cInp = el("input", "inp"); cInp.placeholder = "Channel (optional)";
+  const tInp = el("input", "inp"); tInp.placeholder = "Target conversation (optional)";
+  for (const [l, n] of [["Description", dInp], ["Channel", cInp], ["Target", tInp]]) {
+    const f = el("label", "fld"); f.appendChild(el("span", "", l)); f.appendChild(n); fg.appendChild(f);
+  }
+  bNew.appendChild(fg);
+  const sTxt = el("textarea", "txt mono");
+  sTxt.value = '[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"Analyze context"}]';
+  bNew.appendChild(sTxt);
+  const gBtn = el("button", "btn primary", "Create & Dispatch Goal");
+  gBtn.style.marginTop = "8px";
+  gBtn.onclick = async () => {
+    let steps;
+    try { steps = JSON.parse(sTxt.value); }
+    catch (e) { showToast("Invalid steps JSON: " + e.message, true); return; }
+    try {
+      await api("/api/goals", "POST", {
+        description: dInp.value.trim(),
+        channel: cInp.value.trim() || undefined,
+        target: tInp.value.trim() || undefined,
+        steps, auto_dispatch: true
+      });
+      dInp.value = "";
+      showToast("Created & dispatched goal");
+      await refresh();
+    } catch (e) { showToast(e.message, true); }
+  };
+  bNew.appendChild(gBtn);
+  inner.appendChild(bNew);
+
+  // Goals List
+  const bGoals = el("div", "ws-block");
+  bGoals.appendChild(el("h3", "insp-title", "Goals"));
+  const goals = (latestState.goals || []).slice().reverse();
+  if (goals.length === 0) bGoals.appendChild(el("div", "mono", "No Stage 3 goals yet."));
+  for (const g of goals) {
+    const card = el("div", "ws-row-item");
+    const top = el("div", "row-between");
+    top.appendChild(el("strong", "", g.goal_id + (g.channel ? " · " + g.channel + "/" + (g.target || "*") : "")));
+    top.appendChild(el("span", "tag-pill", g.state));
+    card.appendChild(top);
+    card.appendChild(el("div", "mono", "dispatches=" + g.total_dispatches + " · failures=" + g.total_failures));
+    for (const st of (g.steps || [])) {
+      const sl = el("div", "step-line " + st.state);
+      sl.textContent = st.step_id + " · " + st.state + (st.assigned_actor_id ? " · actor=" + st.assigned_actor_id : "");
+      card.appendChild(sl);
+    }
+    if (g.state === "pending" || g.state === "running" || g.state === "awaiting_approval") {
+      const acts = el("div", "row-inline"); acts.style.marginTop = "8px";
+      const dB = el("button", "btn sm primary", "Dispatch");
+      dB.onclick = async () => { try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/dispatch", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
+      const cB = el("button", "btn sm danger", "Cancel");
+      cB.onclick = async () => { try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/cancel", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
+      acts.appendChild(dB); acts.appendChild(cB); card.appendChild(acts);
+    }
+    bGoals.appendChild(card);
+  }
+  inner.appendChild(bGoals);
+
+  // Active Sessions
+  const bSess = el("div", "ws-block");
+  bSess.appendChild(el("h3", "insp-title", "Stage 2 Sessions"));
+  for (const s of (latestState.sessions || [])) {
+    const card = el("div", "ws-row-item");
+    const top = el("div", "row-between");
+    const lhs = el("div", "row-inline");
+    lhs.appendChild(makeChannelBadge(s.channel, channelDisplayName(s.channel)));
+    lhs.appendChild(el("strong", "", s.conversation_id));
+    top.appendChild(lhs);
+    top.appendChild(el("span", "tag-pill", s.state + " · rev " + s.revision));
+    card.appendChild(top);
+    card.appendChild(el("div", "mono", s.session_id + " · assigned=" + (s.assigned_actor_id || "none")));
+    if (s.state !== "resolved") {
+      const acts = el("div", "row-inline"); acts.style.marginTop = "6px";
+      const hB = el("button", "btn sm ai-btn", "Handoff");
+      hB.onclick = () => openHandoffPopover(s);
+      const rB = el("button", "btn sm danger", "Resolve");
+      rB.onclick = async () => { try { await api("/api/sessions/" + encodeURIComponent(s.session_id) + "/resolve", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
+      acts.appendChild(hB); acts.appendChild(rB); card.appendChild(acts);
+    }
+    bSess.appendChild(card);
+  }
+  inner.appendChild(bSess);
+
+  ws.appendChild(inner);
+  root.appendChild(ws);
+}
+
+function renderChannelsWorkspace(root) {
+  const hdr = el("div", "pane-header");
+  hdr.appendChild(el("strong", "", "Channels & Generic Plugin Setup"));
+  root.appendChild(hdr);
+  const ws = el("div", "workspace-scroll");
+  const inner = el("div", "ws-inner");
+
+  // Active Interactive Auth Challenge Slot (QR / Fields / OAuth)
+  if (activeAuth) {
+    const box = el("div", "qr-panel");
+    const head = el("div", "row-between"); head.style.width = "100%";
+    head.appendChild(el("strong", "", "Connect · " + activeAuth.plugin_id));
+    head.appendChild(el("span", "tag-pill", activeAuth.challenge_status || activeAuth.kind));
+    box.appendChild(head);
+    if (activeAuth.detail) box.appendChild(el("div", "mono", activeAuth.detail));
+    if (activeAuth.kind === "qr" && activeAuth.qr) {
+      const frame = el("div", "qr-frame"); frame.appendChild(buildQrSvg(activeAuth.qr)); box.appendChild(frame);
+    }
+    if (activeAuth.kind === "oauth_url" && activeAuth.oauth_url) {
+      box.appendChild(el("div", "mono", "Authorize URL: " + activeAuth.oauth_url));
+    }
+    if (activeAuth.kind === "fields" && (activeAuth.fields || []).length > 0) {
+      const form = el("div", ""); form.style.width = "100%"; form.style.maxWidth = "420px";
+      const inputs = {};
+      for (const f of activeAuth.fields) {
+        const lbl = el("label", "fld"); lbl.appendChild(el("span", "", f.label + (f.required ? " *" : "")));
+        const inp = el("input", "inp"); inp.type = f.secret ? "password" : "text";
+        if (f.default_value) inp.value = f.default_value;
+        if (f.placeholder) inp.placeholder = f.placeholder;
+        inputs[f.key] = inp; lbl.appendChild(inp); form.appendChild(lbl);
+      }
+      const subBtn = el("button", "btn primary sm", "Submit & Continue");
+      subBtn.onclick = () => {
+        const payload = {};
+        for (const [k, inp] of Object.entries(inputs)) if (inp.value.trim() !== "") payload[k] = inp.value.trim();
+        pollPluginAuth(payload);
+      };
+      form.appendChild(subBtn);
+      box.appendChild(form);
+    }
+    const cancelBtn = el("button", "btn danger sm", "Cancel");
+    cancelBtn.onclick = () => stopActiveAuth(true);
+    box.appendChild(cancelBtn);
+    inner.appendChild(box);
+  }
+
+  const plugins = latestState.plugins || [];
+  if (plugins.length === 0) {
+    const emp = el("div", "empty-state");
+    emp.appendChild(el("h3", "", "No channel plugins installed"));
+    emp.appendChild(el("p", "", "Install any plugin package with `emo plugin install <dir>`."));
+    inner.appendChild(emp);
+  }
+  for (const p of plugins) {
+    const card = el("div", "ws-row-item");
+    const top = el("div", "row-between");
+    const lhs = el("div", "row-inline");
+    lhs.appendChild(makeChannelBadge(p.channel_id, p.display_name || p.id));
+    lhs.appendChild(el("strong", "", p.id + " v" + p.version));
+    top.appendChild(lhs);
+    const rhs = el("div", "row-inline");
+    rhs.appendChild(el("span", "tag-pill", p.connected ? "connected" : (p.enabled ? "enabled · offline" : "disabled")));
+    if (p.configured) rhs.appendChild(el("span", "tag-pill", (p.configured_keys || []).length + " keys"));
+    top.appendChild(rhs);
+    card.appendChild(top);
+    card.appendChild(el("div", "mono", "caps: " + (p.capabilities || []).join(", ")));
     if (p.last_error) {
-      card.appendChild(el("div", "breaker", p.last_error));
+      const err = el("div", "mono", p.last_error); err.style.color = "var(--err)"; err.style.marginTop = "4px"; card.appendChild(err);
     }
 
-    const actions = el("div", "actions");
-    const toggleBtn = el("button", p.enabled ? "reject" : "approve", p.enabled ? "Disable" : "Enable");
-    toggleBtn.onclick = async () => {
+    const acts = el("div", "row-inline"); acts.style.marginTop = "8px";
+    const tog = el("button", p.enabled ? "btn sm danger" : "btn sm ok", p.enabled ? "Disable" : "Enable");
+    tog.onclick = async () => {
       try {
         await api("/api/plugins/" + encodeURIComponent(p.id) + (p.enabled ? "/disable" : "/enable"), "POST", {});
         showToast((p.enabled ? "Disabled " : "Enabled ") + p.id);
         await refresh();
       } catch (e) { showToast(e.message, true); }
     };
-    actions.appendChild(toggleBtn);
-
+    acts.appendChild(tog);
     const caps = p.capabilities || [];
     if (caps.includes("auth_qr")) {
-      const qrBtn = el("button", "primary", "Scan QR to Connect");
-      qrBtn.onclick = () => startPluginAuth(p.id, {});
-      actions.appendChild(qrBtn);
+      const qB = el("button", "btn sm primary", "Scan QR"); qB.onclick = () => startPluginAuth(p.id, {}); acts.appendChild(qB);
     }
     if (caps.includes("auth_discover") || caps.includes("auth_oauth")) {
-      const guidedBtn = el("button", "primary", "Guided Connect");
-      guidedBtn.onclick = () => startPluginAuth(p.id, { mode: "fields" });
-      actions.appendChild(guidedBtn);
+      const gB = el("button", "btn sm primary", "Guided Connect"); gB.onclick = () => startPluginAuth(p.id, { mode: "fields" }); acts.appendChild(gB);
     }
     if (p.configured) {
-      const clearBtn = el("button", "", "Clear Secrets");
-      clearBtn.onclick = async () => {
-        try {
-          await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets/clear", "POST", {});
-          showToast("Cleared secrets for " + p.id);
-          await refresh();
-        } catch (e) { showToast(e.message, true); }
-      };
-      actions.appendChild(clearBtn);
+      const cB = el("button", "btn sm ghost", "Clear Secrets");
+      cB.onclick = async () => { try { await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets/clear", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
+      acts.appendChild(cB);
     }
-    card.appendChild(actions);
+    card.appendChild(acts);
 
-    // Generic write-only credentials form driven purely by plugin.json required_env & optional_env.
     const envKeys = [...(p.required_env || []), ...(p.optional_env || [])];
     if (envKeys.length > 0) {
       const det = document.createElement("details");
-      const sum = el("summary", "", "Configure Credentials (Write-Only)");
-      det.appendChild(sum);
-      const wrap = el("div", "");
-      wrap.style.marginTop = "8px";
+      det.appendChild(el("summary", "", "Configure Credentials (Write-Only)"));
+      const wrap = el("div", ""); wrap.style.marginTop = "8px";
       const inputs = {};
-      for (const reqKey of (p.required_env || [])) {
-        const lbl = el("label", "field");
-        lbl.appendChild(el("span", "", reqKey + " *"));
-        const inp = document.createElement("input");
-        inp.type = "password";
-        inp.placeholder = (p.configured_keys || []).includes(reqKey) ? "(already configured — enter to update)" : "required";
-        inputs[reqKey] = inp;
-        lbl.appendChild(inp);
-        wrap.appendChild(lbl);
+      for (const k of envKeys) {
+        const lbl = el("label", "fld"); lbl.appendChild(el("span", "", k + ((p.required_env || []).includes(k) ? " *" : "")));
+        const inp = el("input", "inp"); inp.type = "password";
+        inp.placeholder = (p.configured_keys || []).includes(k) ? "(configured — enter to replace)" : "value";
+        inputs[k] = inp; lbl.appendChild(inp); wrap.appendChild(lbl);
       }
-      if ((p.optional_env || []).length > 0) {
-        const optDet = document.createElement("details");
-        optDet.appendChild(el("summary", "", "Optional Env Vars (" + p.optional_env.length + ")"));
-        for (const optKey of p.optional_env) {
-          const lbl = el("label", "field");
-          lbl.appendChild(el("span", "", optKey));
-          const inp = document.createElement("input");
-          inp.type = "password";
-          inp.placeholder = (p.configured_keys || []).includes(optKey) ? "(configured)" : "optional";
-          inputs[optKey] = inp;
-          lbl.appendChild(inp);
-          optDet.appendChild(lbl);
-        }
-        wrap.appendChild(optDet);
-      }
-      const saveRow = el("div", "actions");
-      const saveBtn = el("button", "primary", "Save Secrets & Enable");
-      saveBtn.onclick = async () => {
+      const sB = el("button", "btn primary sm", "Save Secrets & Enable");
+      sB.onclick = async () => {
         const secrets = {};
-        for (const [k, inp] of Object.entries(inputs)) {
-          if (inp.value.trim() !== "") secrets[k] = inp.value.trim();
-        }
-        if (Object.keys(secrets).length === 0) {
-          showToast("Enter at least one credential value", true);
-          return;
-        }
+        for (const [k, inp] of Object.entries(inputs)) if (inp.value.trim() !== "") secrets[k] = inp.value.trim();
+        if (Object.keys(secrets).length === 0) return;
         try {
-          await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets", "POST", {
-            secrets,
-            merge: true,
-            enable: true
-          });
+          await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets", "POST", { secrets, merge: true, enable: true });
           for (const inp of Object.values(inputs)) inp.value = "";
-          showToast("Saved write-only secrets & reloaded " + p.id);
+          showToast("Saved write-only secrets for " + p.id);
           await refresh();
-        } catch (e) { showToast("Save failed: " + e.message, true); }
+        } catch (e) { showToast(e.message, true); }
       };
-      saveRow.appendChild(saveBtn);
-      wrap.appendChild(saveRow);
-      det.appendChild(wrap);
-      card.appendChild(det);
+      wrap.appendChild(sB); det.appendChild(wrap); card.appendChild(det);
     }
 
-    // Plugin-declared unique extension actions (two-layer capability model).
-    if (p.actions && p.actions.length > 0) {
-      const actDet = document.createElement("details");
-      actDet.appendChild(el("summary", "", "Extension Actions (" + p.actions.length + ")"));
-      const actWrap = el("div", "");
-      actWrap.style.marginTop = "8px";
+    if ((p.actions || []).length > 0) {
+      const aDet = document.createElement("details");
+      aDet.appendChild(el("summary", "", "Extension Actions (" + p.actions.length + ")"));
       for (const act of p.actions) {
-        const aCard = el("div", "item");
-        const aTop = el("div", "row");
-        aTop.appendChild(el("strong", "", act.name));
-        if (act.requires_approval) {
-          aTop.appendChild(el("span", "badge warn", "requires approval"));
-        }
-        aCard.appendChild(aTop);
-        if (act.description) aCard.appendChild(el("div", "mono", act.description));
-        const pInp = document.createElement("input");
-        pInp.className = "mono";
-        pInp.value = "{}";
-        pInp.style.marginTop = "6px";
-        aCard.appendChild(pInp);
-        const aRow = el("div", "actions");
-        const runBtn = el("button", act.requires_approval ? "approve" : "primary", act.requires_approval ? "Approve & Invoke" : "Invoke");
-        const outNode = el("div", "mono", "");
-        runBtn.onclick = async () => {
-          let paramsObj = {};
-          try { paramsObj = JSON.parse(pInp.value || "{}"); }
-          catch (e) { showToast("Invalid params JSON: " + e.message, true); return; }
+        const ab = el("div", "ws-row-item"); ab.style.marginTop = "6px";
+        ab.appendChild(el("strong", "", act.name + (act.requires_approval ? " · requires approval" : "")));
+        if (act.description) ab.appendChild(el("div", "mono", act.description));
+        const pi = el("input", "inp mono"); pi.value = "{}"; pi.style.marginTop = "5px"; ab.appendChild(pi);
+        const out = el("div", "mono");
+        const rb = el("button", act.requires_approval ? "btn ok sm" : "btn primary sm", act.requires_approval ? "Approve & Invoke" : "Invoke");
+        rb.style.marginTop = "5px";
+        rb.onclick = async () => {
+          let po = {}; try { po = JSON.parse(pi.value || "{}"); } catch (e) { showToast(e.message, true); return; }
           try {
-            const res = await api("/api/actions/invoke", "POST", {
-              channel: p.channel_id,
-              action: act.name,
-              params: paramsObj,
-              approved: !!act.requires_approval
-            });
-            outNode.textContent = "Result: " + JSON.stringify(res.data);
-            showToast("Invoked " + p.channel_id + "." + act.name);
-          } catch (e) { showToast("Invoke failed: " + e.message, true); }
+            const r = await api("/api/actions/invoke", "POST", { channel: p.channel_id, action: act.name, params: po, approved: !!act.requires_approval });
+            out.textContent = JSON.stringify(r.data);
+          } catch (e) { showToast(e.message, true); }
         };
-        aRow.appendChild(runBtn);
-        aCard.appendChild(aRow);
-        aCard.appendChild(outNode);
-        actWrap.appendChild(aCard);
+        ab.appendChild(rb); ab.appendChild(out); aDet.appendChild(ab);
       }
-      actDet.appendChild(actWrap);
-      card.appendChild(actDet);
+      card.appendChild(aDet);
     }
-
-    root.appendChild(card);
+    inner.appendChild(card);
   }
+
+  ws.appendChild(inner);
+  root.appendChild(ws);
 }
 
-function renderConversations(list) {
-  const root = document.getElementById("conversationsList");
-  root.replaceChildren();
-  const arr = list || [];
-  document.getElementById("cntConversations").textContent = String(arr.length);
-  if (arr.length === 0) {
-    root.appendChild(el("div", "empty", "No conversations yet."));
-    return;
-  }
-  for (const c of arr) {
-    const isSel = selectedConv && selectedConv.channel === c.channel && selectedConv.conversation_id === c.conversation_id;
-    const card = el("div", "item clickable" + (isSel ? " selected" : ""));
-    const top = el("div", "row");
-    top.appendChild(el("strong", "", c.title || c.conversation_id));
-    const badges = el("div", "row");
-    if (c.kind) badges.appendChild(el("span", "badge", c.kind));
-    if (c.unread_count && c.unread_count > 0) badges.appendChild(el("span", "badge warn", c.unread_count + " unread"));
-    top.appendChild(badges);
-    card.appendChild(top);
-    card.appendChild(el("div", "mono", c.channel + " / " + c.conversation_id + (c.message_count ? (" · " + c.message_count + " in ring") : "")));
-    card.onclick = () => {
-      selectedConv = { channel: c.channel, conversation_id: c.conversation_id };
-      historyMessages = null;
-      document.getElementById("compChannel").value = c.channel;
-      document.getElementById("compTarget").value = c.conversation_id;
-      renderConversations(arr);
-      renderMessages(latestState ? latestState.messages : []);
-    };
-    root.appendChild(card);
-  }
+function renderAll() {
+  renderChromeMeta();
+  renderSidebar();
+  renderMain();
+  renderInspector();
 }
-
-function renderContacts(list) {
-  const root = document.getElementById("contactsList");
-  root.replaceChildren();
-  const arr = list || [];
-  if (arr.length === 0) {
-    root.appendChild(el("div", "empty", "No contacts reported by connected plugins."));
-    return;
-  }
-  for (const ct of arr) {
-    const card = el("div", "item clickable");
-    const top = el("div", "row");
-    top.appendChild(el("strong", "", ct.display_name));
-    top.appendChild(el("span", "badge", ct.kind));
-    card.appendChild(top);
-    card.appendChild(el("div", "mono", ct.channel + " · " + ct.contact_id + (ct.handle ? (" (" + ct.handle + ")") : "")));
-    card.onclick = () => {
-      document.getElementById("compChannel").value = ct.channel;
-      document.getElementById("compTarget").value = ct.contact_id;
-      showToast("Selected target " + ct.channel + "/" + ct.contact_id);
-    };
-    root.appendChild(card);
-  }
-}
-
-function renderMessages(list) {
-  const root = document.getElementById("messagesList");
-  root.replaceChildren();
-  const heading = document.getElementById("streamHeading");
-  const histBtn = document.getElementById("loadHistoryBtn");
-  const clearBtn = document.getElementById("clearFilterBtn");
-
-  let msgs = list || [];
-  if (selectedConv) {
-    heading.textContent = "Messages · " + selectedConv.channel + " / " + selectedConv.conversation_id + (historyMessages ? " (On-Demand History)" : " (In-Memory)");
-    histBtn.style.display = "";
-    clearBtn.style.display = "";
-    if (historyMessages) {
-      msgs = historyMessages;
-    } else {
-      msgs = msgs.filter(m => m.envelope.source === selectedConv.channel && m.envelope.conversation_id === selectedConv.conversation_id);
-    }
-  } else {
-    heading.textContent = "In-Memory Messages (Zero Disk Persistence)";
-    histBtn.style.display = "none";
-    clearBtn.style.display = "none";
-  }
-
-  if (msgs.length === 0) {
-    root.appendChild(el("div", "empty", selectedConv ? "No messages in ring buffer yet. Click 'Pull History On-Demand' to fetch recent messages." : "No in-memory messages yet."));
-    return;
-  }
-  for (const msg of msgs.slice().reverse()) {
-    const card = el("div", "item");
-    const env = msg.envelope;
-    card.appendChild(el("div", "mono", "#" + msg.seq + " · " + env.source + "/" + env.conversation_id + " · " + env.message_id + " · " + env.sender_hash));
-    card.appendChild(el("div", "body", msg.text === null ? "[redacted: metadata only]" : msg.text));
-    root.appendChild(card);
-  }
-}
-
-function renderApprovals(list) {
-  const root = document.getElementById("approvalsList");
-  root.replaceChildren();
-  const arr = (list || []).slice().sort((a, b) => {
-    const pa = a.meta.state === "pending" ? 0 : 1;
-    const pb = b.meta.state === "pending" ? 0 : 1;
-    return pa - pb || (b.meta.created_at_ms - a.meta.created_at_ms);
-  });
-  const pendingCount = arr.filter(x => x.meta.state === "pending").length;
-  const cntNode = document.getElementById("cntApprovals");
-  cntNode.textContent = String(pendingCount);
-  cntNode.className = pendingCount > 0 ? "count alert" : "count";
-
-  if (arr.length === 0) {
-    root.appendChild(el("div", "empty", "No outbound send approvals."));
-    return;
-  }
-  for (const item of arr) {
-    const m = item.meta;
-    const card = el("div", m.state === "pending" ? "item highlight" : "item");
-    const top = el("div", "row");
-    top.appendChild(el("strong", "", m.channel + " → " + m.target));
-    top.appendChild(el("span", stateBadgeClass(m.state), m.state));
-    card.appendChild(top);
-    card.appendChild(el("div", "mono", "id=" + m.approval_id + " · by=" + m.requested_by + " · sha256=" + m.body_sha256.slice(0, 12)));
-    if (item.preview) {
-      card.appendChild(el("div", "body", item.preview));
-    }
-    if (m.state === "pending") {
-      const actions = el("div", "actions");
-      const okBtn = el("button", "approve", "Approve & Send");
-      okBtn.onclick = async () => {
-        try {
-          await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", {
-            expected_body_sha256: m.body_sha256
-          });
-          showToast("Approved & sent " + m.approval_id);
-          await refresh();
-        } catch (e) { showToast("Approve failed: " + e.message, true); }
-      };
-      const noBtn = el("button", "reject", "Reject");
-      noBtn.onclick = async () => {
-        try {
-          await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/reject", "POST", {});
-          showToast("Rejected " + m.approval_id);
-          await refresh();
-        } catch (e) { showToast("Reject failed: " + e.message, true); }
-      };
-      actions.appendChild(okBtn);
-      actions.appendChild(noBtn);
-      card.appendChild(actions);
-    }
-    root.appendChild(card);
-  }
-}
-
-function renderSessions(list) {
-  const root = document.getElementById("sessionsList");
-  root.replaceChildren();
-  const arr = list || [];
-  document.getElementById("cntSessions").textContent = String(arr.length);
-  if (arr.length === 0) {
-    root.appendChild(el("div", "empty", "No active Stage 2 sessions."));
-    return;
-  }
-  for (const s of arr) {
-    const card = el("div", "item");
-    const top = el("div", "row");
-    top.appendChild(el("strong", "", s.channel + " / " + s.conversation_id));
-    top.appendChild(el("span", stateBadgeClass(s.state), s.state + " · rev " + s.revision));
-    card.appendChild(top);
-    card.appendChild(el("div", "mono", "id=" + s.session_id + " · assigned=" + (s.assigned_actor_id || "none")));
-
-    if (s.actor_visibility) {
-      const visWrap = el("div", "actions");
-      for (const [actorId, vis] of Object.entries(s.actor_visibility)) {
-        visWrap.appendChild(el("span", "badge accent", actorId + ": " + vis));
-      }
-      card.appendChild(visWrap);
-    }
-    if (s.last_handoff) {
-      card.appendChild(el("div", "mono", "last handoff: " + s.last_handoff.from_actor + " → " + s.last_handoff.to_actor + " (" + s.last_handoff.target_visibility + ")"));
-    }
-
-    if (s.state !== "resolved") {
-      const hRow = el("div", "actions");
-      const toInp = document.createElement("input");
-      toInp.placeholder = "Handoff to actor (e.g. ai-b)";
-      toInp.style.width = "190px";
-      const visSel = document.createElement("select");
-      visSel.style.width = "150px";
-      for (const optVal of ["source_body", "handoff_payload", "metadata"]) {
-        const o = document.createElement("option");
-        o.value = optVal;
-        o.textContent = optVal;
-        visSel.appendChild(o);
-      }
-      const hofBtn = el("button", "primary", "Atomic Handoff");
-      hofBtn.onclick = async () => {
-        if (!toInp.value.trim()) { showToast("Enter target actor id", true); return; }
-        try {
-          await api("/api/sessions/" + encodeURIComponent(s.session_id) + "/handoff", "POST", {
-            to_actor: toInp.value.trim(),
-            target_visibility: visSel.value,
-            expected_revision: s.revision
-          });
-          showToast("Handed off " + s.session_id + " → " + toInp.value.trim());
-          await refresh();
-        } catch (e) { showToast("Handoff failed: " + e.message, true); }
-      };
-      const resBtn = el("button", "reject", "Resolve");
-      resBtn.onclick = async () => {
-        try {
-          await api("/api/sessions/" + encodeURIComponent(s.session_id) + "/resolve", "POST", {});
-          showToast("Resolved " + s.session_id);
-          await refresh();
-        } catch (e) { showToast("Resolve failed: " + e.message, true); }
-      };
-      hRow.appendChild(toInp);
-      hRow.appendChild(visSel);
-      hRow.appendChild(hofBtn);
-      hRow.appendChild(resBtn);
-      card.appendChild(hRow);
-    }
-    root.appendChild(card);
-  }
-}
-
-function renderActors(list) {
-  const root = document.getElementById("actorsList");
-  root.replaceChildren();
-  const arr = list || [];
-  if (arr.length === 0) {
-    root.appendChild(el("span", "empty", "No registered AI actors."));
-    return;
-  }
-  for (const a of arr) {
-    const label = a.actor_id + " [" + (a.capabilities || []).join(",") + "] · "
-      + a.latency_ms + "ms · load " + a.active_steps + "/" + a.max_concurrency
-      + (a.healthy ? " · healthy" : " · offline");
-    root.appendChild(el("span", "actor-chip " + (a.healthy ? "ok" : "err"), label));
-  }
-}
-
-function renderGoals(list) {
-  const root = document.getElementById("goalsList");
-  root.replaceChildren();
-  const arr = list || [];
-  document.getElementById("cntGoals").textContent = String(arr.length);
-  if (arr.length === 0) {
-    root.appendChild(el("div", "empty", "No Stage 3 goals yet."));
-    return;
-  }
-  for (const g of arr) {
-    const card = el("div", "item");
-    const top = el("div", "row");
-    const title = g.goal_id + (g.channel ? (" · " + g.channel + (g.target ? "/" + g.target : "")) : "");
-    top.appendChild(el("strong", "", title));
-    top.appendChild(el("span", stateBadgeClass(g.state), g.state));
-    card.appendChild(top);
-
-    const meta = "dispatches=" + g.total_dispatches + "/" + g.budget.max_steps
-      + " · failures=" + g.total_failures
-      + " · max_retries=" + g.budget.max_retries
-      + " · desc_sha=" + g.description_sha256.slice(0, 12)
-      + (g.session_id ? (" · session=" + g.session_id) : "");
-    card.appendChild(el("div", "mono", meta));
-
-    if (g.state === "circuit_broken" || g.circuit_breaker_reason) {
-      card.appendChild(el("div", "breaker", "Circuit Breaker Tripped: " + (g.circuit_breaker_reason || "budget_exhausted")));
-    }
-
-    const stepsWrap = el("div", "steps");
-    for (const s of (g.steps || [])) {
-      const sNode = el("div", "step " + s.state);
-      const sTop = el("div", "row");
-      const routeText = (s.assigned_actor_id || "unassigned")
-        + (s.selected_channel ? (" via " + s.selected_channel) : "")
-        + (s.selected_target ? (" → " + s.selected_target) : "");
-      sTop.appendChild(el("strong", "", s.step_id + " (" + routeText + ")"));
-      sTop.appendChild(el("span", stateBadgeClass(s.state), s.state + " · try " + s.attempts));
-      sNode.appendChild(sTop);
-
-      const sMetaParts = ["caps=[" + (s.required_capabilities || []).join(",") + "]"];
-      if (s.depends_on && s.depends_on.length > 0) sMetaParts.push("deps=[" + s.depends_on.join(",") + "]");
-      if (s.outbound_delivery) sMetaParts.push("outbound_delivery=true");
-      if (s.handoff_id) sMetaParts.push("handoff=" + s.handoff_id);
-      if (s.approval_id) sMetaParts.push("approval=" + s.approval_id);
-      sNode.appendChild(el("div", "mono", sMetaParts.join(" · ")));
-
-      if (s.last_receipt) {
-        const r = s.last_receipt;
-        sNode.appendChild(el("div", "mono", "receipt " + r.receipt_id + ": " + r.status + " by " + r.actor_id + " (attempt " + r.attempt + ", " + r.output_bytes + "B" + (r.error_code ? (", err=" + r.error_code) : "") + ")"));
-      }
-      stepsWrap.appendChild(sNode);
-    }
-    card.appendChild(stepsWrap);
-
-    if (g.state === "pending" || g.state === "running" || g.state === "awaiting_approval") {
-      const actions = el("div", "actions");
-      if (g.state === "pending" || g.state === "running") {
-        const dispBtn = el("button", "approve", "Dispatch Ready");
-        dispBtn.onclick = async () => {
-          try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/dispatch", "POST", {}); await refresh(); }
-          catch (e) { showToast("Dispatch failed: " + e.message, true); }
-        };
-        actions.appendChild(dispBtn);
-      }
-      const cancelBtn = el("button", "reject", "Cancel Goal");
-      cancelBtn.onclick = async () => {
-        try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/cancel", "POST", {}); await refresh(); }
-        catch (e) { showToast("Cancel failed: " + e.message, true); }
-      };
-      actions.appendChild(cancelBtn);
-      card.appendChild(actions);
-    }
-    root.appendChild(card);
-  }
-}
-
-document.getElementById("composeBtn").onclick = async () => {
-  const channel = document.getElementById("compChannel").value.trim();
-  const target = document.getElementById("compTarget").value.trim();
-  const text = document.getElementById("compText").value;
-  if (!channel || !target || !text) { showToast("Channel, target, and message text are required", true); return; }
-  try {
-    const res = await api("/api/messages/prepare", "POST", { channel, target, text });
-    document.getElementById("compText").value = "";
-    showToast("Staged pending approval " + (res.approval ? res.approval.approval_id : ""));
-    await refresh();
-    switchTab("approvals");
-  } catch (e) { showToast("Prepare send failed: " + e.message, true); }
-};
-
-document.getElementById("contactSearchBtn").onclick = async () => {
-  const q = document.getElementById("contactQuery").value.trim();
-  try {
-    const data = await api("/api/contacts" + (q ? ("?query=" + encodeURIComponent(q)) : ""));
-    renderContacts(data.contacts);
-  } catch (e) { showToast("Contact search failed: " + e.message, true); }
-};
-
-document.getElementById("loadHistoryBtn").onclick = async () => {
-  if (!selectedConv) return;
-  try {
-    const data = await api("/api/history?channel=" + encodeURIComponent(selectedConv.channel) + "&conversation=" + encodeURIComponent(selectedConv.conversation_id) + "&limit=50");
-    historyMessages = data.messages || [];
-    renderMessages(historyMessages);
-    showToast("Fetched " + historyMessages.length + " messages (" + data.source + ")");
-  } catch (e) { showToast("History fetch failed: " + e.message, true); }
-};
-
-document.getElementById("clearFilterBtn").onclick = () => {
-  selectedConv = null;
-  historyMessages = null;
-  if (latestState) {
-    renderConversations(latestState.conversations);
-    renderMessages(latestState.messages);
-  }
-};
-
-document.getElementById("createSessionBtn").onclick = async () => {
-  const channel = document.getElementById("sessChannel").value.trim();
-  const conversation_id = document.getElementById("sessConv").value.trim();
-  const assigned_actor = document.getElementById("sessActor").value.trim() || null;
-  const assigned_visibility = document.getElementById("sessVis").value;
-  if (!channel || !conversation_id) { showToast("Channel and conversation ID are required", true); return; }
-  try {
-    await api("/api/sessions", "POST", { channel, conversation_id, assigned_actor, assigned_visibility });
-    document.getElementById("sessConv").value = "";
-    showToast("Created Stage 2 session");
-    await refresh();
-  } catch (e) { showToast("Create session failed: " + e.message, true); }
-};
-
-document.getElementById("createGoalBtn").onclick = async () => {
-  const description = document.getElementById("goalDesc").value.trim();
-  const channel = document.getElementById("goalChannel").value.trim() || null;
-  const target = document.getElementById("goalTarget").value.trim() || null;
-  let steps;
-  try { steps = JSON.parse(document.getElementById("goalStepsJson").value); }
-  catch (e) { showToast("Invalid Steps JSON: " + e.message, true); return; }
-  if (!description) { showToast("Goal description is required", true); return; }
-  try {
-    await api("/api/goals", "POST", { description, channel, target, steps, auto_dispatch: true });
-    document.getElementById("goalDesc").value = "";
-    showToast("Created & dispatched Stage 3 goal");
-    await refresh();
-  } catch (e) { showToast("Create goal failed: " + e.message, true); }
-};
 
 async function refresh() {
   try {
-    const data = await api("/api/state");
-    latestState = data;
-    const d = data.daemon || {};
-    const dNode = document.getElementById("daemonMeta");
-    if (d.running) {
-      const upSec = Math.floor((d.uptime_ms || 0) / 1000);
-      dNode.textContent = "daemon pid=" + d.pid + " · up " + upSec + "s · " + Math.round((d.rss_kb || 0) / 1024 * 10) / 10 + " MiB";
-      dNode.className = "pill ok";
-    } else {
-      dNode.textContent = "daemon offline";
-      dNode.className = "pill warn";
+    latestState = await api("/api/state");
+    // Auto-select first roster entry on initial load when in Chats view.
+    if (!selectedChat && (latestState.roster || []).length > 0) {
+      selectedChat = {
+        channel_id: latestState.roster[0].channel_id,
+        conversation_id: latestState.roster[0].conversation_id
+      };
     }
-    renderPlugins(data.plugins);
-    renderConversations(data.conversations);
-    if (!document.getElementById("contactQuery").value.trim()) {
-      renderContacts(data.contacts);
-    }
-    renderMessages(data.messages);
-    renderApprovals(data.approvals);
-    renderSessions(data.sessions);
-    renderActors(data.actors);
-    renderGoals(data.goals);
-    document.getElementById("status").textContent = "live · " + new Date().toLocaleTimeString();
+    renderAll();
   } catch (e) {
-    document.getElementById("status").textContent = "error: " + e.message;
+    document.getElementById("daemonMeta").textContent = "sync error";
+    document.getElementById("daemonDot").className = "dot-status err";
   }
 }
 
-document.getElementById("refreshBtn").onclick = refresh;
 refresh();
 setInterval(refresh, 3000);
 </script>

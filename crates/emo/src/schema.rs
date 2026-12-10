@@ -15,7 +15,8 @@ pub fn build_schema() -> Value {
             "local_ipc_only": "All clients (`emo`, `emo mcp`, `emo batch`, `emo rpc`, `emo ui`) communicate strictly over local Unix-domain socket IPC; never direct channel APIs or public listeners.",
             "zero_disk_body": "Message bodies, goal descriptions, step inputs/outputs, and handoff notes stay in RAM only (Zeroizing) and are NEVER written to facts.db, logs, or temp files.",
             "human_approval_required": "AI actors may stage outbound sends via `prepare_send` or `report_step_receipt`, but only the human owner (`emo approve <id>` or `emo ui`) may approve and send.",
-            "server_side_actor_enforcement": "Every IPC request carries an actor enforced daemon-side. `emo rpc` and `emo batch --actor <id>` always run as `ActorKind::Agent` and cannot impersonate `human`, bypass visibility redaction, or self-approve sends."
+            "server_side_actor_enforcement": "Every IPC request carries an actor enforced daemon-side. `emo rpc` and `emo batch --actor <id>` always run as `ActorKind::Agent` and cannot impersonate `human`, bypass visibility redaction, or self-approve sends.",
+            "auto_surface_on_ai_takeover": "Whenever ANY AI takes over or is assigned to an uncurated conversation (`takeover_conversation`, `create_session`, `assign_session`, `handoff_session`, or `dispatch_goal`), `emo-daemon` immediately surfaces it in the managed roster (`source = ai_takeover`) with its source-channel badge — zero shadow AI takeovers."
         },
         "exit_codes": {
             "0": "success",
@@ -299,6 +300,52 @@ fn ipc_core_command_schemas() -> Value {
             }
         },
         {
+            "cmd": "list_roster",
+            "actor_requirement": "any",
+            "description": "List managed emo platform roster entries (owner-curated + auto-surfaced AI takeovers) with source-channel badges.",
+            "fields": {
+                "channel": { "type": "string", "optional": true },
+                "group_tag": { "type": "string", "optional": true },
+                "ai_only": { "type": "boolean", "optional": true, "default": false }
+            }
+        },
+        {
+            "cmd": "pin_roster_entry",
+            "actor_requirement": "human_only",
+            "description": "Curate (pin) a friend, group, or friend-group into the managed emo roster with its source-channel badge.",
+            "fields": {
+                "channel": { "type": "string", "required": true },
+                "conversation_id": { "type": "string", "required": true },
+                "title": { "type": "string", "optional": true },
+                "kind": { "type": "string", "enum": ["direct", "group", "channel"], "optional": true },
+                "owner_name": { "type": "string", "optional": true },
+                "group_tag": { "type": "string", "optional": true }
+            }
+        },
+        {
+            "cmd": "unpin_roster_entry",
+            "actor_requirement": "human_only",
+            "description": "Remove a curated entry from the roster (remains surfaced if an AI takeover session is currently active).",
+            "fields": {
+                "channel": { "type": "string", "required": true },
+                "conversation_id": { "type": "string", "required": true }
+            }
+        },
+        {
+            "cmd": "takeover_conversation",
+            "actor_requirement": "any (agents take over for themselves; human specifies actor_id)",
+            "description": "Take over a conversation (curated or uncurated) as an AI actor; immediately auto-surfaces uncurated chats into the managed roster with their source-channel badge.",
+            "fields": {
+                "channel": { "type": "string", "required": true },
+                "conversation_id": { "type": "string", "required": true },
+                "title": { "type": "string", "optional": true },
+                "kind": { "type": "string", "enum": ["direct", "group", "channel"], "optional": true },
+                "owner_name": { "type": "string", "optional": true },
+                "actor_id": { "type": "string", "optional": true },
+                "visibility": { "type": "string", "enum": ["source_body", "handoff_payload", "metadata"], "optional": true }
+            }
+        },
+        {
             "cmd": "list_plugins",
             "actor_requirement": "any",
             "description": "List installed and running out-of-process channel plugins.",
@@ -573,6 +620,10 @@ mod tests {
             "assign_session",
             "handoff_session",
             "resolve_session",
+            "list_roster",
+            "pin_roster_entry",
+            "unpin_roster_entry",
+            "takeover_conversation",
             "list_plugins",
             "reload_plugins",
             "enable_plugin",

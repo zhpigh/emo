@@ -3,12 +3,12 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use emo_core::{
-    ApprovalEngine, CollabEngine, DispatchEngine, DispatchOutcome, RingBuffer, constant_time_eq,
-    generate_hex_token, now_unix_ms,
+    ApprovalEngine, CollabEngine, DispatchEngine, DispatchOutcome, RingBuffer, RosterEngine,
+    RosterSyncOutcome, UnpinOutcome, constant_time_eq, generate_hex_token, now_unix_ms,
 };
 use emo_proto::{
-    ActorKind, DeliveryStatus, IpcCommand, IpcRequest, IpcResponse, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION,
+    ActorKind, ChannelStatus, DeliveryStatus, IpcCommand, IpcRequest, IpcResponse, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION, RosterSource, SessionState,
 };
 use emo_store::FactStore;
 use fs2::FileExt;
@@ -33,11 +33,18 @@ struct CoreState {
     ring: RingBuffer,
     approvals: ApprovalEngine,
     collab: CollabEngine,
+    roster: RosterEngine,
     dispatch: DispatchEngine,
     store: FactStore,
 }
 
-fn persist_dispatch_outcome(store: &FactStore, outcome: &DispatchOutcome) {
+fn persist_dispatch_outcome(
+    store: &FactStore,
+    roster: &mut RosterEngine,
+    channels: &[ChannelStatus],
+    outcome: &DispatchOutcome,
+    now_ms: i64,
+) {
     if let Err(err) = store.upsert_goal(&outcome.goal) {
         tracing::warn!(error = %err, "failed to persist goal metadata");
     }
@@ -53,6 +60,30 @@ fn persist_dispatch_outcome(store: &FactStore, outcome: &DispatchOutcome) {
     }
     for session in &outcome.created_or_updated_sessions {
         let _ = store.upsert_session(session);
+        // HARD INVARIANT: any Stage 3 dispatch assigning an AI actor to a conversation
+        // MUST auto-surface that conversation in the managed roster with its channel badge.
+        if session.state != SessionState::Resolved
+            && let Some(ref actor_id) = session.assigned_actor_id
+            && !actor_id.eq_ignore_ascii_case("human")
+        {
+            let display_name = channels
+                .iter()
+                .find(|c| c.channel_id == session.channel)
+                .map(|c| c.display_name.as_str())
+                .unwrap_or(&session.channel);
+            if let Ok(entry) = roster.surface_ai_takeover(
+                &session.channel,
+                display_name,
+                &session.conversation_id,
+                None,
+                None,
+                None,
+                actor_id,
+                now_ms,
+            ) {
+                let _ = store.upsert_roster_entry(&entry);
+            }
+        }
     }
     for handoff in &outcome.recorded_handoffs {
         let _ = store.record_handoff(handoff);
@@ -138,10 +169,17 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
         fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))?;
     }
 
+    let mut roster = RosterEngine::new();
+    match store.load_roster_entries() {
+        Ok(entries) => roster.load(entries),
+        Err(err) => tracing::warn!(error = %err, "failed to load persisted roster_facts"),
+    }
+
     let core = Arc::new(StdMutex::new(CoreState {
         ring: RingBuffer::default(),
         approvals: ApprovalEngine::new(),
         collab: CollabEngine::new(),
+        roster,
         dispatch: DispatchEngine::new(),
         store,
     }));
@@ -351,13 +389,21 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
         IpcCommand::Doctor => {
             let channels = rt.plugins.list_channels().await.unwrap_or_default();
             let now_ms = now_unix_ms();
-            let (ring_len, latest_seq, facts_count, goal_facts_count, actor_count) = {
+            let (
+                ring_len,
+                latest_seq,
+                facts_count,
+                goal_facts_count,
+                roster_facts_count,
+                actor_count,
+            ) = {
                 let guard = rt.core.lock().expect("core lock poisoned");
                 (
                     guard.ring.len(),
                     guard.ring.latest_seq(),
                     guard.store.count_task_facts().unwrap_or(0),
                     guard.store.count_goal_facts().unwrap_or(0),
+                    guard.store.count_roster_facts().unwrap_or(0),
                     guard.dispatch.list_actors(now_ms).len(),
                 )
             };
@@ -372,6 +418,7 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     "latest_seq": latest_seq,
                     "persisted_fact_rows": facts_count,
                     "persisted_goal_rows": goal_facts_count,
+                    "persisted_roster_rows": roster_facts_count,
                     "registered_actors": actor_count,
                     "channels": channels,
                 }),
@@ -758,7 +805,14 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                         )
                     };
                     if let Some(ref outcome) = goal_closure {
-                        persist_dispatch_outcome(&guard.store, outcome);
+                        let CoreState { store, roster, .. } = &mut *guard;
+                        persist_dispatch_outcome(
+                            store,
+                            roster,
+                            &channels,
+                            outcome,
+                            sent.timestamp_ms,
+                        );
                     }
                     IpcResponse::ok(
                         req_id,
@@ -806,7 +860,8 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                         dispatch.on_approval_resolved(&approval_id, false, &[], collab, now_ms)
                     };
                     if let Some(ref outcome) = goal_closure {
-                        persist_dispatch_outcome(&guard.store, outcome);
+                        let CoreState { store, roster, .. } = &mut *guard;
+                        persist_dispatch_outcome(store, roster, &[], outcome, now_ms);
                     }
                     IpcResponse::ok(
                         req_id,
@@ -832,6 +887,8 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     "only the human owner may create collaboration sessions",
                 );
             }
+            let display_name = rt.plugins.resolve_channel_display_name(&channel).await;
+            let now_ms = now_unix_ms();
             let mut guard = rt.core.lock().expect("core lock poisoned");
             match guard.collab.create_session(
                 &req.actor,
@@ -839,10 +896,25 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                 &conversation_id,
                 assigned_actor,
                 assigned_visibility,
-                now_unix_ms(),
+                now_ms,
             ) {
                 Ok(session) => {
                     let _ = guard.store.upsert_session(&session);
+                    if let Some(ref actor_id) = session.assigned_actor_id
+                        && !actor_id.eq_ignore_ascii_case("human")
+                        && let Ok(entry) = guard.roster.surface_ai_takeover(
+                            &session.channel,
+                            &display_name,
+                            &session.conversation_id,
+                            None,
+                            None,
+                            None,
+                            actor_id,
+                            now_ms,
+                        )
+                    {
+                        let _ = guard.store.upsert_roster_entry(&entry);
+                    }
                     IpcResponse::ok(req_id, json!({ "session": session }))
                 }
                 Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
@@ -858,16 +930,46 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             actor_id,
             visibility,
         } => {
-            let mut guard = rt.core.lock().expect("core lock poisoned");
-            match guard.collab.assign_session(
-                &req.actor,
-                &session_id,
-                &actor_id,
-                visibility,
-                now_unix_ms(),
-            ) {
+            let now_ms = now_unix_ms();
+            let result = {
+                let mut guard = rt.core.lock().expect("core lock poisoned");
+                match guard.collab.assign_session(
+                    &req.actor,
+                    &session_id,
+                    &actor_id,
+                    visibility,
+                    now_ms,
+                ) {
+                    Ok(session) => {
+                        let _ = guard.store.upsert_session(&session);
+                        Ok(session)
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            match result {
                 Ok(session) => {
-                    let _ = guard.store.upsert_session(&session);
+                    if let Some(ref assigned) = session.assigned_actor_id
+                        && !assigned.eq_ignore_ascii_case("human")
+                    {
+                        let display_name = rt
+                            .plugins
+                            .resolve_channel_display_name(&session.channel)
+                            .await;
+                        let mut guard = rt.core.lock().expect("core lock poisoned");
+                        if let Ok(entry) = guard.roster.surface_ai_takeover(
+                            &session.channel,
+                            &display_name,
+                            &session.conversation_id,
+                            None,
+                            None,
+                            None,
+                            assigned,
+                            now_ms,
+                        ) {
+                            let _ = guard.store.upsert_roster_entry(&entry);
+                        }
+                    }
                     IpcResponse::ok(req_id, json!({ "session": session }))
                 }
                 Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
@@ -880,33 +982,245 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             expected_revision,
             note,
         } => {
-            let mut guard = rt.core.lock().expect("core lock poisoned");
-            match guard.collab.handoff_session(
-                &req.actor,
-                &session_id,
-                &to_actor,
-                target_visibility,
-                expected_revision,
-                note,
-                now_unix_ms(),
-            ) {
+            let now_ms = now_unix_ms();
+            let result = {
+                let mut guard = rt.core.lock().expect("core lock poisoned");
+                match guard.collab.handoff_session(
+                    &req.actor,
+                    &session_id,
+                    &to_actor,
+                    target_visibility,
+                    expected_revision,
+                    note,
+                    now_ms,
+                ) {
+                    Ok((session, handoff)) => {
+                        let _ = guard.store.upsert_session(&session);
+                        let _ = guard.store.record_handoff(&handoff);
+                        Ok((session, handoff))
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            match result {
                 Ok((session, handoff)) => {
-                    let _ = guard.store.upsert_session(&session);
-                    let _ = guard.store.record_handoff(&handoff);
+                    if let Some(ref assigned) = session.assigned_actor_id
+                        && !assigned.eq_ignore_ascii_case("human")
+                    {
+                        let display_name = rt
+                            .plugins
+                            .resolve_channel_display_name(&session.channel)
+                            .await;
+                        let mut guard = rt.core.lock().expect("core lock poisoned");
+                        if let Ok(entry) = guard.roster.surface_ai_takeover(
+                            &session.channel,
+                            &display_name,
+                            &session.conversation_id,
+                            None,
+                            None,
+                            None,
+                            assigned,
+                            now_ms,
+                        ) {
+                            let _ = guard.store.upsert_roster_entry(&entry);
+                        }
+                    }
                     IpcResponse::ok(req_id, json!({ "session": session, "handoff": handoff }))
                 }
                 Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
             }
         }
         IpcCommand::ResolveSession { session_id } => {
+            let now_ms = now_unix_ms();
             let mut guard = rt.core.lock().expect("core lock poisoned");
             match guard
                 .collab
-                .resolve_session(&req.actor, &session_id, now_unix_ms())
+                .resolve_session(&req.actor, &session_id, now_ms)
             {
                 Ok(session) => {
                     let _ = guard.store.upsert_session(&session);
+                    let remaining_actor = guard
+                        .collab
+                        .active_ai_actor_for(&session.channel, &session.conversation_id);
+                    if let Some(sync_res) = guard.roster.sync_active_actor(
+                        &session.channel,
+                        &session.conversation_id,
+                        remaining_actor,
+                        now_ms,
+                    ) {
+                        match sync_res {
+                            RosterSyncOutcome::Updated(entry) => {
+                                let _ = guard.store.upsert_roster_entry(&entry);
+                            }
+                            RosterSyncOutcome::Removed => {
+                                let _ = guard.store.delete_roster_entry(
+                                    &session.channel,
+                                    &session.conversation_id,
+                                );
+                            }
+                        }
+                    }
                     IpcResponse::ok(req_id, json!({ "session": session }))
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::ListRoster {
+            channel,
+            group_tag,
+            ai_only,
+        } => {
+            let channels = rt.plugins.list_channels().await.unwrap_or_default();
+            let mut entries = {
+                let guard = rt.core.lock().expect("core lock poisoned");
+                guard
+                    .roster
+                    .list(channel.as_deref(), group_tag.as_deref(), ai_only)
+            };
+            // Keep channel display names fresh from installed/running plugin manifests.
+            for entry in &mut entries {
+                if let Some(ch) = channels.iter().find(|c| c.channel_id == entry.channel_id) {
+                    entry.channel_display_name = ch.display_name.clone();
+                }
+            }
+            IpcResponse::ok(req_id, json!({ "roster": entries }))
+        }
+        IpcCommand::PinRosterEntry {
+            channel,
+            conversation_id,
+            title,
+            kind,
+            owner_name,
+            group_tag,
+        } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may curate/pin roster entries",
+                );
+            }
+            let display_name = rt.plugins.resolve_channel_display_name(&channel).await;
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            match guard.roster.pin_entry(
+                &channel,
+                &display_name,
+                &conversation_id,
+                title,
+                kind,
+                owner_name,
+                group_tag,
+                now_ms,
+            ) {
+                Ok(entry) => {
+                    if let Err(err) = guard.store.upsert_roster_entry(&entry) {
+                        tracing::warn!(error = %err, "failed to persist roster entry");
+                    }
+                    IpcResponse::ok(req_id, json!({ "entry": entry }))
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::UnpinRosterEntry {
+            channel,
+            conversation_id,
+        } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may unpin roster entries",
+                );
+            }
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            match guard.roster.unpin_entry(&channel, &conversation_id, now_ms) {
+                Ok(UnpinOutcome::Removed) => {
+                    let _ = guard.store.delete_roster_entry(&channel, &conversation_id);
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "removed": true,
+                            "still_surfaced": false,
+                            "channel": channel,
+                            "conversation_id": conversation_id,
+                        }),
+                    )
+                }
+                Ok(UnpinOutcome::NotFound) => IpcResponse::ok(
+                    req_id,
+                    json!({
+                        "removed": false,
+                        "still_surfaced": false,
+                        "channel": channel,
+                        "conversation_id": conversation_id,
+                    }),
+                ),
+                Ok(UnpinOutcome::KeptForActiveAi(entry)) => {
+                    let _ = guard.store.upsert_roster_entry(&entry);
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "removed": false,
+                            "still_surfaced": true,
+                            "reason": "active_ai_takeover",
+                            "entry": entry,
+                        }),
+                    )
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::TakeoverConversation {
+            channel,
+            conversation_id,
+            title,
+            kind,
+            owner_name,
+            actor_id,
+            visibility,
+        } => {
+            let display_name = rt.plugins.resolve_channel_display_name(&channel).await;
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            let session_res = guard.collab.takeover_conversation(
+                &req.actor,
+                &channel,
+                &conversation_id,
+                actor_id,
+                visibility,
+                now_ms,
+            );
+            match session_res {
+                Ok((session, active_actor)) => {
+                    let _ = guard.store.upsert_session(&session);
+                    match guard.roster.surface_ai_takeover(
+                        &session.channel,
+                        &display_name,
+                        &session.conversation_id,
+                        title,
+                        kind,
+                        owner_name,
+                        &active_actor,
+                        now_ms,
+                    ) {
+                        Ok(entry) => {
+                            if let Err(err) = guard.store.upsert_roster_entry(&entry) {
+                                tracing::warn!(error = %err, "failed to persist auto-surfaced roster entry");
+                            }
+                            let auto_surfaced = entry.source == RosterSource::AiTakeover;
+                            IpcResponse::ok(
+                                req_id,
+                                json!({
+                                    "session": session,
+                                    "roster_entry": entry,
+                                    "auto_surfaced": auto_surfaced,
+                                }),
+                            )
+                        }
+                        Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+                    }
                 }
                 Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
             }
@@ -1227,7 +1541,8 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             };
             match dispatch_res {
                 Ok(outcome) => {
-                    persist_dispatch_outcome(&guard.store, &outcome);
+                    let CoreState { store, roster, .. } = &mut *guard;
+                    persist_dispatch_outcome(store, roster, &channels, &outcome, now_ms);
                     IpcResponse::ok(
                         req_id,
                         json!({
@@ -1285,7 +1600,8 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             };
             match res {
                 Ok(outcome) => {
-                    persist_dispatch_outcome(&guard.store, &outcome);
+                    let CoreState { store, roster, .. } = &mut *guard;
+                    persist_dispatch_outcome(store, roster, &channels, &outcome, now_ms);
                     IpcResponse::ok(
                         req_id,
                         json!({
@@ -1373,7 +1689,8 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             };
             match res {
                 Ok(outcome) => {
-                    persist_dispatch_outcome(&guard.store, &outcome);
+                    let CoreState { store, roster, .. } = &mut *guard;
+                    persist_dispatch_outcome(store, roster, &channels, &outcome, now_ms);
                     IpcResponse::ok(
                         req_id,
                         json!({

@@ -7,8 +7,8 @@ use std::path::Path;
 
 use emo_proto::{
     ApprovalMetadata, ApprovalState, DeliveryStatus, Direction, Envelope, Goal, GoalState,
-    GoalStep, Handoff, MessageKind, ReceiptStatus, Session, SessionState, StepReceipt, StepState,
-    Visibility,
+    GoalStep, Handoff, MessageKind, PluginConversationKind, ReceiptStatus, RosterEntry,
+    RosterSource, Session, SessionState, StepReceipt, StepState, Visibility,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -139,6 +139,21 @@ pub const STEP_RECEIPT_FACT_COLUMNS: &[&str] = &[
     "recorded_at_ms",
 ];
 
+/// Allowlisted columns for `roster_facts` (strictly metadata, zero message bodies).
+pub const ROSTER_FACT_COLUMNS: &[&str] = &[
+    "channel_id",
+    "channel_display_name",
+    "conversation_id",
+    "title",
+    "kind",
+    "owner_name",
+    "group_tag",
+    "source",
+    "active_actor_id",
+    "pinned",
+    "updated_at_ms",
+];
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -253,6 +268,21 @@ CREATE TABLE IF NOT EXISTS step_receipt_facts (
     output_bytes INTEGER NOT NULL,
     error_code TEXT,
     recorded_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS roster_facts (
+    channel_id TEXT NOT NULL,
+    channel_display_name TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    owner_name TEXT,
+    group_tag TEXT,
+    source TEXT NOT NULL,
+    active_actor_id TEXT,
+    pinned INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, conversation_id)
 );
 "#;
 
@@ -582,6 +612,88 @@ impl FactStore {
         Ok(count)
     }
 
+    pub fn upsert_roster_entry(&self, entry: &RosterEntry) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO roster_facts
+             (channel_id, channel_display_name, conversation_id, title, kind, owner_name,
+              group_tag, source, active_actor_id, pinned, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(channel_id, conversation_id) DO UPDATE SET
+              channel_display_name = excluded.channel_display_name,
+              title = excluded.title,
+              kind = excluded.kind,
+              owner_name = excluded.owner_name,
+              group_tag = excluded.group_tag,
+              source = excluded.source,
+              active_actor_id = excluded.active_actor_id,
+              pinned = excluded.pinned,
+              updated_at_ms = excluded.updated_at_ms",
+            params![
+                entry.channel_id,
+                entry.channel_display_name,
+                entry.conversation_id,
+                entry.title,
+                conv_kind_str(entry.kind),
+                entry.owner_name,
+                entry.group_tag,
+                roster_source_str(entry.source),
+                entry.active_actor_id,
+                i64::from(entry.pinned),
+                entry.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_roster_entry(
+        &self,
+        channel_id: &str,
+        conversation_id: &str,
+    ) -> StoreResult<bool> {
+        let affected = self.conn.execute(
+            "DELETE FROM roster_facts WHERE channel_id = ?1 AND conversation_id = ?2",
+            params![channel_id, conversation_id],
+        )?;
+        Ok(affected > 0)
+    }
+
+    pub fn load_roster_entries(&self) -> StoreResult<Vec<RosterEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT channel_id, channel_display_name, conversation_id, title, kind, owner_name,
+                    group_tag, source, active_actor_id, pinned, updated_at_ms
+             FROM roster_facts
+             ORDER BY updated_at_ms DESC, channel_id ASC, conversation_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                let kind_raw: String = row.get(4)?;
+                let source_raw: String = row.get(7)?;
+                let pinned_int: i64 = row.get(9)?;
+                Ok(RosterEntry {
+                    channel_id: row.get(0)?,
+                    channel_display_name: row.get(1)?,
+                    conversation_id: row.get(2)?,
+                    title: row.get(3)?,
+                    kind: parse_conv_kind(&kind_raw),
+                    owner_name: row.get(5)?,
+                    group_tag: row.get(6)?,
+                    source: parse_roster_source(&source_raw),
+                    active_actor_id: row.get(8)?,
+                    pinned: pinned_int != 0,
+                    updated_at_ms: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn count_roster_facts(&self) -> StoreResult<i64> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM roster_facts", [], |row| row.get(0))?;
+        Ok(count)
+    }
+
     pub fn get_approval_state(&self, approval_id: &str) -> StoreResult<Option<String>> {
         let state = self
             .conn
@@ -697,5 +809,35 @@ fn receipt_status_str(s: ReceiptStatus) -> &'static str {
     match s {
         ReceiptStatus::Completed => "completed",
         ReceiptStatus::Failed => "failed",
+    }
+}
+
+fn conv_kind_str(k: PluginConversationKind) -> &'static str {
+    match k {
+        PluginConversationKind::Direct => "direct",
+        PluginConversationKind::Group => "group",
+        PluginConversationKind::Channel => "channel",
+    }
+}
+
+fn parse_conv_kind(s: &str) -> PluginConversationKind {
+    match s {
+        "group" => PluginConversationKind::Group,
+        "channel" => PluginConversationKind::Channel,
+        _ => PluginConversationKind::Direct,
+    }
+}
+
+fn roster_source_str(s: RosterSource) -> &'static str {
+    match s {
+        RosterSource::OwnerCurated => "owner_curated",
+        RosterSource::AiTakeover => "ai_takeover",
+    }
+}
+
+fn parse_roster_source(s: &str) -> RosterSource {
+    match s {
+        "ai_takeover" => RosterSource::AiTakeover,
+        _ => RosterSource::OwnerCurated,
     }
 }

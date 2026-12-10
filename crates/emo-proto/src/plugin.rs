@@ -63,10 +63,48 @@ impl PluginManifest {
             validate_env_var_name(env_name)?;
         }
         for action in &self.actions {
-            validate_slug("action.name", &action.name)?;
+            validate_action_name("action.name", &action.name)?;
         }
         Ok(())
     }
+}
+
+fn validate_action_name(field: &str, value: &str) -> Result<(), ProtoError> {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return Err(ProtoError::InvalidManifest(format!(
+            "{field} length must be 1..=64"
+        )));
+    }
+    if bytes.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        return Err(ProtoError::InvalidManifest(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    if !matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9') {
+        return Err(ProtoError::InvalidManifest(format!(
+            "{field} must start with [a-z0-9]"
+        )));
+    }
+    if bytes.last() == Some(&b'.') {
+        return Err(ProtoError::InvalidManifest(format!(
+            "{field} must not end with '.'"
+        )));
+    }
+    if value.contains("..") {
+        return Err(ProtoError::InvalidManifest(format!(
+            "{field} must not contain '..'"
+        )));
+    }
+    if !bytes
+        .iter()
+        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_'))
+    {
+        return Err(ProtoError::InvalidManifest(format!(
+            "{field} contains invalid characters (allowed: [a-z0-9._-])"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_slug(field: &str, value: &str) -> Result<(), ProtoError> {

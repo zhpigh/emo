@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use emo_core::{constant_time_eq, generate_hex_token};
 use emo_daemon::{EmoHome, IpcClient};
-use emo_proto::{Actor, GoalBudget, GoalStepSpec, IpcCommand, Visibility};
+use emo_proto::{Actor, GoalBudget, GoalStepSpec, IpcCommand, PluginConversationKind, Visibility};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -205,6 +205,15 @@ async fn handle_http(
                 .await
                 .map(|v| v["actors"].clone())
                 .unwrap_or_else(|_| json!([]));
+            let roster = client
+                .call(IpcCommand::ListRoster {
+                    channel: None,
+                    group_tag: None,
+                    ai_only: false,
+                })
+                .await
+                .map(|v| v["roster"].clone())
+                .unwrap_or_else(|_| json!([]));
             write_json(
                 &mut write_half,
                 200,
@@ -218,8 +227,190 @@ async fn handle_http(
                     "sessions": sessions,
                     "approvals": approvals,
                     "goals": goals,
-                    "actors": actors
+                    "actors": actors,
+                    "roster": roster
                 }),
+            )
+            .await
+        }
+
+        // ---- Managed Platform Roster & AI Takeover ----
+        ("GET", "/api/roster") => {
+            let channel = query_params
+                .get("channel")
+                .cloned()
+                .filter(|s| !s.is_empty());
+            let group_tag = query_params
+                .get("group_tag")
+                .cloned()
+                .filter(|s| !s.is_empty());
+            let ai_only = query_params
+                .get("ai_only")
+                .is_some_and(|v| v == "true" || v == "1");
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::ListRoster {
+                    channel,
+                    group_tag,
+                    ai_only,
+                },
+            )
+            .await
+        }
+        ("POST", "/api/roster/pin") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(channel) = req_body
+                .get("channel")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing channel"}))
+                    .await;
+            };
+            let Some(conversation_id) = req_body
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(
+                    &mut write_half,
+                    400,
+                    &json!({"error": "missing conversation_id"}),
+                )
+                .await;
+            };
+            let title = req_body
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned);
+            let kind = parse_conversation_kind(req_body.get("kind").and_then(Value::as_str));
+            let owner_name = req_body
+                .get("owner_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned);
+            let group_tag = req_body
+                .get("group_tag")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned);
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::PinRosterEntry {
+                    channel: channel.to_string(),
+                    conversation_id: conversation_id.to_string(),
+                    title,
+                    kind,
+                    owner_name,
+                    group_tag,
+                },
+            )
+            .await
+        }
+        ("POST", "/api/roster/unpin") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(channel) = req_body
+                .get("channel")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing channel"}))
+                    .await;
+            };
+            let Some(conversation_id) = req_body
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(
+                    &mut write_half,
+                    400,
+                    &json!({"error": "missing conversation_id"}),
+                )
+                .await;
+            };
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::UnpinRosterEntry {
+                    channel: channel.to_string(),
+                    conversation_id: conversation_id.to_string(),
+                },
+            )
+            .await
+        }
+        ("POST", "/api/roster/takeover") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(channel) = req_body
+                .get("channel")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(&mut write_half, 400, &json!({"error": "missing channel"}))
+                    .await;
+            };
+            let Some(conversation_id) = req_body
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return write_json(
+                    &mut write_half,
+                    400,
+                    &json!({"error": "missing conversation_id"}),
+                )
+                .await;
+            };
+            let title = req_body
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned);
+            let kind = parse_conversation_kind(req_body.get("kind").and_then(Value::as_str));
+            let owner_name = req_body
+                .get("owner_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned);
+            let actor_id = req_body
+                .get("actor_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned);
+            let visibility = parse_visibility(req_body.get("visibility").and_then(Value::as_str));
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::TakeoverConversation {
+                    channel: channel.to_string(),
+                    conversation_id: conversation_id.to_string(),
+                    title,
+                    kind,
+                    owner_name,
+                    actor_id,
+                    visibility,
+                },
             )
             .await
         }
@@ -786,6 +977,15 @@ fn parse_visibility(raw: Option<&str>) -> Option<Visibility> {
         Some("source_body") => Some(Visibility::SourceBody),
         Some("handoff_payload") => Some(Visibility::HandoffPayload),
         Some("metadata") => Some(Visibility::Metadata),
+        _ => None,
+    }
+}
+
+fn parse_conversation_kind(raw: Option<&str>) -> Option<PluginConversationKind> {
+    match raw {
+        Some("direct") => Some(PluginConversationKind::Direct),
+        Some("group") => Some(PluginConversationKind::Group),
+        Some("channel") => Some(PluginConversationKind::Channel),
         _ => None,
     }
 }

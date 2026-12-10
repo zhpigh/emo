@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::PluginConversationKind;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActorKind {
@@ -82,4 +84,32 @@ pub struct Handoff {
     pub created_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at_ms: Option<i64>,
+}
+
+/// Origin of a conversation entry in the managed emo platform roster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RosterSource {
+    OwnerCurated,
+    AiTakeover,
+}
+
+/// Metadata-only entry in the managed emo platform roster.
+/// Strictly zero message bodies — carries only routing, display, curation, and AI takeover state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RosterEntry {
+    pub channel_id: String,
+    pub channel_display_name: String,
+    pub conversation_id: String,
+    pub title: String,
+    pub kind: PluginConversationKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_tag: Option<String>,
+    pub source: RosterSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_actor_id: Option<String>,
+    pub pinned: bool,
+    pub updated_at_ms: i64,
 }

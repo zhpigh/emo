@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use emo_proto::{
     ApprovalMetadata, ApprovalState, DeliveryStatus, Envelope, Goal, GoalBudget, GoalState,
-    GoalStep, Handoff, MessageKind, ReceiptStatus, Session, SessionState, StepReceipt, StepState,
-    Visibility,
+    GoalStep, Handoff, MessageKind, PluginConversationKind, ReceiptStatus, RosterEntry,
+    RosterSource, Session, SessionState, StepReceipt, StepState, Visibility,
 };
 use emo_store::{
     APPROVAL_FACT_COLUMNS, FactStore, GOAL_FACT_COLUMNS, GOAL_STEP_FACT_COLUMNS,
-    HANDOFF_FACT_COLUMNS, SESSION_FACT_COLUMNS, STEP_RECEIPT_FACT_COLUMNS, TASK_FACT_COLUMNS,
+    HANDOFF_FACT_COLUMNS, ROSTER_FACT_COLUMNS, SESSION_FACT_COLUMNS, STEP_RECEIPT_FACT_COLUMNS,
+    TASK_FACT_COLUMNS,
 };
 
 #[test]
@@ -28,6 +29,10 @@ fn persisted_schema_matches_exact_metadata_only_allowlist() {
         (
             "handoff_facts",
             HANDOFF_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "roster_facts",
+            ROSTER_FACT_COLUMNS.iter().copied().collect(),
         ),
         (
             "session_facts",
@@ -105,6 +110,7 @@ fn proto_metadata_structs_have_no_body_fields() {
         ),
         ("Session", include_str!("../../emo-proto/src/collab.rs")),
         ("Handoff", include_str!("../../emo-proto/src/collab.rs")),
+        ("RosterEntry", include_str!("../../emo-proto/src/collab.rs")),
         ("Goal", include_str!("../../emo-proto/src/dispatch.rs")),
         ("GoalStep", include_str!("../../emo-proto/src/dispatch.rs")),
         (
@@ -286,6 +292,23 @@ fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
         };
         store.upsert_goal(&goal).unwrap();
         store.record_step_receipt(&receipt).unwrap();
+
+        let roster_entry = RosterEntry {
+            channel_id: "loopback".into(),
+            channel_display_name: "Loopback".into(),
+            conversation_id: "conv_1".into(),
+            title: "Project Group".into(),
+            kind: PluginConversationKind::Group,
+            owner_name: Some("Alice".into()),
+            group_tag: Some("work".into()),
+            source: RosterSource::AiTakeover,
+            active_actor_id: Some("ai-b".into()),
+            pinned: false,
+            updated_at_ms: 1_700_000_002_500,
+        };
+        store.upsert_roster_entry(&roster_entry).unwrap();
+        let loaded = store.load_roster_entries().unwrap();
+        assert_eq!(loaded, vec![roster_entry]);
         store.checkpoint_truncate().unwrap();
     }
 

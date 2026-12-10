@@ -8,6 +8,7 @@ pub mod approval;
 pub mod collab;
 pub mod dispatch;
 pub mod ring;
+pub mod roster;
 pub mod security;
 
 pub use approval::{
@@ -19,6 +20,7 @@ pub use dispatch::{
     DispatchOutcome, MAX_ACTOR_TTL_MS, MAX_GOAL_STEPS, RouteDecision,
 };
 pub use ring::{DEFAULT_MAX_BYTES, DEFAULT_MAX_MESSAGES, RingBuffer, RingEntry};
+pub use roster::{RosterEngine, RosterSyncOutcome, UnpinOutcome};
 pub use security::{
     canonical_target, constant_time_eq, generate_hex_token, now_unix_ms, sha256_hex,
 };
