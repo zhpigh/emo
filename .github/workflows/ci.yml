@@ -85,24 +85,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Prove the event base and synthetic merge identities before checkout
+      - name: Prove the event identities before checkout
         env:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_CANDIDATE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          [[ "$EVENT_NAME" == pull_request ]]
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          printf 'event=%s\nhead_sha=%s\nbase_sha=%s\nmerge_candidate_sha=%s\n' \
-            "$EVENT_NAME" "$HEAD_SHA" "$BASE_SHA" "$MERGE_CANDIDATE_SHA"
-      - name: Check out and prove the synthetic merge candidate
+          # Every assertion in this step uses `[[ ... ]] || exit 1`, so that it
+          # aborts on the macOS runner's bash 3.2 as well as on bash 5: under
+          # `set -e` a bare `[[ ... ]]` in statement position does not abort on
+          # bash 3.2, so it would silently pass there.
+          [[ "$EVENT_NAME" == pull_request ]] || exit 1
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EVENT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          printf 'event=%s\nhead_sha=%s\nevent_base_sha=%s\nmerge_candidate_sha=%s\n' \
+            "$EVENT_NAME" "$HEAD_SHA" "$EVENT_BASE_SHA" "$MERGE_CANDIDATE_SHA"
+      - name: Check out the PR head and the current base
         uses: actions/checkout@v7
         with:
-          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          # The PR head's commit id is immutable, unlike the published merge
+          # candidate's: GitHub may recompute refs/pull/N/merge after the
+          # event payload was built, and its first parent goes stale whenever
+          # the base branch advances on its own. The merge of this head with
+          # the current base tip is recomputed from content in the next step.
+          ref: ${{ github.event.pull_request.head.sha }}
+          # The current base tip needs the base branch ref, and the ancestry
+          # proof needs the history behind the PR's recorded base, so the
+          # shallow depth-2 fetch of a single commit is not enough.
           fetch-depth: 0
       - name: Record and verify checkout identity
         env:
@@ -114,22 +126,294 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          [[ "$EVENT_NAME" == pull_request ]]
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$EVENT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$EXPECTED_SHA" == "$MERGE_CANDIDATE_SHA" ]]
-          actual=$(git rev-parse HEAD)
-          base_tip=$(git rev-parse "refs/remotes/origin/$BASE_REF")
-          merge_parent1=$(git rev-parse HEAD^1)
-          merge_parent2=$(git rev-parse HEAD^2)
-          printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\nbase_ref=%s\nbase_tip=%s\nmerge_parent1=%s\nmerge_parent2=%s\nevent_base_sha=%s\n' \
-            "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual" \
-            "$BASE_REF" "$base_tip" "$merge_parent1" "$merge_parent2" "$EVENT_BASE_SHA"
-          [[ "$actual" == "$EXPECTED_SHA" ]]
-          [[ "$merge_parent2" == "$HEAD_SHA" ]]
-          [[ "$merge_parent1" == "$base_tip" ]]
-          git merge-base --is-ancestor "$EVENT_BASE_SHA" "$merge_parent1"
+          # Ground truth for this gate: the tree under test is the merge of
+          # the PR's head (`github.event.pull_request.head.sha`, whose commit id
+          # is immutable) with the base branch's current tip
+          # (`refs/remotes/origin/<base_ref>`, read at checkout time). That
+          # merge is recomputed here from content, so no assertion depends on
+          # a commit id GitHub may recompute, nor on a base that can move
+          # between the event payload and this job.
+          #
+          # Every assertion below uses `test` or `[[ ... ]] || exit 1`: under
+          # `set -e` a bare `[[ ... ]]` in statement position does not abort on
+          # the macOS runner's bash 3.2, so it would silently pass there.
+          [[ "$EVENT_NAME" == pull_request ]] || exit 1
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EVENT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EXPECTED_SHA" == "$MERGE_CANDIDATE_SHA" ]] || exit 1
+          base_tip=$(git rev-parse "refs/remotes/origin/$BASE_REF") || exit 1
+          actual=$(git rev-parse HEAD) || exit 1
+          printf 'event=%s\nbase_ref=%s\nbase_tip=%s\nhead_sha=%s\nactual_checkout_sha=%s\nevent_base_sha=%s\nmerge_candidate_sha=%s\n' \
+            "$EVENT_NAME" "$BASE_REF" "$base_tip" "$HEAD_SHA" "$actual" \
+            "$EVENT_BASE_SHA" "$MERGE_CANDIDATE_SHA"
+
+          # The checkout is exactly the PR head. The PR head's commit id is
+          # immutable, unlike the published merge candidate's, so this holds
+          # no matter what GitHub does to refs/pull/N/merge afterwards.
+          test "$actual" = "$HEAD_SHA" || exit 1
+
+          # The PR's recorded base is contained in the base branch: the PR is
+          # not based on a commit the base branch does not contain.
+          git merge-base --is-ancestor "$EVENT_BASE_SHA" "$base_tip" || exit 1
+
+          # The current base tip and the PR head merge without conflicts. A
+          # conflict is a real condition of the PR rather than a defect of
+          # this gate, so it is reported as the action it is: rebase the PR.
+          if merge_output=$(git merge-tree --write-tree "$base_tip" "$HEAD_SHA"); then
+            merge_tree=${merge_output%%$'\n'*}
+          else
+            merge_rc=$?
+            # `grep -q` must not read the merge output through a pipe: with
+            # `set -o pipefail` the 64 KB pipe buffer makes `printf` take
+            # SIGPIPE (status 141) as soon as `grep` exits on its first
+            # match, so a conflict output larger than that buffer took the
+            # "could not compute the merge" branch instead of the rebase
+            # message below. A here-string is a temporary file, not a pipe,
+            # so the branch is chosen from the whole output at any size.
+            if [ "$merge_rc" -eq 1 ] && grep -q 'CONFLICT' <<< "$merge_output"; then
+              printf '::error::the PR head does not merge cleanly into the current base %s; rebase the PR onto the base branch\n' "$base_tip"
+            else
+              printf '::error::git merge-tree --write-tree could not compute the merge of %s and %s (status %s)\n' "$base_tip" "$HEAD_SHA" "$merge_rc"
+            fi
+            printf '%s\n' "$merge_output"
+            exit 1
+          fi
+
+          # Materialize that merge as a commit whose parents are the current
+          # base tip and the PR head, so the tree under test is provably their
+          # merge and not a commit GitHub recomputed after the event payload
+          # was built.
+          merge_commit=$(git -c user.name='emo ci' -c user.email='emo-ci@users.noreply.github.com' \
+            commit-tree "$merge_tree" -p "$base_tip" -p "$HEAD_SHA" \
+            -m 'synthetic merge of the current base tip and the PR head') || exit 1
+          git checkout --detach "$merge_commit" || exit 1
+
+          merge_parent1=$(git rev-parse HEAD^1) || exit 1
+          merge_parent2=$(git rev-parse HEAD^2) || exit 1
+          merge_tree_checkout=$(git rev-parse 'HEAD^{tree}') || exit 1
+          printf 'merge_commit=%s\nmerge_parent1=%s\nmerge_parent2=%s\nmerge_tree=%s\nmerge_tree_checkout=%s\n' \
+            "$merge_commit" "$merge_parent1" "$merge_parent2" "$merge_tree" "$merge_tree_checkout"
+
+          test "$merge_parent1" = "$base_tip" || exit 1
+          test "$merge_parent2" = "$HEAD_SHA" || exit 1
+          test "$merge_tree_checkout" = "$merge_tree" || exit 1
+
+          # The PR's recorded base is still an ancestor of the merge's first
+          # parent, which is the current base tip asserted above.
+          git merge-base --is-ancestor "$EVENT_BASE_SHA" "$merge_parent1" || exit 1
+
+      - name: Control the conflict branch of the current-base gate
+        run: |
+          set -euo pipefail
+
+                    # This control proves exactly one contract: when
+                    # `git merge-tree --write-tree` fails and its output contains a
+                    # CONFLICT marker, this gate must report the rebase
+                    # instruction, not the generic "could not compute the merge"
+                    # error.
+                    #
+                    # The contract only misbehaves on a LARGE merge output, so the
+                    # output used here is deliberately far past the 64 KB pipe
+                    # buffer. A reader that stops at the first marker after reading
+                    # the output through a pipe loses the race at that size, and
+                    # the race is what turns a real conflict into a wrong report.
+                    #
+                    # The block under test is the `Record and verify checkout
+                    # identity` step, extracted verbatim from this workflow file on
+                    # disk. It is never edited: only the repository it reads and
+                    # the merge output it is handed change. A deliberately broken
+                    # copy of the same block is run against the same input, so
+                    # this control cannot pass vacuously: if the broken copy
+                    # answered correctly, the control would not be able to detect
+                    # a regression.
+                    #
+                    # This step is in both current-base jobs, whose blocks are
+                    # byte-identical, so the control runs on the macOS runner's
+                    # bash 3.2 and on the ubuntu runner's bash 5.
+
+                    work=$(mktemp -d)
+                    trap 'rm -rf "$work"' EXIT
+
+                    workflow=.github/workflows/ci.yml
+                    if [ ! -f "$workflow" ]; then
+                      printf '::error::%s is missing; this control cannot read the gate block\n' "$workflow"
+                      exit 1
+                    fi
+
+                    # Extract every `Record and verify checkout identity` block
+                    # that runs the merge, and keep those. The two current-base
+                    # jobs are the only ones that merge, so exactly two blocks are
+                    # kept. They differ only in trailing blank lines -- YAML drops
+                    # them, so the two `run:` values are byte-identical -- and the
+                    # blank lines are stripped here to compare what YAML compares.
+                    mkdir -p "$work/blocks"
+                    awk -v out="$work/blocks" '
+                      BEGIN {
+                        indent = "          "
+                        count = 0
+                      }
+                      {
+                        if (collecting) {
+                          if ($0 == "") { buf[n++] = ""; next }
+                          if (index($0, indent) == 1) {
+                            line = substr($0, length(indent) + 1)
+                            buf[n++] = line
+                            if (line ~ /merge-tree --write-tree/) { hasmerge = 1 }
+                            next
+                          }
+                          if (hasmerge) {
+                            count++
+                            file = out "/block" count
+                            last = n
+                            while (last > 0 && buf[last - 1] == "") { last-- }
+                            for (i = 0; i < last; i++) { print buf[i] > file }
+                            close(file)
+                          }
+                          n = 0; hasmerge = 0; collecting = 0; seen = 0
+                        }
+                        if (collecting) { next }
+                        if (substr($0, 1, 6) == "      " && substr($0, 7, 8) == "- name: ") {
+                          if (index($0, "Record and verify checkout identity") > 0) { seen = 1 } else { seen = 0 }
+                          next
+                        }
+                        if (seen && substr($0, 1, 8) == "        " && substr($0, 9, 7) == "run: |") { collecting = 1; n = 0; hasmerge = 0; next }
+                      }
+                      END {
+                        if (collecting && hasmerge) {
+                          count++
+                          file = out "/block" count
+                          last = n
+                          while (last > 0 && buf[last - 1] == "") { last-- }
+                          for (i = 0; i < last; i++) { print buf[i] > file }
+                          close(file)
+                        }
+                      }
+                    ' "$workflow"
+
+                    block_count=0
+                    for f in "$work"/blocks/*; do
+                      [ -f "$f" ] || continue
+                      block_count=$((block_count + 1))
+                    done
+                    if [ "$block_count" -ne 2 ]; then
+                      printf '::error::expected 2 current-base gate blocks that run the merge, found %s\n' "$block_count"
+                      exit 1
+                    fi
+                    if ! cmp -s "$work/blocks/block1" "$work/blocks/block2"; then
+                      printf '::error::the two current-base gate blocks are not byte-identical\n'
+                      exit 1
+                    fi
+                    gate="$work/blocks/block1"
+
+                    # A merge output far larger than the 64 KB pipe buffer, with a
+                    # CONFLICT marker at the front.
+                    awk 'BEGIN {
+                      print "CONFLICT (content): Merge conflict in file_00000.txt"
+                      for (i = 0; i < 80000; i++) { printf "100644 %040d 1\tfile_%05d.txt\n", i, i }
+                    }' >"$work/payload"
+                    payload_bytes=$(wc -c <"$work/payload" | tr -d ' ')
+                    if [ "$payload_bytes" -lt 262144 ]; then
+                      printf '::error::the merge output is only %s bytes; this control needs a large one\n' "$payload_bytes"
+                      exit 1
+                    fi
+
+                    # A repository whose checkout is the PR head and whose recorded
+                    # base is the current base tip, so every assertion before the
+                    # conflict decision holds and the decision is what decides the
+                    # outcome.
+                    repo="$work/repo"
+                    mkdir -p "$repo"
+                    git -C "$repo" init -q
+                    git -C "$repo" config user.name 'emo negative control'
+                    git -C "$repo" config user.email 'emo-negative-control@users.noreply.github.com'
+                    git -C "$repo" config commit.gpgsign false
+                    printf 'base\n' >"$repo/base.txt"
+                    git -C "$repo" add -A
+                    git -C "$repo" commit -q -m base
+                    base=$(git -C "$repo" rev-parse HEAD)
+                    git -C "$repo" checkout -q -b feature
+                    printf 'head\n' >"$repo/head.txt"
+                    git -C "$repo" add -A
+                    git -C "$repo" commit -q -m head
+                    head=$(git -C "$repo" rev-parse HEAD)
+                    git -C "$repo" update-ref refs/remotes/origin/master "$base"
+                    git -C "$repo" checkout -q --detach "$head"
+
+                    # A `git` that answers the one merge-tree call from the
+                    # prepared payload and delegates every other call to the real
+                    # git, so the gate block runs unchanged.
+                    real_git=$(command -v git)
+                    mkdir -p "$work/bin"
+                    {
+                      printf '%s\n' '#!/usr/bin/env bash'
+                      printf '%s\n' 'if [ "$1" = merge-tree ]; then'
+                      printf '%s\n' '  cat "$EMO_NEG_CONTROL_PAYLOAD"'
+                      printf '%s\n' '  exit "$EMO_NEG_CONTROL_MERGE_RC"'
+                      printf '%s\n' 'fi'
+                      printf '%s\n' 'exec "$EMO_NEG_CONTROL_REAL_GIT" "$@"'
+                    } >"$work/bin/git"
+                    chmod +x "$work/bin/git"
+
+                    run_gate() {
+                      gate_file=$1
+                      out_file=$2
+                      gate_rc=0
+                      (
+                        cd "$repo" &&
+                          PATH="$work/bin:$PATH" \
+                            EMO_NEG_CONTROL_PAYLOAD="$work/payload" \
+                            EMO_NEG_CONTROL_MERGE_RC=1 \
+                            EMO_NEG_CONTROL_REAL_GIT="$real_git" \
+                            EVENT_NAME=pull_request \
+                            HEAD_SHA="$head" \
+                            BASE_REF=master \
+                            EVENT_BASE_SHA="$base" \
+                            MERGE_CANDIDATE_SHA="$head" \
+                            EXPECTED_SHA="$head" \
+                            "${BASH:-bash}" "$gate_file"
+                      ) >"$out_file" 2>&1 || gate_rc=$?
+                      printf '%s' "$gate_rc"
+                    }
+
+                    # The gate as it is on disk: it must take the rebase branch.
+                    out="$work/gate.out"
+                    gate_rc=$(run_gate "$gate" "$out")
+                    if [ "$gate_rc" -ne 1 ]; then
+                      printf '::error::the gate exited %s on a conflicting merge output; expected 1\n' "$gate_rc"
+                      exit 1
+                    fi
+                    if ! grep -q 'rebase the PR onto the base branch' "$out"; then
+                      printf '::error::the gate did not report the rebase instruction on a %s-byte conflicting merge output\n' "$payload_bytes"
+                      exit 1
+                    fi
+                    if grep -q 'could not compute the merge' "$out"; then
+                      printf '::error::the gate reported a failure to compute the merge instead of the rebase instruction\n'
+                      exit 1
+                    fi
+                    printf 'PASS the conflict decision takes the rebase branch on a %s-byte merge output\n' "$payload_bytes"
+
+                    # The same decision, reading the merge output through a pipe.
+                    # This is the shape the defect had, and on a merge output this
+                    # large it loses the race every time.
+                    broken="$work/gate-broken.sh"
+                    sed "s@if \[ \"\$merge_rc\" -eq 1 \] && grep -q 'CONFLICT' <<< \"\$merge_output\"@if [ \"\$merge_rc\" -eq 1 ] \&\& printf '%s\\\\n' \"\$merge_output\" | grep -q 'CONFLICT'@" \
+                      "$gate" >"$broken"
+                    if cmp -s "$gate" "$broken"; then
+                      printf '::error::the broken copy is identical to the gate block; the conflict decision no longer has the expected shape, so this control cannot detect a regression\n'
+                      exit 1
+                    fi
+                    out_broken="$work/gate-broken.out"
+                    broken_rc=$(run_gate "$broken" "$out_broken")
+                    if [ "$broken_rc" -ne 1 ]; then
+                      printf '::error::the broken copy exited %s; expected 1\n' "$broken_rc"
+                      exit 1
+                    fi
+                    if ! grep -q 'could not compute the merge' "$out_broken"; then
+                      printf '::error::the broken copy answered correctly on a %s-byte merge output, so this control cannot detect a regression in the conflict decision\n' "$payload_bytes"
+                      exit 1
+                    fi
+                    printf 'PASS the broken copy takes the generic branch on the same input, so this control is sensitive to the defect\n'
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -210,16 +494,36 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - name: Check out and prove the synthetic merge candidate
+      - name: Prove the event identities before checkout
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Every assertion in this step uses `[[ ... ]] || exit 1`, so that it
+          # aborts on the macOS runner's bash 3.2 as well as on bash 5: under
+          # `set -e` a bare `[[ ... ]]` in statement position does not abort on
+          # bash 3.2, so it would silently pass there.
+          [[ "$EVENT_NAME" == pull_request ]] || exit 1
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$EVENT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          printf 'event=%s\nhead_sha=%s\nevent_base_sha=%s\nmerge_candidate_sha=%s\n' \
+            "$EVENT_NAME" "$HEAD_SHA" "$EVENT_BASE_SHA" "$MERGE_CANDIDATE_SHA"
+      - name: Check out the PR head and the current base
         uses: actions/checkout@v7
         with:
-          ref: refs/pull/${{ github.event.pull_request.number }}/merge
-          # The identity step below compares the synthetic merge's first parent
-          # with the live base tip and proves the PR's recorded base is an
-          # ancestor of that parent. The live base tip needs the base branch
-          # ref, and the ancestry proof needs the history behind the recorded
-          # base, so the shallow depth-2 fetch of the merge commit alone is not
-          # enough.
+          # The PR head's commit id is immutable, unlike the published merge
+          # candidate's: GitHub may recompute refs/pull/N/merge after the
+          # event payload was built, and its first parent goes stale whenever
+          # the base branch advances on its own. The merge of this head with
+          # the current base tip is recomputed from content in the next step.
+          ref: ${{ github.event.pull_request.head.sha }}
+          # The current base tip needs the base branch ref, and the ancestry
+          # proof needs the history behind the PR's recorded base, so the
+          # shallow depth-2 fetch of a single commit is not enough.
           fetch-depth: 0
       - name: Record and verify checkout identity
         env:
@@ -231,27 +535,294 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # Every assertion in this step uses `test` or `[[ ... ]] || exit 1`:
-          # this job runs on macos-latest, whose bash 3.2 does not abort on a
-          # failing compound command in statement position, so a bare `[[ ]]`
-          # here would silently pass. `test` and `|| exit 1` both abort on
-          # bash 3.2 and on bash 5.
+          # Ground truth for this gate: the tree under test is the merge of
+          # the PR's head (`github.event.pull_request.head.sha`, whose commit id
+          # is immutable) with the base branch's current tip
+          # (`refs/remotes/origin/<base_ref>`, read at checkout time). That
+          # merge is recomputed here from content, so no assertion depends on
+          # a commit id GitHub may recompute, nor on a base that can move
+          # between the event payload and this job.
+          #
+          # Every assertion below uses `test` or `[[ ... ]] || exit 1`: under
+          # `set -e` a bare `[[ ... ]]` in statement position does not abort on
+          # the macOS runner's bash 3.2, so it would silently pass there.
           [[ "$EVENT_NAME" == pull_request ]] || exit 1
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           [[ "$EVENT_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           [[ "$MERGE_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           [[ "$EXPECTED_SHA" == "$MERGE_CANDIDATE_SHA" ]] || exit 1
-          actual=$(git rev-parse HEAD)
-          base_tip=$(git rev-parse "refs/remotes/origin/$BASE_REF")
-          merge_parent1=$(git rev-parse HEAD^1)
-          merge_parent2=$(git rev-parse HEAD^2)
-          printf 'event=%s\nhead_sha=%s\nmerge_candidate_sha=%s\nactual_checkout_sha=%s\nbase_ref=%s\nbase_tip=%s\nmerge_parent1=%s\nmerge_parent2=%s\nevent_base_sha=%s\n' \
-            "$EVENT_NAME" "$HEAD_SHA" "$MERGE_CANDIDATE_SHA" "$actual" \
-            "$BASE_REF" "$base_tip" "$merge_parent1" "$merge_parent2" "$EVENT_BASE_SHA"
-          test "$actual" = "$EXPECTED_SHA"
-          test "$merge_parent2" = "$HEAD_SHA"
-          test "$merge_parent1" = "$base_tip"
-          git merge-base --is-ancestor "$EVENT_BASE_SHA" "$merge_parent1"
+          base_tip=$(git rev-parse "refs/remotes/origin/$BASE_REF") || exit 1
+          actual=$(git rev-parse HEAD) || exit 1
+          printf 'event=%s\nbase_ref=%s\nbase_tip=%s\nhead_sha=%s\nactual_checkout_sha=%s\nevent_base_sha=%s\nmerge_candidate_sha=%s\n' \
+            "$EVENT_NAME" "$BASE_REF" "$base_tip" "$HEAD_SHA" "$actual" \
+            "$EVENT_BASE_SHA" "$MERGE_CANDIDATE_SHA"
+
+          # The checkout is exactly the PR head. The PR head's commit id is
+          # immutable, unlike the published merge candidate's, so this holds
+          # no matter what GitHub does to refs/pull/N/merge afterwards.
+          test "$actual" = "$HEAD_SHA" || exit 1
+
+          # The PR's recorded base is contained in the base branch: the PR is
+          # not based on a commit the base branch does not contain.
+          git merge-base --is-ancestor "$EVENT_BASE_SHA" "$base_tip" || exit 1
+
+          # The current base tip and the PR head merge without conflicts. A
+          # conflict is a real condition of the PR rather than a defect of
+          # this gate, so it is reported as the action it is: rebase the PR.
+          if merge_output=$(git merge-tree --write-tree "$base_tip" "$HEAD_SHA"); then
+            merge_tree=${merge_output%%$'\n'*}
+          else
+            merge_rc=$?
+            # `grep -q` must not read the merge output through a pipe: with
+            # `set -o pipefail` the 64 KB pipe buffer makes `printf` take
+            # SIGPIPE (status 141) as soon as `grep` exits on its first
+            # match, so a conflict output larger than that buffer took the
+            # "could not compute the merge" branch instead of the rebase
+            # message below. A here-string is a temporary file, not a pipe,
+            # so the branch is chosen from the whole output at any size.
+            if [ "$merge_rc" -eq 1 ] && grep -q 'CONFLICT' <<< "$merge_output"; then
+              printf '::error::the PR head does not merge cleanly into the current base %s; rebase the PR onto the base branch\n' "$base_tip"
+            else
+              printf '::error::git merge-tree --write-tree could not compute the merge of %s and %s (status %s)\n' "$base_tip" "$HEAD_SHA" "$merge_rc"
+            fi
+            printf '%s\n' "$merge_output"
+            exit 1
+          fi
+
+          # Materialize that merge as a commit whose parents are the current
+          # base tip and the PR head, so the tree under test is provably their
+          # merge and not a commit GitHub recomputed after the event payload
+          # was built.
+          merge_commit=$(git -c user.name='emo ci' -c user.email='emo-ci@users.noreply.github.com' \
+            commit-tree "$merge_tree" -p "$base_tip" -p "$HEAD_SHA" \
+            -m 'synthetic merge of the current base tip and the PR head') || exit 1
+          git checkout --detach "$merge_commit" || exit 1
+
+          merge_parent1=$(git rev-parse HEAD^1) || exit 1
+          merge_parent2=$(git rev-parse HEAD^2) || exit 1
+          merge_tree_checkout=$(git rev-parse 'HEAD^{tree}') || exit 1
+          printf 'merge_commit=%s\nmerge_parent1=%s\nmerge_parent2=%s\nmerge_tree=%s\nmerge_tree_checkout=%s\n' \
+            "$merge_commit" "$merge_parent1" "$merge_parent2" "$merge_tree" "$merge_tree_checkout"
+
+          test "$merge_parent1" = "$base_tip" || exit 1
+          test "$merge_parent2" = "$HEAD_SHA" || exit 1
+          test "$merge_tree_checkout" = "$merge_tree" || exit 1
+
+          # The PR's recorded base is still an ancestor of the merge's first
+          # parent, which is the current base tip asserted above.
+          git merge-base --is-ancestor "$EVENT_BASE_SHA" "$merge_parent1" || exit 1
+
+      - name: Control the conflict branch of the current-base gate
+        run: |
+          set -euo pipefail
+
+                    # This control proves exactly one contract: when
+                    # `git merge-tree --write-tree` fails and its output contains a
+                    # CONFLICT marker, this gate must report the rebase
+                    # instruction, not the generic "could not compute the merge"
+                    # error.
+                    #
+                    # The contract only misbehaves on a LARGE merge output, so the
+                    # output used here is deliberately far past the 64 KB pipe
+                    # buffer. A reader that stops at the first marker after reading
+                    # the output through a pipe loses the race at that size, and
+                    # the race is what turns a real conflict into a wrong report.
+                    #
+                    # The block under test is the `Record and verify checkout
+                    # identity` step, extracted verbatim from this workflow file on
+                    # disk. It is never edited: only the repository it reads and
+                    # the merge output it is handed change. A deliberately broken
+                    # copy of the same block is run against the same input, so
+                    # this control cannot pass vacuously: if the broken copy
+                    # answered correctly, the control would not be able to detect
+                    # a regression.
+                    #
+                    # This step is in both current-base jobs, whose blocks are
+                    # byte-identical, so the control runs on the macOS runner's
+                    # bash 3.2 and on the ubuntu runner's bash 5.
+
+                    work=$(mktemp -d)
+                    trap 'rm -rf "$work"' EXIT
+
+                    workflow=.github/workflows/ci.yml
+                    if [ ! -f "$workflow" ]; then
+                      printf '::error::%s is missing; this control cannot read the gate block\n' "$workflow"
+                      exit 1
+                    fi
+
+                    # Extract every `Record and verify checkout identity` block
+                    # that runs the merge, and keep those. The two current-base
+                    # jobs are the only ones that merge, so exactly two blocks are
+                    # kept. They differ only in trailing blank lines -- YAML drops
+                    # them, so the two `run:` values are byte-identical -- and the
+                    # blank lines are stripped here to compare what YAML compares.
+                    mkdir -p "$work/blocks"
+                    awk -v out="$work/blocks" '
+                      BEGIN {
+                        indent = "          "
+                        count = 0
+                      }
+                      {
+                        if (collecting) {
+                          if ($0 == "") { buf[n++] = ""; next }
+                          if (index($0, indent) == 1) {
+                            line = substr($0, length(indent) + 1)
+                            buf[n++] = line
+                            if (line ~ /merge-tree --write-tree/) { hasmerge = 1 }
+                            next
+                          }
+                          if (hasmerge) {
+                            count++
+                            file = out "/block" count
+                            last = n
+                            while (last > 0 && buf[last - 1] == "") { last-- }
+                            for (i = 0; i < last; i++) { print buf[i] > file }
+                            close(file)
+                          }
+                          n = 0; hasmerge = 0; collecting = 0; seen = 0
+                        }
+                        if (collecting) { next }
+                        if (substr($0, 1, 6) == "      " && substr($0, 7, 8) == "- name: ") {
+                          if (index($0, "Record and verify checkout identity") > 0) { seen = 1 } else { seen = 0 }
+                          next
+                        }
+                        if (seen && substr($0, 1, 8) == "        " && substr($0, 9, 7) == "run: |") { collecting = 1; n = 0; hasmerge = 0; next }
+                      }
+                      END {
+                        if (collecting && hasmerge) {
+                          count++
+                          file = out "/block" count
+                          last = n
+                          while (last > 0 && buf[last - 1] == "") { last-- }
+                          for (i = 0; i < last; i++) { print buf[i] > file }
+                          close(file)
+                        }
+                      }
+                    ' "$workflow"
+
+                    block_count=0
+                    for f in "$work"/blocks/*; do
+                      [ -f "$f" ] || continue
+                      block_count=$((block_count + 1))
+                    done
+                    if [ "$block_count" -ne 2 ]; then
+                      printf '::error::expected 2 current-base gate blocks that run the merge, found %s\n' "$block_count"
+                      exit 1
+                    fi
+                    if ! cmp -s "$work/blocks/block1" "$work/blocks/block2"; then
+                      printf '::error::the two current-base gate blocks are not byte-identical\n'
+                      exit 1
+                    fi
+                    gate="$work/blocks/block1"
+
+                    # A merge output far larger than the 64 KB pipe buffer, with a
+                    # CONFLICT marker at the front.
+                    awk 'BEGIN {
+                      print "CONFLICT (content): Merge conflict in file_00000.txt"
+                      for (i = 0; i < 80000; i++) { printf "100644 %040d 1\tfile_%05d.txt\n", i, i }
+                    }' >"$work/payload"
+                    payload_bytes=$(wc -c <"$work/payload" | tr -d ' ')
+                    if [ "$payload_bytes" -lt 262144 ]; then
+                      printf '::error::the merge output is only %s bytes; this control needs a large one\n' "$payload_bytes"
+                      exit 1
+                    fi
+
+                    # A repository whose checkout is the PR head and whose recorded
+                    # base is the current base tip, so every assertion before the
+                    # conflict decision holds and the decision is what decides the
+                    # outcome.
+                    repo="$work/repo"
+                    mkdir -p "$repo"
+                    git -C "$repo" init -q
+                    git -C "$repo" config user.name 'emo negative control'
+                    git -C "$repo" config user.email 'emo-negative-control@users.noreply.github.com'
+                    git -C "$repo" config commit.gpgsign false
+                    printf 'base\n' >"$repo/base.txt"
+                    git -C "$repo" add -A
+                    git -C "$repo" commit -q -m base
+                    base=$(git -C "$repo" rev-parse HEAD)
+                    git -C "$repo" checkout -q -b feature
+                    printf 'head\n' >"$repo/head.txt"
+                    git -C "$repo" add -A
+                    git -C "$repo" commit -q -m head
+                    head=$(git -C "$repo" rev-parse HEAD)
+                    git -C "$repo" update-ref refs/remotes/origin/master "$base"
+                    git -C "$repo" checkout -q --detach "$head"
+
+                    # A `git` that answers the one merge-tree call from the
+                    # prepared payload and delegates every other call to the real
+                    # git, so the gate block runs unchanged.
+                    real_git=$(command -v git)
+                    mkdir -p "$work/bin"
+                    {
+                      printf '%s\n' '#!/usr/bin/env bash'
+                      printf '%s\n' 'if [ "$1" = merge-tree ]; then'
+                      printf '%s\n' '  cat "$EMO_NEG_CONTROL_PAYLOAD"'
+                      printf '%s\n' '  exit "$EMO_NEG_CONTROL_MERGE_RC"'
+                      printf '%s\n' 'fi'
+                      printf '%s\n' 'exec "$EMO_NEG_CONTROL_REAL_GIT" "$@"'
+                    } >"$work/bin/git"
+                    chmod +x "$work/bin/git"
+
+                    run_gate() {
+                      gate_file=$1
+                      out_file=$2
+                      gate_rc=0
+                      (
+                        cd "$repo" &&
+                          PATH="$work/bin:$PATH" \
+                            EMO_NEG_CONTROL_PAYLOAD="$work/payload" \
+                            EMO_NEG_CONTROL_MERGE_RC=1 \
+                            EMO_NEG_CONTROL_REAL_GIT="$real_git" \
+                            EVENT_NAME=pull_request \
+                            HEAD_SHA="$head" \
+                            BASE_REF=master \
+                            EVENT_BASE_SHA="$base" \
+                            MERGE_CANDIDATE_SHA="$head" \
+                            EXPECTED_SHA="$head" \
+                            "${BASH:-bash}" "$gate_file"
+                      ) >"$out_file" 2>&1 || gate_rc=$?
+                      printf '%s' "$gate_rc"
+                    }
+
+                    # The gate as it is on disk: it must take the rebase branch.
+                    out="$work/gate.out"
+                    gate_rc=$(run_gate "$gate" "$out")
+                    if [ "$gate_rc" -ne 1 ]; then
+                      printf '::error::the gate exited %s on a conflicting merge output; expected 1\n' "$gate_rc"
+                      exit 1
+                    fi
+                    if ! grep -q 'rebase the PR onto the base branch' "$out"; then
+                      printf '::error::the gate did not report the rebase instruction on a %s-byte conflicting merge output\n' "$payload_bytes"
+                      exit 1
+                    fi
+                    if grep -q 'could not compute the merge' "$out"; then
+                      printf '::error::the gate reported a failure to compute the merge instead of the rebase instruction\n'
+                      exit 1
+                    fi
+                    printf 'PASS the conflict decision takes the rebase branch on a %s-byte merge output\n' "$payload_bytes"
+
+                    # The same decision, reading the merge output through a pipe.
+                    # This is the shape the defect had, and on a merge output this
+                    # large it loses the race every time.
+                    broken="$work/gate-broken.sh"
+                    sed "s@if \[ \"\$merge_rc\" -eq 1 \] && grep -q 'CONFLICT' <<< \"\$merge_output\"@if [ \"\$merge_rc\" -eq 1 ] \&\& printf '%s\\\\n' \"\$merge_output\" | grep -q 'CONFLICT'@" \
+                      "$gate" >"$broken"
+                    if cmp -s "$gate" "$broken"; then
+                      printf '::error::the broken copy is identical to the gate block; the conflict decision no longer has the expected shape, so this control cannot detect a regression\n'
+                      exit 1
+                    fi
+                    out_broken="$work/gate-broken.out"
+                    broken_rc=$(run_gate "$broken" "$out_broken")
+                    if [ "$broken_rc" -ne 1 ]; then
+                      printf '::error::the broken copy exited %s; expected 1\n' "$broken_rc"
+                      exit 1
+                    fi
+                    if ! grep -q 'could not compute the merge' "$out_broken"; then
+                      printf '::error::the broken copy answered correctly on a %s-byte merge output, so this control cannot detect a regression in the conflict decision\n' "$payload_bytes"
+                      exit 1
+                    fi
+                    printf 'PASS the broken copy takes the generic branch on the same input, so this control is sensitive to the defect\n'
       - name: Prove the macOS-only regression tests are present on this checkout
         env:
           SOURCE_FILE: crates/emo-channel-wechat-desktop/src/macos.rs
