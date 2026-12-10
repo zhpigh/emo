@@ -1,0 +1,288 @@
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <AppKit/AppKit.h>
+#import <Vision/Vision.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <dlfcn.h>
+#import <stdint.h>
+#import <stdlib.h>
+#import <string.h>
+
+// Zero-persistence, zero-focus native macOS Slack desktop bridge.
+//
+// Invariants:
+// - NEVER writes images or OCR text to disk.
+// - NEVER logs window titles, channel names, usernames, or message bodies.
+// - NEVER steals foreground window focus or moves the cursor during capture.
+
+typedef struct {
+    int32_t accessibility_granted;
+    int32_t screen_recording_granted;
+    int32_t screen_locked;
+    int32_t app_running;
+    int32_t app_pid;
+    int32_t is_focused;
+    uint32_t main_window_id;
+    double main_w;
+    double main_h;
+    int32_t looks_like_login_window;
+    int32_t window_count;
+} EmoSlackReadiness;
+
+typedef CGImageRef (*EmoSlackCGWindowListCreateImageFn)(
+    CGRect,
+    CGWindowListOption,
+    CGWindowID,
+    CGWindowImageOption
+);
+
+static BOOL emo_slack_is_owner(NSString *owner) {
+    if (!owner) return NO;
+    return [owner isEqualToString:@"Slack"] || [owner hasPrefix:@"Slack"];
+}
+
+static BOOL emo_slack_check_screen_locked(void) {
+    CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+    if (!session) return NO;
+    NSDictionary *dict = (__bridge_transfer NSDictionary *)session;
+    NSNumber *locked = dict[@"CGSSessionScreenIsLocked"];
+    return locked && [locked boolValue];
+}
+
+void emo_slack_inspect_readiness(EmoSlackReadiness *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+
+    @autoreleasepool {
+        out->accessibility_granted = AXIsProcessTrusted() ? 1 : 0;
+        out->screen_recording_granted = CGPreflightScreenCaptureAccess() ? 1 : 0;
+        out->screen_locked = emo_slack_check_screen_locked() ? 1 : 0;
+
+        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        pid_t frontPid = front ? front.processIdentifier : -1;
+
+        NSArray<NSRunningApplication *> *apps =
+            [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.tinyspeck.slackmacgap"];
+        if (apps.count > 0) {
+            out->app_running = 1;
+            out->app_pid = apps.firstObject.processIdentifier;
+        }
+
+        CFArrayRef list = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        NSArray *windows = (__bridge_transfer NSArray *)list;
+
+        double bestMainArea = 0.0;
+        double bestSmallArea = 0.0;
+        uint32_t smallWinId = 0;
+        CGRect smallBounds = CGRectZero;
+
+        for (NSDictionary *w in windows) {
+            NSString *owner = w[(id)kCGWindowOwnerName];
+            NSNumber *pidNum = w[(id)kCGWindowOwnerPID];
+            pid_t winPid = pidNum ? pidNum.intValue : -1;
+            BOOL matches = emo_slack_is_owner(owner) ||
+                           (out->app_pid > 0 && winPid == out->app_pid);
+            if (!matches) continue;
+
+            out->app_running = 1;
+            if (out->app_pid <= 0 && winPid > 0) {
+                out->app_pid = winPid;
+            }
+            out->window_count += 1;
+
+            NSNumber *layer = w[(id)kCGWindowLayer];
+            if (!layer || layer.intValue != 0) continue;
+
+            CGRect b = CGRectZero;
+            CFDictionaryRef bDict = (__bridge CFDictionaryRef)w[(id)kCGWindowBounds];
+            if (!bDict || !CGRectMakeWithDictionaryRepresentation(bDict, &b)) continue;
+
+            double area = b.size.width * b.size.height;
+            uint32_t wid = [w[(id)kCGWindowNumber] unsignedIntValue];
+
+            if (b.size.width >= 480.0 && b.size.height >= 340.0) {
+                if (area > bestMainArea) {
+                    bestMainArea = area;
+                    out->main_window_id = wid;
+                    out->main_w = b.size.width;
+                    out->main_h = b.size.height;
+                }
+            } else if (b.size.width >= 240.0 && b.size.height >= 280.0) {
+                if (area > bestSmallArea) {
+                    bestSmallArea = area;
+                    smallWinId = wid;
+                    smallBounds = b;
+                }
+            }
+        }
+
+        if (out->main_window_id == 0 && smallWinId != 0) {
+            out->main_window_id = smallWinId;
+            out->main_w = smallBounds.size.width;
+            out->main_h = smallBounds.size.height;
+            out->looks_like_login_window = 1;
+        }
+
+        if (out->app_pid > 0 && frontPid == out->app_pid) {
+            out->is_focused = 1;
+        }
+    }
+}
+
+static CGImageRef emo_slack_capture_sck(uint32_t window_id) {
+    __block CGImageRef result = NULL;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES
+                                               onScreenWindowsOnly:NO
+                                                 completionHandler:^(SCShareableContent *content, NSError *error) {
+        if (error || !content) {
+            dispatch_semaphore_signal(sem);
+            return;
+        }
+        SCWindow *target = nil;
+        for (SCWindow *sw in content.windows) {
+            if (sw.windowID == window_id) {
+                target = sw;
+                break;
+            }
+        }
+        if (!target) {
+            dispatch_semaphore_signal(sem);
+            return;
+        }
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
+        SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+        CGRect f = target.frame;
+        cfg.width = (size_t)(f.size.width > 0 ? f.size.width * 2.0 : 1280);
+        cfg.height = (size_t)(f.size.height > 0 ? f.size.height * 2.0 : 800);
+        cfg.scalesToFit = YES;
+        cfg.showsCursor = NO;
+
+        [SCScreenshotManager captureImageWithFilter:filter
+                                      configuration:cfg
+                                  completionHandler:^(CGImageRef img, NSError *capErr) {
+            (void)capErr;
+            if (img) result = CGImageRetain(img);
+            dispatch_semaphore_signal(sem);
+        }];
+    }];
+
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC));
+    return result;
+}
+
+static CGImageRef emo_slack_capture_window(uint32_t window_id, int *out_used_sck) {
+    if (out_used_sck) *out_used_sck = 0;
+    if (window_id == 0) return NULL;
+
+    static EmoSlackCGWindowListCreateImageFn cg_fn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        cg_fn = (EmoSlackCGWindowListCreateImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    });
+
+    if (cg_fn) {
+        CGImageRef img = cg_fn(
+            CGRectNull,
+            kCGWindowListOptionIncludingWindow,
+            (CGWindowID)window_id,
+            kCGWindowImageBoundsIgnoreFraming
+        );
+        if (img && CGImageGetWidth(img) > 0 && CGImageGetHeight(img) > 0) {
+            return img;
+        }
+        if (img) CGImageRelease(img);
+    }
+
+    CGImageRef sck = emo_slack_capture_sck(window_id);
+    if (sck && out_used_sck) *out_used_sck = 1;
+    return sck;
+}
+
+int32_t emo_slack_capture_and_ocr(
+    uint32_t window_id,
+    int32_t fast_mode,
+    char **out_json,
+    double *out_capture_ms,
+    double *out_ocr_ms,
+    int32_t *out_width,
+    int32_t *out_height,
+    int32_t *out_used_sck
+) {
+    if (out_json) *out_json = NULL;
+    if (out_capture_ms) *out_capture_ms = 0.0;
+    if (out_ocr_ms) *out_ocr_ms = 0.0;
+    if (out_width) *out_width = 0;
+    if (out_height) *out_height = 0;
+    if (out_used_sck) *out_used_sck = 0;
+
+    @autoreleasepool {
+        CFAbsoluteTime tc0 = CFAbsoluteTimeGetCurrent();
+        int used_sck = 0;
+        CGImageRef img = emo_slack_capture_window(window_id, &used_sck);
+        if (out_capture_ms) *out_capture_ms = (CFAbsoluteTimeGetCurrent() - tc0) * 1000.0;
+        if (out_used_sck) *out_used_sck = used_sck;
+        if (!img) return -1;
+
+        size_t full_w = CGImageGetWidth(img);
+        size_t full_h = CGImageGetHeight(img);
+        if (out_width) *out_width = (int32_t)full_w;
+        if (out_height) *out_height = (int32_t)full_h;
+
+        CFAbsoluteTime to0 = CFAbsoluteTimeGetCurrent();
+        VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] init];
+        req.recognitionLevel = fast_mode
+            ? VNRequestTextRecognitionLevelFast
+            : VNRequestTextRecognitionLevelAccurate;
+        req.recognitionLanguages = @[@"zh-Hans", @"zh-Hant", @"en-US"];
+        req.usesLanguageCorrection = !fast_mode;
+
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:img options:@{}];
+        NSError *err = nil;
+        BOOL ok = [handler performRequests:@[req] error:&err];
+        if (out_ocr_ms) *out_ocr_ms = (CFAbsoluteTimeGetCurrent() - to0) * 1000.0;
+        CGImageRelease(img);
+
+        if (!ok) return -2;
+
+        NSMutableArray *boxes = [NSMutableArray arrayWithCapacity:req.results.count];
+        for (VNRecognizedTextObservation *obs in req.results) {
+            VNRecognizedText *top = [[obs topCandidates:1] firstObject];
+            if (!top || top.string.length == 0) continue;
+            CGRect bb = obs.boundingBox;
+            double gx = bb.origin.x;
+            double gy = 1.0 - (bb.origin.y + bb.size.height);
+            [boxes addObject:@{
+                @"text": top.string,
+                @"x": @(gx),
+                @"y": @(gy),
+                @"w": @(bb.size.width),
+                @"h": @(bb.size.height),
+                @"confidence": @(top.confidence),
+            }];
+        }
+
+        NSDictionary *payload = @{ @"boxes": boxes };
+        NSError *jsonErr = nil;
+        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&jsonErr];
+        if (!jsonData || jsonErr) return -3;
+
+        if (out_json) {
+            char *buf = (char *)malloc(jsonData.length + 1);
+            if (!buf) return -4;
+            memcpy(buf, jsonData.bytes, jsonData.length);
+            buf[jsonData.length] = '\0';
+            *out_json = buf;
+        }
+        return 0;
+    }
+}
+
+void emo_slack_free_string(char *ptr) {
+    if (ptr) free(ptr);
+}

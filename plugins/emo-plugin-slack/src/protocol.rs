@@ -639,10 +639,12 @@ where
 
                 if prefer_desktop {
                     let probe_override = config.get("desktop_available").and_then(Value::as_bool);
+                    let offline_mock = probe_override.is_some();
                     let det = detect_local_desktop(probe_override).await;
                     if det.detected && det.signed_in {
-                        *state.backend.lock().await =
-                            Some(ActiveBackend::Desktop(Arc::new(DesktopAdapter::new())));
+                        *state.backend.lock().await = Some(ActiveBackend::Desktop(Arc::new(
+                            DesktopAdapter::new_with_mode(offline_mock),
+                        )));
                         state.connected.store(true, Ordering::SeqCst);
                         let detail = "connected (desktop: Slack)".to_owned();
                         *state.detail.lock().await = detail.clone();
