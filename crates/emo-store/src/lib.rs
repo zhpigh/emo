@@ -6,8 +6,9 @@
 use std::path::Path;
 
 use emo_proto::{
-    ApprovalMetadata, ApprovalState, DeliveryStatus, Direction, Envelope, Handoff, MessageKind,
-    Session, SessionState, Visibility,
+    ApprovalMetadata, ApprovalState, DeliveryStatus, Direction, Envelope, Goal, GoalState,
+    GoalStep, Handoff, MessageKind, ReceiptStatus, Session, SessionState, StepReceipt, StepState,
+    Visibility,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -80,6 +81,64 @@ pub const HANDOFF_FACT_COLUMNS: &[&str] = &[
     "completed_at_ms",
 ];
 
+/// Allowlisted columns for `goal_facts`.
+pub const GOAL_FACT_COLUMNS: &[&str] = &[
+    "goal_id",
+    "owner_actor_id",
+    "state",
+    "channel",
+    "target",
+    "session_id",
+    "description_sha256",
+    "description_bytes",
+    "max_steps",
+    "max_retries",
+    "timeout_ms",
+    "total_dispatches",
+    "total_failures",
+    "circuit_breaker_reason",
+    "created_at_ms",
+    "updated_at_ms",
+    "deadline_ms",
+    "completed_at_ms",
+];
+
+/// Allowlisted columns for `goal_step_facts`.
+pub const GOAL_STEP_FACT_COLUMNS: &[&str] = &[
+    "goal_id",
+    "step_id",
+    "state",
+    "required_capabilities",
+    "depends_on",
+    "outbound_delivery",
+    "assigned_actor_id",
+    "selected_channel",
+    "selected_target",
+    "session_id",
+    "handoff_id",
+    "approval_id",
+    "input_sha256",
+    "input_bytes",
+    "attempts",
+    "max_retries",
+    "dispatched_at_ms",
+    "completed_at_ms",
+];
+
+/// Allowlisted columns for `step_receipt_facts`.
+pub const STEP_RECEIPT_FACT_COLUMNS: &[&str] = &[
+    "receipt_id",
+    "goal_id",
+    "step_id",
+    "actor_id",
+    "attempt",
+    "status",
+    "output_sha256",
+    "output_bytes",
+    "error_code",
+    "recorded_at_ms",
+];
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -138,6 +197,62 @@ CREATE TABLE IF NOT EXISTS handoff_facts (
     from_revision INTEGER NOT NULL,
     created_at_ms INTEGER NOT NULL,
     completed_at_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS goal_facts (
+    goal_id TEXT PRIMARY KEY,
+    owner_actor_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    channel TEXT,
+    target TEXT,
+    session_id TEXT,
+    description_sha256 TEXT NOT NULL,
+    description_bytes INTEGER NOT NULL,
+    max_steps INTEGER NOT NULL,
+    max_retries INTEGER NOT NULL,
+    timeout_ms INTEGER NOT NULL,
+    total_dispatches INTEGER NOT NULL,
+    total_failures INTEGER NOT NULL,
+    circuit_breaker_reason TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    deadline_ms INTEGER NOT NULL,
+    completed_at_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS goal_step_facts (
+    goal_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    required_capabilities TEXT NOT NULL,
+    depends_on TEXT NOT NULL,
+    outbound_delivery INTEGER NOT NULL,
+    assigned_actor_id TEXT,
+    selected_channel TEXT,
+    selected_target TEXT,
+    session_id TEXT,
+    handoff_id TEXT,
+    approval_id TEXT,
+    input_sha256 TEXT NOT NULL,
+    input_bytes INTEGER NOT NULL,
+    attempts INTEGER NOT NULL,
+    max_retries INTEGER,
+    dispatched_at_ms INTEGER,
+    completed_at_ms INTEGER,
+    PRIMARY KEY (goal_id, step_id)
+);
+
+CREATE TABLE IF NOT EXISTS step_receipt_facts (
+    receipt_id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    output_sha256 TEXT,
+    output_bytes INTEGER NOT NULL,
+    error_code TEXT,
+    recorded_at_ms INTEGER NOT NULL
 );
 "#;
 
@@ -340,6 +455,126 @@ impl FactStore {
         Ok(())
     }
 
+    pub fn upsert_goal(&self, goal: &Goal) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO goal_facts
+             (goal_id, owner_actor_id, state, channel, target, session_id,
+              description_sha256, description_bytes, max_steps, max_retries, timeout_ms,
+              total_dispatches, total_failures, circuit_breaker_reason,
+              created_at_ms, updated_at_ms, deadline_ms, completed_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             ON CONFLICT(goal_id) DO UPDATE SET
+              state = excluded.state,
+              channel = excluded.channel,
+              target = excluded.target,
+              session_id = excluded.session_id,
+              total_dispatches = excluded.total_dispatches,
+              total_failures = excluded.total_failures,
+              circuit_breaker_reason = excluded.circuit_breaker_reason,
+              updated_at_ms = excluded.updated_at_ms,
+              completed_at_ms = excluded.completed_at_ms",
+            params![
+                goal.goal_id,
+                goal.owner_actor_id,
+                goal_state_str(goal.state),
+                goal.channel,
+                goal.target,
+                goal.session_id,
+                goal.description_sha256,
+                goal.description_bytes as i64,
+                goal.budget.max_steps as i64,
+                goal.budget.max_retries as i64,
+                goal.budget.timeout_ms as i64,
+                goal.total_dispatches as i64,
+                goal.total_failures as i64,
+                goal.circuit_breaker_reason,
+                goal.created_at_ms,
+                goal.updated_at_ms,
+                goal.deadline_ms,
+                goal.completed_at_ms,
+            ],
+        )?;
+        for step in &goal.steps {
+            self.upsert_goal_step(&goal.goal_id, step)?;
+        }
+        Ok(())
+    }
+
+    pub fn upsert_goal_step(&self, goal_id: &str, step: &GoalStep) -> StoreResult<()> {
+        let caps_csv = step.required_capabilities.join(",");
+        let deps_csv = step.depends_on.join(",");
+        self.conn.execute(
+            "INSERT INTO goal_step_facts
+             (goal_id, step_id, state, required_capabilities, depends_on, outbound_delivery,
+              assigned_actor_id, selected_channel, selected_target, session_id, handoff_id,
+              approval_id, input_sha256, input_bytes, attempts, max_retries,
+              dispatched_at_ms, completed_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             ON CONFLICT(goal_id, step_id) DO UPDATE SET
+              state = excluded.state,
+              assigned_actor_id = excluded.assigned_actor_id,
+              selected_channel = excluded.selected_channel,
+              selected_target = excluded.selected_target,
+              session_id = excluded.session_id,
+              handoff_id = excluded.handoff_id,
+              approval_id = excluded.approval_id,
+              attempts = excluded.attempts,
+              dispatched_at_ms = excluded.dispatched_at_ms,
+              completed_at_ms = excluded.completed_at_ms",
+            params![
+                goal_id,
+                step.step_id,
+                step_state_str(step.state),
+                caps_csv,
+                deps_csv,
+                i64::from(step.outbound_delivery),
+                step.assigned_actor_id,
+                step.selected_channel,
+                step.selected_target,
+                step.session_id,
+                step.handoff_id,
+                step.approval_id,
+                step.input_sha256,
+                step.input_bytes as i64,
+                step.attempts as i64,
+                step.max_retries.map(i64::from),
+                step.dispatched_at_ms,
+                step.completed_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_step_receipt(&self, receipt: &StepReceipt) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO step_receipt_facts
+             (receipt_id, goal_id, step_id, actor_id, attempt, status,
+              output_sha256, output_bytes, error_code, recorded_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(receipt_id) DO NOTHING",
+            params![
+                receipt.receipt_id,
+                receipt.goal_id,
+                receipt.step_id,
+                receipt.actor_id,
+                receipt.attempt as i64,
+                receipt_status_str(receipt.status),
+                receipt.output_sha256,
+                receipt.output_bytes as i64,
+                receipt.error_code,
+                receipt.recorded_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn count_goal_facts(&self) -> StoreResult<i64> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM goal_facts", [], |row| row.get(0))?;
+        Ok(count)
+    }
+
     pub fn count_task_facts(&self) -> StoreResult<i64> {
         let count: i64 = self
             .conn
@@ -432,5 +667,35 @@ fn visibility_str(v: Visibility) -> &'static str {
         Visibility::Metadata => "metadata",
         Visibility::HandoffPayload => "handoff_payload",
         Visibility::SourceBody => "source_body",
+    }
+}
+
+fn goal_state_str(s: GoalState) -> &'static str {
+    match s {
+        GoalState::Pending => "pending",
+        GoalState::Running => "running",
+        GoalState::AwaitingApproval => "awaiting_approval",
+        GoalState::Completed => "completed",
+        GoalState::CircuitBroken => "circuit_broken",
+        GoalState::Canceled => "canceled",
+    }
+}
+
+fn step_state_str(s: StepState) -> &'static str {
+    match s {
+        StepState::Pending => "pending",
+        StepState::Ready => "ready",
+        StepState::Dispatched => "dispatched",
+        StepState::AwaitingApproval => "awaiting_approval",
+        StepState::Completed => "completed",
+        StepState::Failed => "failed",
+        StepState::Canceled => "canceled",
+    }
+}
+
+fn receipt_status_str(s: ReceiptStatus) -> &'static str {
+    match s {
+        ReceiptStatus::Completed => "completed",
+        ReceiptStatus::Failed => "failed",
     }
 }

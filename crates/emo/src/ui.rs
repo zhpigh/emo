@@ -179,6 +179,16 @@ async fn handle_http(
                 .await
                 .map(|v| v["approvals"].clone())
                 .unwrap_or_else(|_| json!([]));
+            let goals = client
+                .call(IpcCommand::ListGoals { state: None })
+                .await
+                .map(|v| v["goals"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let actors = client
+                .call(IpcCommand::ListActors)
+                .await
+                .map(|v| v["actors"].clone())
+                .unwrap_or_else(|_| json!([]));
             write_json(
                 &mut write_half,
                 200,
@@ -187,10 +197,52 @@ async fn handle_http(
                     "conversations": conversations,
                     "messages": messages,
                     "sessions": sessions,
-                    "approvals": approvals
+                    "approvals": approvals,
+                    "goals": goals,
+                    "actors": actors
                 }),
             )
             .await
+        }
+        ("POST", p) if p.starts_with("/api/goals/") && p.ends_with("/dispatch") => {
+            let goal_id = p
+                .trim_start_matches("/api/goals/")
+                .trim_end_matches("/dispatch")
+                .to_string();
+            match client.call(IpcCommand::DispatchGoal { goal_id }).await {
+                Ok(data) => write_json(&mut write_half, 200, &data).await,
+                Err(emo_daemon::DaemonError::Ipc { code, message }) => {
+                    write_json(
+                        &mut write_half,
+                        409,
+                        &json!({"error_code": code, "error": message}),
+                    )
+                    .await
+                }
+                Err(err) => {
+                    write_json(&mut write_half, 502, &json!({"error": err.to_string()})).await
+                }
+            }
+        }
+        ("POST", p) if p.starts_with("/api/goals/") && p.ends_with("/cancel") => {
+            let goal_id = p
+                .trim_start_matches("/api/goals/")
+                .trim_end_matches("/cancel")
+                .to_string();
+            match client.call(IpcCommand::CancelGoal { goal_id }).await {
+                Ok(data) => write_json(&mut write_half, 200, &data).await,
+                Err(emo_daemon::DaemonError::Ipc { code, message }) => {
+                    write_json(
+                        &mut write_half,
+                        409,
+                        &json!({"error_code": code, "error": message}),
+                    )
+                    .await
+                }
+                Err(err) => {
+                    write_json(&mut write_half, 502, &json!({"error": err.to_string()})).await
+                }
+            }
         }
         ("POST", p) if p.starts_with("/api/approvals/") && p.ends_with("/approve") => {
             let approval_id = p

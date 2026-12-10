@@ -31,6 +31,18 @@
   button.reject { background: #4d1919; border-color: var(--err); color: #ffd9d9; }
   button:hover { filter: brightness(1.12); }
   .empty { color: var(--muted); font-size: 13px; font-style: italic; }
+  .steps { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .step { border-left: 2px solid var(--border); padding: 6px 8px; background: #0c0e14; border-radius: 0 6px 6px 0; }
+  .step.dispatched { border-left-color: var(--accent); }
+  .step.awaiting_approval { border-left-color: var(--warn); }
+  .step.completed { border-left-color: var(--ok); }
+  .step.failed, .step.canceled { border-left-color: var(--err); }
+  .actors { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .actor-chip { font-size: 11px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: #0c0e14; }
+  .actor-chip.ok { border-color: var(--ok); }
+  .actor-chip.err { border-color: var(--err); color: var(--muted); }
+  .breaker { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #3b1313; border: 1px solid var(--err); color: #ffd9d9; font-size: 12px; }
+  section.wide { grid-column: 1 / -1; }
 </style>
 </head>
 <body>
@@ -42,6 +54,11 @@
   </div>
 </header>
 <main>
+  <section class="wide">
+    <h2>Goals &amp; Dispatch</h2>
+    <div id="actors" class="actors"></div>
+    <div id="goals"></div>
+  </section>
   <section>
     <h2>Pending Send Approvals</h2>
     <div id="approvals"></div>
@@ -179,9 +196,114 @@ function renderMessages(list) {
   }
 }
 
+function stateBadgeClass(state) {
+  if (state === "completed" || state === "approved") return "badge ok";
+  if (state === "running" || state === "dispatched" || state === "pending" || state === "ready" || state === "awaiting_approval") return "badge warn";
+  return "badge err";
+}
+
+function renderActors(list) {
+  const root = document.getElementById("actors");
+  root.replaceChildren();
+  if (!list || list.length === 0) {
+    root.appendChild(el("span", "empty", "No registered AI actors."));
+    return;
+  }
+  for (const a of list) {
+    const label = a.actor_id + " [" + (a.capabilities || []).join(",") + "] · "
+      + a.latency_ms + "ms · load " + a.active_steps + "/" + a.max_concurrency
+      + (a.healthy ? " · healthy" : " · offline");
+    root.appendChild(el("span", "actor-chip " + (a.healthy ? "ok" : "err"), label));
+  }
+}
+
+function renderGoals(list) {
+  const root = document.getElementById("goals");
+  root.replaceChildren();
+  if (!list || list.length === 0) {
+    root.appendChild(el("div", "empty", "No Stage 3 goals yet."));
+    return;
+  }
+  for (const g of list) {
+    const card = el("div", "item");
+    const top = el("div", "row");
+    const title = g.goal_id + (g.channel ? (" · " + g.channel + (g.target ? "/" + g.target : "")) : "");
+    top.appendChild(el("strong", "", title));
+    top.appendChild(el("span", stateBadgeClass(g.state), g.state));
+    card.appendChild(top);
+
+    const meta = "dispatches=" + g.total_dispatches + "/" + g.budget.max_steps
+      + " · failures=" + g.total_failures
+      + " · max_retries=" + g.budget.max_retries
+      + " · desc_sha=" + g.description_sha256.slice(0, 12)
+      + (g.session_id ? (" · session=" + g.session_id) : "");
+    card.appendChild(el("div", "mono", meta));
+
+    if (g.state === "circuit_broken" || g.circuit_breaker_reason) {
+      card.appendChild(el("div", "breaker", "Circuit Breaker Tripped: " + (g.circuit_breaker_reason || "budget_exhausted")));
+    }
+
+    const stepsWrap = el("div", "steps");
+    for (const s of (g.steps || [])) {
+      const sNode = el("div", "step " + s.state);
+      const sTop = el("div", "row");
+      const routeText = (s.assigned_actor_id || "unassigned")
+        + (s.selected_channel ? (" via " + s.selected_channel) : "")
+        + (s.selected_target ? (" → " + s.selected_target) : "");
+      sTop.appendChild(el("strong", "", s.step_id + " (" + routeText + ")"));
+      sTop.appendChild(el("span", stateBadgeClass(s.state), s.state + " · try " + s.attempts));
+      sNode.appendChild(sTop);
+
+      const sMetaParts = [
+        "caps=[" + (s.required_capabilities || []).join(",") + "]"
+      ];
+      if (s.depends_on && s.depends_on.length > 0) {
+        sMetaParts.push("deps=[" + s.depends_on.join(",") + "]");
+      }
+      if (s.outbound_delivery) sMetaParts.push("outbound_delivery=true");
+      if (s.handoff_id) sMetaParts.push("handoff=" + s.handoff_id);
+      if (s.approval_id) sMetaParts.push("approval=" + s.approval_id);
+      sNode.appendChild(el("div", "mono", sMetaParts.join(" · ")));
+
+      if (s.last_receipt) {
+        const r = s.last_receipt;
+        const rLine = "receipt " + r.receipt_id + ": " + r.status
+          + " by " + r.actor_id + " (attempt " + r.attempt + ", " + r.output_bytes + "B"
+          + (r.error_code ? (", err=" + r.error_code) : "") + ")";
+        sNode.appendChild(el("div", "mono", rLine));
+      }
+      stepsWrap.appendChild(sNode);
+    }
+    card.appendChild(stepsWrap);
+
+    if (g.state === "pending" || g.state === "running" || g.state === "awaiting_approval") {
+      const actions = el("div", "row");
+      actions.style.marginTop = "8px";
+      if (g.state === "pending" || g.state === "running") {
+        const dispBtn = el("button", "approve", "Dispatch Ready");
+        dispBtn.onclick = async () => {
+          try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/dispatch", "POST", {}); await refresh(); }
+          catch (e) { alert("Dispatch failed: " + e.message); }
+        };
+        actions.appendChild(dispBtn);
+      }
+      const cancelBtn = el("button", "reject", "Cancel Goal");
+      cancelBtn.onclick = async () => {
+        try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/cancel", "POST", {}); await refresh(); }
+        catch (e) { alert("Cancel failed: " + e.message); }
+      };
+      actions.appendChild(cancelBtn);
+      card.appendChild(actions);
+    }
+    root.appendChild(card);
+  }
+}
+
 async function refresh() {
   try {
     const data = await api("/api/state");
+    renderActors(data.actors);
+    renderGoals(data.goals);
     renderApprovals(data.approvals);
     renderChannels(data.channels);
     renderSessions(data.sessions);

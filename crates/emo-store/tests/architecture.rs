@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use emo_proto::{
-    ApprovalMetadata, ApprovalState, DeliveryStatus, Envelope, Handoff, MessageKind, Session,
-    SessionState, Visibility,
+    ApprovalMetadata, ApprovalState, DeliveryStatus, Envelope, Goal, GoalBudget, GoalState,
+    GoalStep, Handoff, MessageKind, ReceiptStatus, Session, SessionState, StepReceipt, StepState,
+    Visibility,
 };
 use emo_store::{
-    APPROVAL_FACT_COLUMNS, FactStore, HANDOFF_FACT_COLUMNS, SESSION_FACT_COLUMNS, TASK_FACT_COLUMNS,
+    APPROVAL_FACT_COLUMNS, FactStore, GOAL_FACT_COLUMNS, GOAL_STEP_FACT_COLUMNS,
+    HANDOFF_FACT_COLUMNS, SESSION_FACT_COLUMNS, STEP_RECEIPT_FACT_COLUMNS, TASK_FACT_COLUMNS,
 };
 
 #[test]
@@ -18,6 +20,11 @@ fn persisted_schema_matches_exact_metadata_only_allowlist() {
             "approval_facts",
             APPROVAL_FACT_COLUMNS.iter().copied().collect(),
         ),
+        ("goal_facts", GOAL_FACT_COLUMNS.iter().copied().collect()),
+        (
+            "goal_step_facts",
+            GOAL_STEP_FACT_COLUMNS.iter().copied().collect(),
+        ),
         (
             "handoff_facts",
             HANDOFF_FACT_COLUMNS.iter().copied().collect(),
@@ -25,6 +32,10 @@ fn persisted_schema_matches_exact_metadata_only_allowlist() {
         (
             "session_facts",
             SESSION_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "step_receipt_facts",
+            STEP_RECEIPT_FACT_COLUMNS.iter().copied().collect(),
         ),
         ("task_facts", TASK_FACT_COLUMNS.iter().copied().collect()),
     ]);
@@ -94,6 +105,16 @@ fn proto_metadata_structs_have_no_body_fields() {
         ),
         ("Session", include_str!("../../emo-proto/src/collab.rs")),
         ("Handoff", include_str!("../../emo-proto/src/collab.rs")),
+        ("Goal", include_str!("../../emo-proto/src/dispatch.rs")),
+        ("GoalStep", include_str!("../../emo-proto/src/dispatch.rs")),
+        (
+            "StepReceipt",
+            include_str!("../../emo-proto/src/dispatch.rs"),
+        ),
+        (
+            "RegisteredActor",
+            include_str!("../../emo-proto/src/dispatch.rs"),
+        ),
     ] {
         let marker = format!("pub struct {name} {{");
         let block = src
@@ -127,6 +148,9 @@ fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
     let db_path = dir.path().join("facts.db");
     let canary_inbound = "CANARY_SECRET_INBOUND_BODY_99118822";
     let canary_outbound = "CANARY_SECRET_OUTBOUND_BODY_77334455";
+    let canary_goal_desc = "CANARY_SECRET_GOAL_DESC_55667788";
+    let canary_step_input = "CANARY_SECRET_STEP_INPUT_44332211";
+    let canary_receipt_out = "CANARY_SECRET_RECEIPT_OUT_88990011";
 
     {
         let store = FactStore::open(&db_path).unwrap();
@@ -202,6 +226,66 @@ fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
             completed_at_ms: Some(1_700_000_001_500),
         };
         store.record_handoff(&handoff).unwrap();
+
+        let receipt = StepReceipt {
+            receipt_id: "rcp_1".into(),
+            goal_id: "goal_1".into(),
+            step_id: "step_1".into(),
+            actor_id: "ai-a".into(),
+            attempt: 1,
+            status: ReceiptStatus::Completed,
+            output_sha256: Some(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            ),
+            output_bytes: canary_receipt_out.len(),
+            error_code: None,
+            recorded_at_ms: 1_700_000_002_000,
+        };
+        let goal = Goal {
+            goal_id: "goal_1".into(),
+            owner_actor_id: "human".into(),
+            state: GoalState::Completed,
+            channel: Some("loopback".into()),
+            target: Some("conv_1".into()),
+            session_id: Some("sess_1".into()),
+            description_sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+                .into(),
+            description_bytes: canary_goal_desc.len(),
+            budget: GoalBudget::default(),
+            total_dispatches: 1,
+            total_failures: 0,
+            circuit_breaker_reason: None,
+            steps: vec![GoalStep {
+                step_id: "step_1".into(),
+                state: StepState::Completed,
+                depends_on: vec![],
+                required_capabilities: vec!["analyze".into()],
+                channel: Some("loopback".into()),
+                target: Some("conv_1".into()),
+                outbound_delivery: false,
+                assigned_actor_id: Some("ai-a".into()),
+                selected_channel: Some("loopback".into()),
+                selected_target: Some("conv_1".into()),
+                session_id: Some("sess_1".into()),
+                handoff_id: None,
+                approval_id: None,
+                input_sha256: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+                    .into(),
+                input_bytes: canary_step_input.len(),
+                attempts: 1,
+                max_retries: None,
+                dispatched_at_ms: Some(1_700_000_001_000),
+                claimed_at_ms: Some(1_700_000_001_100),
+                completed_at_ms: Some(1_700_000_002_000),
+                last_receipt: Some(receipt.clone()),
+            }],
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_002_000,
+            deadline_ms: 1_700_000_300_000,
+            completed_at_ms: Some(1_700_000_002_000),
+        };
+        store.upsert_goal(&goal).unwrap();
+        store.record_step_receipt(&receipt).unwrap();
         store.checkpoint_truncate().unwrap();
     }
 
@@ -209,18 +293,19 @@ fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
         let entry = entry.unwrap();
         if entry.path().is_file() {
             let raw = std::fs::read(entry.path()).unwrap();
-            assert!(
-                !raw.windows(canary_inbound.len())
-                    .any(|w| w == canary_inbound.as_bytes()),
-                "inbound body canary leaked to {:?}",
-                entry.path()
-            );
-            assert!(
-                !raw.windows(canary_outbound.len())
-                    .any(|w| w == canary_outbound.as_bytes()),
-                "outbound body canary leaked to {:?}",
-                entry.path()
-            );
+            for (label, canary) in [
+                ("inbound body", canary_inbound),
+                ("outbound body", canary_outbound),
+                ("goal description", canary_goal_desc),
+                ("step input", canary_step_input),
+                ("receipt output", canary_receipt_out),
+            ] {
+                assert!(
+                    !raw.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                    "{label} canary leaked to {:?}",
+                    entry.path()
+                );
+            }
         }
     }
 }

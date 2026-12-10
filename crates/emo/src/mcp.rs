@@ -3,7 +3,7 @@
 //! server-side by `emo-daemon`.
 
 use emo_daemon::{EmoHome, IpcClient};
-use emo_proto::{Actor, IpcCommand, Visibility};
+use emo_proto::{Actor, GoalState, IpcCommand, ReceiptStatus, Visibility};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -181,6 +181,72 @@ async fn dispatch_tool(
                 note: opt_str(&args, "note"),
             }
         }
+        "register_actor" => {
+            let capabilities = opt_str_vec(&args, "capabilities")?;
+            let channels = opt_str_vec(&args, "channels")?;
+            IpcCommand::RegisterActor {
+                actor_id: opt_str(&args, "actor_id"),
+                display_name: opt_str(&args, "display_name"),
+                capabilities,
+                channels,
+                latency_ms: args
+                    .get("latency_ms")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32),
+                max_concurrency: args
+                    .get("max_concurrency")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32),
+                available: args.get("available").and_then(Value::as_bool),
+                ttl_ms: args.get("ttl_ms").and_then(Value::as_u64),
+            }
+        }
+        "claim_goal_step" => IpcCommand::ClaimGoalStep {
+            goal_id: opt_str(&args, "goal_id"),
+            step_id: opt_str(&args, "step_id"),
+        },
+        "report_step_receipt" => {
+            let goal_id = req_str(&args, "goal_id")?;
+            let step_id = req_str(&args, "step_id")?;
+            let status_raw = req_str(&args, "status")?;
+            let status = match status_raw.as_str() {
+                "completed" => ReceiptStatus::Completed,
+                "failed" => ReceiptStatus::Failed,
+                other => {
+                    return Err((
+                        "invalid_input".into(),
+                        format!("invalid receipt status: {other}"),
+                    ));
+                }
+            };
+            IpcCommand::ReportStepReceipt {
+                goal_id,
+                step_id,
+                status,
+                output: opt_str(&args, "output"),
+                outbound_text: opt_str(&args, "outbound_text"),
+                approval_id: opt_str(&args, "approval_id"),
+                error_code: opt_str(&args, "error_code"),
+            }
+        }
+        "list_goals" => {
+            let state = match opt_str(&args, "state").as_deref() {
+                None => None,
+                Some("pending") => Some(GoalState::Pending),
+                Some("running") => Some(GoalState::Running),
+                Some("awaiting_approval") => Some(GoalState::AwaitingApproval),
+                Some("completed") => Some(GoalState::Completed),
+                Some("circuit_broken") => Some(GoalState::CircuitBroken),
+                Some("canceled") => Some(GoalState::Canceled),
+                Some(other) => {
+                    return Err((
+                        "invalid_input".into(),
+                        format!("invalid goal state: {other}"),
+                    ));
+                }
+            };
+            IpcCommand::ListGoals { state }
+        }
         _ => {
             return Err(("unknown_tool".into(), format!("unknown tool: {name}")));
         }
@@ -206,6 +272,29 @@ fn req_str(args: &Value, key: &str) -> Result<String, (String, String)> {
             format!("missing required string argument `{key}`"),
         )
     })
+}
+
+fn opt_str_vec(args: &Value, key: &str) -> Result<Vec<String>, (String, String)> {
+    let Some(val) = args.get(key) else {
+        return Ok(Vec::new());
+    };
+    let Some(arr) = val.as_array() else {
+        return Err((
+            "invalid_input".into(),
+            format!("argument `{key}` must be an array of strings"),
+        ));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err((
+                "invalid_input".into(),
+                format!("argument `{key}` must contain only strings"),
+            ));
+        };
+        out.push(s.to_string());
+    }
+    Ok(out)
 }
 
 fn jsonrpc_ok(id: Value, result: Value) -> Value {
@@ -335,6 +424,78 @@ fn tool_definitions() -> Value {
                     },
                     "expected_revision": { "type": "integer", "minimum": 1 },
                     "note": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "register_actor",
+            "description": "Register or refresh heartbeat for this AI actor with capability tags, channel affinities, and latency hint.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["capabilities"],
+                "properties": {
+                    "actor_id": { "type": "string" },
+                    "display_name": { "type": "string" },
+                    "capabilities": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    },
+                    "channels": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    },
+                    "latency_ms": { "type": "integer", "minimum": 0 },
+                    "max_concurrency": { "type": "integer", "minimum": 1 },
+                    "available": { "type": "boolean" },
+                    "ttl_ms": { "type": "integer", "minimum": 1000, "maximum": 3600000 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "claim_goal_step",
+            "description": "Claim a dispatched Stage 3 goal step assigned to this actor (returns ephemeral in-memory step input and upstream outputs).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "goal_id": { "type": "string" },
+                    "step_id": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "report_step_receipt",
+            "description": "Report completion or failure receipt for an assigned goal step. Outbound delivery steps automatically stage a pending human approval.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["goal_id", "step_id", "status"],
+                "properties": {
+                    "goal_id": { "type": "string" },
+                    "step_id": { "type": "string" },
+                    "status": {
+                        "type": "string",
+                        "enum": ["completed", "failed"]
+                    },
+                    "output": { "type": "string" },
+                    "outbound_text": { "type": "string" },
+                    "approval_id": { "type": "string" },
+                    "error_code": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_goals",
+            "description": "List Stage 3 autonomous goals (metadata, step routing, receipts, and circuit-breaker status).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "state": {
+                        "type": "string",
+                        "enum": ["pending", "running", "awaiting_approval", "completed", "circuit_broken", "canceled"]
+                    }
                 },
                 "additionalProperties": false
             }

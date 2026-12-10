@@ -205,6 +205,10 @@ impl CollabEngine {
         sessions
     }
 
+    pub fn get_session(&self, session_id: &str) -> Option<&Session> {
+        self.sessions.get(session_id)
+    }
+
     pub fn get_handoff_note(&self, caller: &Actor, handoff_id: &str) -> Option<String> {
         let note = self.handoff_notes.get(handoff_id)?;
         if caller.kind == ActorKind::Human {

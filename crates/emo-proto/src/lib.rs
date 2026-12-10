@@ -5,12 +5,17 @@
 
 pub mod approval;
 pub mod collab;
+pub mod dispatch;
 pub mod envelope;
 pub mod ipc;
 pub mod plugin;
 
 pub use approval::{ApprovalMetadata, ApprovalState, ApprovalView};
 pub use collab::{Actor, ActorKind, Handoff, Session, SessionState, Visibility};
+pub use dispatch::{
+    ClaimedStep, Goal, GoalBudget, GoalState, GoalStep, GoalStepSpec, GoalView, ReceiptStatus,
+    RegisteredActor, StepReceipt, StepState,
+};
 pub use envelope::{
     ChannelStatus, ConversationSummary, DeliveryStatus, Direction, Envelope, MAX_FRAME_BYTES,
     MAX_IDENTIFIER_BYTES, MessageKind, MessageView, PROTOCOL_VERSION,

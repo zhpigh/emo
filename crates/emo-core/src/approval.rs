@@ -172,6 +172,11 @@ impl ApprovalEngine {
         Some(record.meta.clone())
     }
 
+    pub fn get_metadata(&mut self, approval_id: &str, now_ms: i64) -> Option<ApprovalMetadata> {
+        self.expire_stale(now_ms);
+        self.records.get(approval_id).map(|r| r.meta.clone())
+    }
+
     pub fn list(
         &mut self,
         pending_only: bool,

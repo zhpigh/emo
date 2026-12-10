@@ -11,7 +11,7 @@ use emo_daemon::{
     DaemonConfig, EmoHome, IpcClient, disable_plugin, enable_plugin, install_plugin,
     list_installed_plugins, remove_plugin, run_daemon,
 };
-use emo_proto::{Actor, IpcCommand, Visibility};
+use emo_proto::{Actor, GoalBudget, GoalState, GoalStepSpec, IpcCommand, Visibility};
 use emo_store::FactStore;
 use serde_json::{Value, json};
 
@@ -100,6 +100,16 @@ enum Commands {
         #[command(subcommand)]
         action: SessionCmd,
     },
+    /// Manage Stage 3 autonomous goals, step routing, and circuit breaker.
+    Goal {
+        #[command(subcommand)]
+        action: GoalCmd,
+    },
+    /// Register and inspect live AI actors for Stage 3 autonomous routing.
+    Actor {
+        #[command(subcommand)]
+        action: ActorCmd,
+    },
     /// Manage out-of-process channel plugins.
     Plugin {
         #[command(subcommand)]
@@ -169,6 +179,90 @@ enum PluginCmd {
     Enable { id: String },
     Disable { id: String },
     Remove { id: String },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum GoalStateArg {
+    Pending,
+    Running,
+    AwaitingApproval,
+    Completed,
+    CircuitBroken,
+    Canceled,
+}
+
+impl From<GoalStateArg> for GoalState {
+    fn from(s: GoalStateArg) -> Self {
+        match s {
+            GoalStateArg::Pending => GoalState::Pending,
+            GoalStateArg::Running => GoalState::Running,
+            GoalStateArg::AwaitingApproval => GoalState::AwaitingApproval,
+            GoalStateArg::Completed => GoalState::Completed,
+            GoalStateArg::CircuitBroken => GoalState::CircuitBroken,
+            GoalStateArg::Canceled => GoalState::Canceled,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum GoalCmd {
+    /// Create a goal with a step dependency graph and execution budget.
+    Create {
+        #[arg(long)]
+        description: String,
+        #[arg(long)]
+        channel: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
+        /// JSON array of GoalStepSpec objects.
+        #[arg(long)]
+        steps_json: String,
+        #[arg(long, default_value_t = 16)]
+        max_steps: u32,
+        #[arg(long, default_value_t = 2)]
+        max_retries: u32,
+        #[arg(long, default_value_t = 300_000)]
+        timeout_ms: u64,
+        /// Immediately dispatch ready steps after creating the goal.
+        #[arg(long)]
+        dispatch: bool,
+    },
+    /// List goals (metadata, step routing, receipts, circuit-breaker status).
+    List {
+        #[arg(long, value_enum)]
+        state: Option<GoalStateArg>,
+    },
+    /// Show detailed status for a single goal.
+    Show { goal_id: String },
+    /// Dispatch ready steps of a goal via the autonomous routing engine.
+    Dispatch { goal_id: String },
+    /// Cancel a goal and zeroize its in-memory payloads.
+    Cancel { goal_id: String },
+}
+
+#[derive(Subcommand)]
+enum ActorCmd {
+    /// Register or heartbeat an AI actor with capability tags and latency.
+    Register {
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        display_name: Option<String>,
+        #[arg(long = "capability", value_delimiter = ',')]
+        capabilities: Vec<String>,
+        #[arg(long = "channel", value_delimiter = ',')]
+        channels: Vec<String>,
+        #[arg(long)]
+        latency_ms: Option<u32>,
+        #[arg(long)]
+        max_concurrency: Option<u32>,
+        #[arg(long)]
+        ttl_ms: Option<u64>,
+        #[arg(long)]
+        unavailable: bool,
+    },
+    /// List registered AI actors and their live availability.
+    List,
 }
 
 fn main() -> ExitCode {
@@ -337,6 +431,71 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), String> {
                     note,
                 },
                 SessionCmd::Resolve { session_id } => IpcCommand::ResolveSession { session_id },
+            };
+            let data = client.call(command).await.map_err(|e| e.to_string())?;
+            print_json(&data)
+        }
+        Commands::Goal { action } => {
+            let client = IpcClient::new(home, Actor::human());
+            let command = match action {
+                GoalCmd::Create {
+                    description,
+                    channel,
+                    target,
+                    steps_json,
+                    max_steps,
+                    max_retries,
+                    timeout_ms,
+                    dispatch,
+                } => {
+                    let steps: Vec<GoalStepSpec> = serde_json::from_str(&steps_json)
+                        .map_err(|e| format!("invalid --steps-json: {e}"))?;
+                    IpcCommand::CreateGoal {
+                        description,
+                        channel,
+                        target,
+                        steps,
+                        budget: Some(GoalBudget {
+                            max_steps,
+                            max_retries,
+                            timeout_ms,
+                        }),
+                        auto_dispatch: dispatch,
+                    }
+                }
+                GoalCmd::List { state } => IpcCommand::ListGoals {
+                    state: state.map(Into::into),
+                },
+                GoalCmd::Show { goal_id } => IpcCommand::GetGoal { goal_id },
+                GoalCmd::Dispatch { goal_id } => IpcCommand::DispatchGoal { goal_id },
+                GoalCmd::Cancel { goal_id } => IpcCommand::CancelGoal { goal_id },
+            };
+            let data = client.call(command).await.map_err(|e| e.to_string())?;
+            print_json(&data)
+        }
+        Commands::Actor { action } => {
+            let client = IpcClient::new(home, Actor::human());
+            let command = match action {
+                ActorCmd::Register {
+                    actor,
+                    display_name,
+                    capabilities,
+                    channels,
+                    latency_ms,
+                    max_concurrency,
+                    ttl_ms,
+                    unavailable,
+                } => IpcCommand::RegisterActor {
+                    actor_id: Some(actor),
+                    display_name,
+                    capabilities,
+                    channels,
+                    latency_ms,
+                    max_concurrency,
+                    available: Some(!unavailable),
+                    ttl_ms,
+                },
+                ActorCmd::List => IpcCommand::ListActors,
             };
             let data = client.call(command).await.map_err(|e| e.to_string())?;
             print_json(&data)

@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use emo_core::{
-    ApprovalEngine, CollabEngine, RingBuffer, constant_time_eq, generate_hex_token, now_unix_ms,
+    ApprovalEngine, CollabEngine, DispatchEngine, DispatchOutcome, RingBuffer, constant_time_eq,
+    generate_hex_token, now_unix_ms,
 };
 use emo_proto::{
     ActorKind, DeliveryStatus, IpcCommand, IpcRequest, IpcResponse, MAX_FRAME_BYTES,
@@ -30,7 +31,30 @@ struct CoreState {
     ring: RingBuffer,
     approvals: ApprovalEngine,
     collab: CollabEngine,
+    dispatch: DispatchEngine,
     store: FactStore,
+}
+
+fn persist_dispatch_outcome(store: &FactStore, outcome: &DispatchOutcome) {
+    if let Err(err) = store.upsert_goal(&outcome.goal) {
+        tracing::warn!(error = %err, "failed to persist goal metadata");
+    }
+    if let Some(ref receipt) = outcome.receipt
+        && let Err(err) = store.record_step_receipt(receipt)
+    {
+        tracing::warn!(error = %err, "failed to persist step receipt metadata");
+    }
+    if let Some(ref approval) = outcome.pending_approval
+        && let Err(err) = store.upsert_approval(approval)
+    {
+        tracing::warn!(error = %err, "failed to persist goal approval metadata");
+    }
+    for session in &outcome.created_or_updated_sessions {
+        let _ = store.upsert_session(session);
+    }
+    for handoff in &outcome.recorded_handoffs {
+        let _ = store.record_handoff(handoff);
+    }
 }
 
 struct DaemonRuntime {
@@ -77,6 +101,7 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
         ring: RingBuffer::default(),
         approvals: ApprovalEngine::new(),
         collab: CollabEngine::new(),
+        dispatch: DispatchEngine::new(),
         store,
     }));
     let inbound_notify = Arc::new(Notify::new());
@@ -223,12 +248,15 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
         ),
         IpcCommand::Doctor => {
             let channels = rt.plugins.list_channels().await.unwrap_or_default();
-            let (ring_len, latest_seq, facts_count) = {
+            let now_ms = now_unix_ms();
+            let (ring_len, latest_seq, facts_count, goal_facts_count, actor_count) = {
                 let guard = rt.core.lock().expect("core lock poisoned");
                 (
                     guard.ring.len(),
                     guard.ring.latest_seq(),
                     guard.store.count_task_facts().unwrap_or(0),
+                    guard.store.count_goal_facts().unwrap_or(0),
+                    guard.dispatch.list_actors(now_ms).len(),
                 )
             };
             IpcResponse::ok(
@@ -241,6 +269,8 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     "in_memory_messages": ring_len,
                     "latest_seq": latest_seq,
                     "persisted_fact_rows": facts_count,
+                    "persisted_goal_rows": goal_facts_count,
+                    "registered_actors": actor_count,
                     "channels": channels,
                 }),
             )
@@ -442,6 +472,7 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
 
             match send_res {
                 Ok(sent) => {
+                    let channels = rt.plugins.list_channels().await.unwrap_or_default();
                     let mut guard = rt.core.lock().expect("core lock poisoned");
                     let updated_meta = guard
                         .approvals
@@ -457,13 +488,29 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                         updated_meta.body_bytes,
                         sent.timestamp_ms,
                     );
+                    let goal_closure = {
+                        let CoreState {
+                            dispatch, collab, ..
+                        } = &mut *guard;
+                        dispatch.on_approval_resolved(
+                            &approval_id,
+                            true,
+                            &channels,
+                            collab,
+                            sent.timestamp_ms,
+                        )
+                    };
+                    if let Some(ref outcome) = goal_closure {
+                        persist_dispatch_outcome(&guard.store, outcome);
+                    }
                     IpcResponse::ok(
                         req_id,
                         json!({
                             "sent": true,
                             "message_id": sent.message_id,
                             "timestamp_ms": sent.timestamp_ms,
-                            "approval": updated_meta
+                            "approval": updated_meta,
+                            "goal_updated": goal_closure.map(|o| o.goal)
                         }),
                     )
                 }
@@ -490,14 +537,27 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     "only the human owner may reject outbound sends",
                 );
             }
+            let now_ms = now_unix_ms();
             let mut guard = rt.core.lock().expect("core lock poisoned");
-            match guard
-                .approvals
-                .reject(&approval_id, &req.actor.id, now_unix_ms())
-            {
+            match guard.approvals.reject(&approval_id, &req.actor.id, now_ms) {
                 Ok(meta) => {
                     let _ = guard.store.upsert_approval(&meta);
-                    IpcResponse::ok(req_id, json!({ "approval": meta }))
+                    let goal_closure = {
+                        let CoreState {
+                            dispatch, collab, ..
+                        } = &mut *guard;
+                        dispatch.on_approval_resolved(&approval_id, false, &[], collab, now_ms)
+                    };
+                    if let Some(ref outcome) = goal_closure {
+                        persist_dispatch_outcome(&guard.store, outcome);
+                    }
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "approval": meta,
+                            "goal_updated": goal_closure.map(|o| o.goal)
+                        }),
+                    )
                 }
                 Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
             }
@@ -609,6 +669,247 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             match rt.plugins.reload().await {
                 Ok(()) => IpcResponse::ok(req_id, json!({ "reloaded": true })),
                 Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::RegisterActor {
+            actor_id,
+            display_name,
+            capabilities,
+            channels,
+            latency_ms,
+            max_concurrency,
+            available,
+            ttl_ms,
+        } => {
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            match guard.dispatch.register_actor(
+                &req.actor,
+                actor_id,
+                display_name,
+                capabilities,
+                channels,
+                latency_ms,
+                max_concurrency,
+                available,
+                ttl_ms,
+                now_unix_ms(),
+            ) {
+                Ok(actor) => IpcResponse::ok(req_id, json!({ "actor": actor })),
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::ListActors => {
+            let guard = rt.core.lock().expect("core lock poisoned");
+            let actors = guard.dispatch.list_actors(now_unix_ms());
+            IpcResponse::ok(req_id, json!({ "actors": actors }))
+        }
+        IpcCommand::CreateGoal {
+            description,
+            channel,
+            target,
+            steps,
+            budget,
+            auto_dispatch,
+        } => {
+            let channels = if auto_dispatch {
+                rt.plugins.list_channels().await.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            let created = match guard.dispatch.create_goal(
+                &req.actor,
+                description,
+                channel,
+                target,
+                steps,
+                budget,
+                now_ms,
+            ) {
+                Ok(goal) => {
+                    if let Err(err) = guard.store.upsert_goal(&goal) {
+                        tracing::warn!(error = %err, "failed to persist created goal metadata");
+                    }
+                    goal
+                }
+                Err(err) => return IpcResponse::err(req_id, err.code(), err.to_string()),
+            };
+
+            if !auto_dispatch {
+                return IpcResponse::ok(req_id, json!({ "goal": created }));
+            }
+
+            let dispatch_res = {
+                let CoreState {
+                    dispatch, collab, ..
+                } = &mut *guard;
+                dispatch.dispatch_goal(&req.actor, &created.goal_id, &channels, collab, now_ms)
+            };
+            match dispatch_res {
+                Ok(outcome) => {
+                    persist_dispatch_outcome(&guard.store, &outcome);
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "goal": outcome.goal,
+                            "dispatched_steps": outcome.dispatched_steps,
+                            "handoffs": outcome.recorded_handoffs,
+                            "circuit_broken": outcome.circuit_broken
+                        }),
+                    )
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::ListGoals { state } => {
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            let timed_out = guard.dispatch.check_timeouts(now_ms);
+            for g in &timed_out {
+                let _ = guard.store.upsert_goal(g);
+            }
+            let goals = guard.dispatch.list_goals(state, now_ms);
+            IpcResponse::ok(req_id, json!({ "goals": goals }))
+        }
+        IpcCommand::GetGoal { goal_id } => {
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            let timed_out = guard.dispatch.check_timeouts(now_ms);
+            for g in &timed_out {
+                let _ = guard.store.upsert_goal(g);
+            }
+            match guard.dispatch.get_goal(&req.actor, &goal_id, now_ms) {
+                Ok(view) => IpcResponse::ok(
+                    req_id,
+                    json!({
+                        "goal": view.goal,
+                        "description": view.description
+                    }),
+                ),
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::DispatchGoal { goal_id } => {
+            let channels = rt.plugins.list_channels().await.unwrap_or_default();
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            let timed_out = guard.dispatch.check_timeouts(now_ms);
+            for g in &timed_out {
+                let _ = guard.store.upsert_goal(g);
+            }
+            let res = {
+                let CoreState {
+                    dispatch, collab, ..
+                } = &mut *guard;
+                dispatch.dispatch_goal(&req.actor, &goal_id, &channels, collab, now_ms)
+            };
+            match res {
+                Ok(outcome) => {
+                    persist_dispatch_outcome(&guard.store, &outcome);
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "goal": outcome.goal,
+                            "dispatched_steps": outcome.dispatched_steps,
+                            "handoffs": outcome.recorded_handoffs,
+                            "circuit_broken": outcome.circuit_broken
+                        }),
+                    )
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::CancelGoal { goal_id } => {
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            match guard.dispatch.cancel_goal(&req.actor, &goal_id, now_ms) {
+                Ok(goal) => {
+                    let _ = guard.store.upsert_goal(&goal);
+                    IpcResponse::ok(req_id, json!({ "goal": goal }))
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::ClaimGoalStep { goal_id, step_id } => {
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            let timed_out = guard.dispatch.check_timeouts(now_ms);
+            for g in &timed_out {
+                let _ = guard.store.upsert_goal(g);
+            }
+            match guard.dispatch.claim_goal_step(
+                &req.actor,
+                goal_id.as_deref(),
+                step_id.as_deref(),
+                now_ms,
+            ) {
+                Ok(claimed) => IpcResponse::ok(
+                    req_id,
+                    json!({
+                        "claimed": claimed.is_some(),
+                        "step": claimed
+                    }),
+                ),
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
+        IpcCommand::ReportStepReceipt {
+            goal_id,
+            step_id,
+            status,
+            output,
+            outbound_text,
+            approval_id,
+            error_code,
+        } => {
+            let channels = rt.plugins.list_channels().await.unwrap_or_default();
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            let timed_out = guard.dispatch.check_timeouts(now_ms);
+            for g in &timed_out {
+                let _ = guard.store.upsert_goal(g);
+            }
+            let res = {
+                let CoreState {
+                    dispatch,
+                    collab,
+                    approvals,
+                    ..
+                } = &mut *guard;
+                dispatch.report_step_receipt(
+                    &req.actor,
+                    &goal_id,
+                    &step_id,
+                    status,
+                    output,
+                    outbound_text,
+                    approval_id,
+                    error_code,
+                    &channels,
+                    collab,
+                    approvals,
+                    now_ms,
+                )
+            };
+            match res {
+                Ok(outcome) => {
+                    persist_dispatch_outcome(&guard.store, &outcome);
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "receipt": outcome.receipt,
+                            "goal": outcome.goal,
+                            "dispatched_steps": outcome.dispatched_steps,
+                            "handoffs": outcome.recorded_handoffs,
+                            "approval": outcome.pending_approval,
+                            "retried": outcome.retried,
+                            "circuit_broken": outcome.circuit_broken,
+                            "routing_blocked": outcome.routing_blocked
+                        }),
+                    )
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
             }
         }
     }

@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Actor, PROTOCOL_VERSION, Visibility};
+use crate::{
+    Actor, GoalBudget, GoalState, GoalStepSpec, PROTOCOL_VERSION, ReceiptStatus, Visibility,
+};
 
 /// Authenticated IPC request sent by stateless clients (`emo`, `emo mcp`, `emo ui`)
 /// to the resident `emo-daemon` over the private Unix-domain socket.
@@ -113,6 +115,69 @@ pub enum IpcCommand {
     },
     ListPlugins,
     ReloadPlugins,
+    RegisterActor {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+        #[serde(default)]
+        capabilities: Vec<String>,
+        #[serde(default)]
+        channels: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        latency_ms: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_concurrency: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        available: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl_ms: Option<u64>,
+    },
+    ListActors,
+    CreateGoal {
+        description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        steps: Vec<GoalStepSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<GoalBudget>,
+        #[serde(default)]
+        auto_dispatch: bool,
+    },
+    ListGoals {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<GoalState>,
+    },
+    GetGoal {
+        goal_id: String,
+    },
+    DispatchGoal {
+        goal_id: String,
+    },
+    CancelGoal {
+        goal_id: String,
+    },
+    ClaimGoalStep {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step_id: Option<String>,
+    },
+    ReportStepReceipt {
+        goal_id: String,
+        step_id: String,
+        status: ReceiptStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outbound_text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_code: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
