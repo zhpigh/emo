@@ -43,6 +43,21 @@
 # With no interpreter, the system bash 3.2 and the container bash 5.2 are
 # used when they are available; CONTROLS_FILE is the control suite, whose
 # "report REPORT|SILENT 'FORM'" lines are read.
+#
+# THIS SCRIPT IS NOT PART OF THE COMPLETION GATE. It is a reviewer-facing
+# artifact: it measures the controls against the runtime and reports which
+# of them the interpreter it ran can decide. The gate runs
+# scripts/dev/test-guard-criterion.sh and
+# scripts/dev/test-guard-criterion-mutants.sh, which need no interpreter
+# beyond the one they run under.
+#
+# The reason it is not in the gate is the state space. The controls assert
+# the union over bash 3.2 and bash 5.2, and a single interpreter cannot
+# decide that union: a REPORT control that aborts only on bash 5.2 is safe
+# on bash 3.2, and the bash 3.2 lane cannot tell that apart from a REPORT
+# control that aborts on NO lane and is simply wrong. Wiring this into the
+# gate would therefore check only the part a single lane can decide, and
+# the part it cannot decide would silently never be checked.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -138,9 +153,25 @@ aborts() {
     # Each case is the target's setup line plus the other variable's setup
     # line, so the cases are walked two setups at a time. The second setup
     # of a pair is empty when the other variable is unset, which is why the
-    # empty string has to be kept in the array instead of dropped.
+    # empty string has to be KEPT in the array instead of dropped: dropping
+    # it would shift the pairs and silently change the state space.
+    #
+    # The self-check below asserts that the array still holds exactly two
+    # setups per combination, so a refactor that breaks the pairing fails
+    # loudly instead of measuring a different state space.
+    local expected_setups=$((${#target_states[@]} * ${#other_states[@]} * 2))
+    if [ "${#setups[@]}" -ne "$expected_setups" ]; then
+        printf 'FAIL: the state space has %s setups, expected %s\n' \
+            "${#setups[@]}" "$expected_setups" >&2
+        exit 2
+    fi
     local index=0
     while [ "$index" -lt "${#setups[@]}" ]; do
+        if [ $((index + 1)) -ge "${#setups[@]}" ]; then
+            printf 'FAIL: the state space has an unpaired setup at %s\n' \
+                "$index" >&2
+            exit 2
+        fi
         {
             echo '#!/usr/bin/env bash'
             echo 'set -euo pipefail'
@@ -232,6 +263,12 @@ while IFS= read -r expected_line; do
             else
                 # This lane cannot decide it. The control is not wrong
                 # here, it is simply not decidable on this lane.
+                #
+                # It is NOT a pass either: a REPORT control that aborts on
+                # NO lane is simply wrong, and a single lane cannot tell
+                # "wrong" from "decides on the other lane". So the run
+                # reports it as undecided and says so in the summary
+                # rather than implying the union was checked.
                 unchecked_report=$((unchecked_report + 1))
                 printf '  unchecked  %s\n' \
                     "    a REPORT control that does not abort on this lane"
@@ -243,14 +280,22 @@ $expected
 EOF
 
 printf '\n'
+printf 'interpreters measured : %d\n' "${#interpreters[@]}"
 printf 'silent controls checked : %d\n' "$((index - checked_report - unchecked_report))"
 printf 'report controls checked : %d\n' "$checked_report"
 printf 'report controls undecided on this lane : %d\n' "$unchecked_report"
 if [ "$unchecked_report" -gt 0 ]; then
     printf '\n'
     printf 'The REPORT controls that are undecided on this lane abort on the\n'
-    printf 'other lane. A single-lane run cannot decide them; the union is\n'
-    printf 'checked when both lanes are available.\n'
+    printf 'other lane. A single-lane run cannot decide them, and it cannot\n'
+    printf 'tell them apart from a REPORT control that aborts on NO lane --\n'
+    printf 'which would be a wrong control. So the union over the bash\n'
+    printf 'versions is NOT fully checked by this run, and the undecided\n'
+    printf 'controls are neither passed nor failed here.\n'
+    if [ "${#interpreters[@]}" -lt 2 ]; then
+        printf '\n'
+        printf 'This run measured ONE interpreter. The union needs both.\n'
+    fi
 fi
 
 exit "$fail"

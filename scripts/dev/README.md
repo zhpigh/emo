@@ -398,11 +398,11 @@ some state has to be reported.
 | --- | --- |
 | `verify-channel.sh` | The script. The criterion is the awk program in its self-test. |
 | `extract-guard-criterion.sh` | Extracts the criterion **byte for byte** from the script, so what is tested is what ships. Also judges one form with `--form`. |
-| `guard-matrix.tsv` | The measured matrix: one row per (prefix, operator, subscript kind, operand variant, variable state), with one column per interpreter. |
+| `guard-matrix.tsv` | The measured matrix: one row per (prefix, operator, subscript kind, operand variant, variable state), with one column per interpreter. It is a checked-in measured artifact; the harness that measured it is not in the repository, so the matrix cannot be regenerated from this tree alone. What the repository can re-run is the derivation below. |
 | `derive-guard-table.py` | Derives the `op_masks()` table in the criterion from the matrix, so the table cannot drift away from what bash does. |
 | `test-guard-criterion.sh` | The negative controls: one per defect class, in positive/negative pairs. |
 | `test-guard-criterion-mutants.sh` | Breaks one property of the criterion at a time and asserts the controls catch every break. |
-| `measure-guard-controls.sh` | The runtime oracle for the controls: measures whether each control form really aborts. |
+| `measure-guard-controls.sh` | The runtime oracle for the controls: measures whether each control form really aborts, and fails when a control and the runtime disagree. |
 
 Run them with `just guard-criterion-test`.
 
@@ -430,3 +430,16 @@ of the script.
 Every form is written **literally** into its own script file and executed.
 Passing a form as a `bash -c` argument lets the shell re-interpret the
 quoting, so the form under test would not be the form that runs.
+
+**Which states are reachable.** The state space is a cross product: the target
+array's state and the other variable's state are independent, so every
+combination is measured. The target array is *always* assigned, because
+`verify-channel.sh` assigns `COLLECTED_ENV` before it expands it — "the
+target does not exist" is not a reachable state, and the criterion holds the
+protected array in the `empty` and `full` states and never in the `unset` one.
+
+Building the two state lists one after the other instead measures their
+*union*, and then the "other variable is unset" case writes no setup line at
+all — which leaves the *target* unset too. Under `set -u` that makes
+`${#COLLECTED_ENV[@]}` abort with `unbound variable`, an abort caused by the
+harness rather than by the form under test.

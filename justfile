@@ -81,9 +81,17 @@ verify-selftest:
 # These controls extract it BYTE FOR BYTE and judge it, so what is tested
 # is what ships. The mutant suite breaks one property of the criterion at
 # a time and asserts that the controls catch every break, so a control
-# that never fails proves nothing. The oracle then checks every control
+# that never fails proves nothing. The oracle then measures every control
 # against the RUNTIME, so a control cannot assert something the runtime
 # disagrees with.
+#
+# The controls assert the union over bash 3.2 and bash 5.2, and a single
+# interpreter cannot decide that union on its own, so the oracle checks
+# what the interpreter it runs under can decide and reports the rest as
+# UNDECIDED rather than as a pass. The macOS lane runs bash 3.2, which
+# decides all of them; the ubuntu lane runs bash 5.2, which decides fewer
+# and reports the rest as undecided. Neither lane fails because of that,
+# and neither lane claims to have checked what it could not decide.
 guard-criterion-test:
     scripts/dev/test-guard-criterion.sh
     scripts/dev/test-guard-criterion-mutants.sh
