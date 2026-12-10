@@ -1,0 +1,165 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version override (defaults to Cargo.toml workspace version)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: Build & package (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-release
+          workspaces: |
+            . -> target
+            plugins/emo-plugin-wechat -> target/plugins
+            plugins/emo-plugin-feishu
+            plugins/emo-plugin-dingtalk
+            plugins/emo-plugin-telegram
+            plugins/emo-plugin-slack
+            plugins/emo-plugin-whatsapp
+            plugins/emo-plugin-email
+
+      - name: Resolve release version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            ver="${GITHUB_REF_NAME#v}"
+          elif [ -n "${INPUT_VERSION}" ]; then
+            ver="${INPUT_VERSION#v}"
+          else
+            ver="$(awk '
+              /^\[workspace\.package\]/ { in_ws = 1; next }
+              /^\[/ { in_ws = 0 }
+              in_ws && /^[[:space:]]*version[[:space:]]*=/ {
+                sub(/^[^"]*"/, "")
+                sub(/".*$/, "")
+                print
+                exit
+              }
+            ' Cargo.toml)"
+          fi
+          if [ -z "${ver}" ]; then
+            echo "error: failed to resolve release version" >&2
+            exit 1
+          fi
+          printf 'RELEASE_VERSION=%s\n' "${ver}" >> "${GITHUB_ENV}"
+          echo "Resolved release version: ${ver}"
+
+      - name: Build release emo single binary
+        run: cargo build --release --locked --bin emo
+
+      - name: Build release channel plugins (7 standalone)
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/plugins
+        run: |
+          set -euo pipefail
+          for id in wechat feishu dingtalk telegram slack whatsapp email; do
+            echo "::group::Build release emo-plugin-${id}"
+            cargo build --release --locked --manifest-path "plugins/emo-plugin-${id}/Cargo.toml"
+            echo "::endgroup::"
+          done
+
+      - name: Package, verify checksums, and smoke-test
+        shell: /bin/bash {0}
+        run: |
+          set -euo pipefail
+          /bin/bash scripts/package-release.sh \
+            --skip-build \
+            --version "${RELEASE_VERSION}" \
+            --target "${{ matrix.target }}" \
+            --emo-bin "${{ github.workspace }}/target/release/emo" \
+            --plugins-target-dir "${{ github.workspace }}/target/plugins" \
+            --out-dir "${{ github.workspace }}/dist/${{ matrix.target }}"
+
+      - name: Upload target artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/${{ matrix.target }}/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download target artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+
+      - name: Assemble and verify combined SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p publish
+          for dir in dist/release-*; do
+            cp "${dir}"/*.tar.gz publish/
+          done
+          cat dist/release-*/SHA256SUMS | LC_ALL=C sort -k2,2 > publish/SHA256SUMS
+          (cd publish && sha256sum -c SHA256SUMS)
+          ls -lh publish/
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            gh release upload "${tag}" publish/* --clobber
+          else
+            prerelease_flag=""
+            case "${tag}" in
+              *-*) prerelease_flag="--prerelease" ;;
+            esac
+            # shellcheck disable=SC2086
+            gh release create "${tag}" publish/* \
+              --title "emo ${tag}" \
+              --generate-notes \
+              ${prerelease_flag}
+          fi
