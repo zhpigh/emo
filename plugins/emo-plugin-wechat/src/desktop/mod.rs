@@ -276,6 +276,52 @@ pub struct MiniProgramOutcome {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocateTargetKind {
+    Conversation,
+    Contact,
+    GroupOwner,
+}
+
+impl LocateTargetKind {
+    pub fn parse(raw: &str) -> Result<Self, DesktopError> {
+        match raw.trim() {
+            "conversation" => Ok(Self::Conversation),
+            "contact" => Ok(Self::Contact),
+            "group_owner" => Ok(Self::GroupOwner),
+            other => Err(DesktopError::InvalidInput(format!(
+                "invalid target_kind `{other}` (expected conversation|contact|group_owner)"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocatePrecision {
+    Row,
+    Window,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScreenRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocateTargetOutcome {
+    pub located: bool,
+    pub precision: LocatePrecision,
+    pub app: String,
+    pub rect: ScreenRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct ParsedConversation {
     pub conversation_id: String,
@@ -419,6 +465,13 @@ pub trait WeChatDesktopBackend: Send + Sync {
     /// Optional backend-provided contacts supplement (e.g. from Contacts pane or mock directory).
     fn list_extra_contacts(&self) -> Vec<ParsedContact> {
         Vec::new()
+    }
+
+    /// Explicitly launch (if closed) and activate/raise the WeChat desktop window
+    /// so the user can visually inspect it. MUST ONLY be invoked by user-initiated
+    /// `locate_target` — NEVER during background polling, reading, or silent auto-launch.
+    fn activate_for_locate(&self) -> Result<DesktopReadiness, DesktopError> {
+        Ok(self.inspect_readiness())
     }
 }
 

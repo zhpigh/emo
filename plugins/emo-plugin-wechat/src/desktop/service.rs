@@ -15,10 +15,11 @@ use emo_proto::{
 use serde_json::{Value, json};
 
 use crate::config::{CHANNEL_ID, DesktopModeConfig};
-use crate::desktop::parser::parse_window_snapshot;
+use crate::desktop::parser::{locate_sidebar_row_rect, parse_window_snapshot};
 use crate::desktop::{
-    CaptureOptions, DesktopError, DesktopReadiness, FrameFingerprint, ParsedChatPane,
-    ParsedContact, ParsedConversation, ParsedMessage, WeChatDesktopBackend, contact_id_for_name,
+    CaptureOptions, DesktopError, DesktopReadiness, FrameFingerprint, LocatePrecision,
+    LocateTargetKind, LocateTargetOutcome, ParsedChatPane, ParsedContact, ParsedConversation,
+    ParsedMessage, ScreenRect, WeChatDesktopBackend, contact_id_for_name,
     conversation_id_for_title, header_matches_target, normalize_title, now_unix_ms,
     parse_send_targets, sender_hash, short_content_hash,
 };
@@ -69,6 +70,23 @@ pub fn wechat_extension_actions() -> Vec<PluginActionSpec> {
                 }
             }),
             requires_approval: true,
+        },
+        PluginActionSpec {
+            name: "locate_target".into(),
+            description: "Bring WeChat desktop forward and return screen coordinates for a target conversation, contact, or group row"
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "target_kind": {
+                        "type": "string",
+                        "enum": ["conversation", "contact", "group_owner"]
+                    },
+                    "target_id": { "type": "string" },
+                    "display_name": { "type": "string" }
+                }
+            }),
+            requires_approval: false,
         },
     ]
 }
@@ -756,7 +774,121 @@ impl DesktopWeChatService {
         Ok((readiness, emitted))
     }
 
-    /// Dispatch unique WeChat extension actions (`moments_browse`, `moments_like`, `miniprogram_open`).
+    /// Explicitly activate/raise WeChat desktop and isolate screen coordinates
+    /// for a target conversation, contact, or group row.
+    ///
+    /// Falls back gracefully to the WeChat main window rectangle (`precision: "window"`)
+    /// when exact sidebar row coordinates cannot be isolated.
+    pub fn locate_target(
+        &self,
+        _target_kind: LocateTargetKind,
+        target_id: Option<&str>,
+        display_name: Option<&str>,
+    ) -> Result<LocateTargetOutcome, DesktopError> {
+        let clean_target_id = target_id.map(str::trim).filter(|s| !s.is_empty());
+        let clean_display_name = display_name.map(str::trim).filter(|s| !s.is_empty());
+        if clean_target_id.is_none() && clean_display_name.is_none() {
+            return Err(DesktopError::InvalidInput(
+                "locate_target requires at least one of `target_id` or `display_name`".into(),
+            ));
+        }
+
+        // Explicitly launch (if closed) and raise WeChat ONLY during user-initiated locate.
+        let readiness = self.backend.activate_for_locate()?;
+        if readiness.screen_locked {
+            return Err(DesktopError::ScreenLocked);
+        }
+        if !readiness.wechat_running {
+            return Err(DesktopError::WeChatNotRunning);
+        }
+        if readiness.main_window_id.is_none()
+            || readiness.window_width <= 0.0
+            || readiness.window_height <= 0.0
+        {
+            return Err(DesktopError::WindowNotFound);
+        }
+
+        let window_rect = ScreenRect {
+            x: readiness.window_x.round(),
+            y: readiness.window_y.round(),
+            width: readiness.window_width.round().max(16.0),
+            height: readiness.window_height.round().max(16.0),
+        };
+
+        // Attempt in-memory sidebar OCR capture to isolate exact row coordinates.
+        if readiness.screen_recording_granted
+            && !readiness.login_required
+            && let Ok(snap) = self.backend.capture_snapshot(CaptureOptions {
+                fast_ocr: self.cfg.fast_ocr,
+                roi: None,
+            })
+        {
+            let parsed = parse_window_snapshot(&snap);
+            if !parsed.login_screen_detected {
+                let extra_contacts = self.backend.list_extra_contacts();
+                let mut candidates = Vec::new();
+                if let Some(name) = clean_display_name {
+                    candidates.push(name.to_string());
+                }
+
+                if let Ok(mut idx) = self.index.lock() {
+                    for conv in &parsed.conversations {
+                        idx.record_title(&conv.conversation_id, &conv.title);
+                    }
+                    for ct in &parsed.contacts {
+                        idx.record_title(&ct.contact_id, &ct.display_name);
+                        idx.contacts.insert(ct.contact_id.clone(), ct.clone());
+                    }
+                    for ct in extra_contacts {
+                        idx.record_title(&ct.contact_id, &ct.display_name);
+                        idx.contacts.insert(ct.contact_id.clone(), ct);
+                    }
+                    idx.conversations = parsed.conversations.clone();
+                    idx.ingest_active_chat(&parsed.active_chat);
+
+                    if let Some(tid) = clean_target_id {
+                        if let Some(mapped) = idx.id_to_title.get(tid) {
+                            candidates.push(mapped.clone());
+                        } else if !tid.starts_with("wx_conv_")
+                            && !tid.starts_with("wx_contact_")
+                            && let Ok(resolved) = idx.resolve_target_title(tid)
+                        {
+                            candidates.push(resolved);
+                        }
+                    }
+                }
+
+                if let Some(row_rect) = locate_sidebar_row_rect(
+                    &snap,
+                    &parsed,
+                    &readiness,
+                    clean_target_id,
+                    &candidates,
+                ) {
+                    return Ok(LocateTargetOutcome {
+                        located: true,
+                        precision: LocatePrecision::Row,
+                        app: "WeChat".into(),
+                        rect: row_rect,
+                        detail: Some("matched target row in WeChat sidebar".into()),
+                    });
+                }
+            }
+        }
+
+        Ok(LocateTargetOutcome {
+            located: true,
+            precision: LocatePrecision::Window,
+            app: "WeChat".into(),
+            rect: window_rect,
+            detail: Some(
+                "exact sidebar row not visible; fell back to WeChat main window bounds".into(),
+            ),
+        })
+    }
+
+    /// Dispatch unique WeChat extension actions (`moments_browse`, `moments_like`,
+    /// `miniprogram_open`, `locate_target`).
     /// Accepts both canonical underscore names and dotted aliases (`moments.browse`, etc.).
     pub fn invoke_action(&self, action: &str, params: &Value) -> Result<Value, DesktopError> {
         match action {
@@ -820,6 +952,29 @@ impl DesktopWeChatService {
                     "action": "miniprogram_open",
                     "opened": res.opened,
                     "target_hash": res.target_hash,
+                    "detail": res.detail,
+                }))
+            }
+            "locate_target" | "locate.target" => {
+                let target_kind = match params.get("target_kind") {
+                    None | Some(Value::Null) => LocateTargetKind::Conversation,
+                    Some(v) => {
+                        let raw = v.as_str().ok_or_else(|| {
+                            DesktopError::InvalidInput("`target_kind` must be a string".into())
+                        })?;
+                        LocateTargetKind::parse(raw)?
+                    }
+                };
+                let target_id = params.get("target_id").and_then(Value::as_str);
+                let display_name = params.get("display_name").and_then(Value::as_str);
+                let res = self.locate_target(target_kind, target_id, display_name)?;
+                Ok(json!({
+                    "action": "locate_target",
+                    "located": res.located,
+                    "precision": res.precision,
+                    "app": res.app,
+                    "target_kind": target_kind,
+                    "rect": res.rect,
                     "detail": res.detail,
                 }))
             }
@@ -1221,5 +1376,115 @@ mod tests {
             DesktopError::ScreenLocked
         );
         assert_eq!(mock_locked.auto_launch_attempts(), 0);
+    }
+
+    #[test]
+    fn locate_target_activates_only_on_explicit_invoke_and_returns_row_or_window_fallback() {
+        let mock = Arc::new(MockWeChatBackend::new());
+        let svc = test_service(Arc::clone(&mock));
+
+        // Normal background polling and list_conversations NEVER steal focus or call activate_for_locate!
+        let convs = svc.list_conversations(None).unwrap();
+        let _ = svc.poll_inbound_tick().unwrap();
+        assert_eq!(mock.activate_locate_calls(), 0);
+        assert!(!mock.inspect_readiness().is_focused);
+
+        // 1. Exact row match by opaque conversation_id (Alice is row 0).
+        let alice_res = svc
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "target_id": convs[0].conversation_id,
+                    "display_name": "Alice"
+                }),
+            )
+            .unwrap();
+        assert_eq!(alice_res["located"], true);
+        assert_eq!(alice_res["precision"], "row");
+        assert_eq!(alice_res["app"], "WeChat");
+        assert_eq!(mock.activate_locate_calls(), 1);
+        assert!(mock.inspect_readiness().is_focused);
+
+        let ax = alice_res["rect"]["x"].as_f64().unwrap();
+        let ay = alice_res["rect"]["y"].as_f64().unwrap();
+        let aw = alice_res["rect"]["width"].as_f64().unwrap();
+        let ah = alice_res["rect"]["height"].as_f64().unwrap();
+        // Strictly inside WeChat window (100, 80, 944, 618) sidebar column
+        assert!(ax >= 100.0 && ax + aw < 100.0 + 944.0 * 0.45);
+        assert!(ay >= 80.0 && ay + ah < 80.0 + 618.0);
+        assert!(aw >= 100.0 && (30.0..=90.0).contains(&ah));
+
+        // 2. Exact row match for second conversation (Engineering is row 1 -> lower Y).
+        let eng_res = svc
+            .invoke_action(
+                "locate.target",
+                &json!({
+                    "target_kind": "group_owner",
+                    "display_name": "Engineering"
+                }),
+            )
+            .unwrap();
+        assert_eq!(eng_res["located"], true);
+        assert_eq!(eng_res["precision"], "row");
+        assert_eq!(eng_res["app"], "WeChat");
+        assert!(eng_res["rect"]["y"].as_f64().unwrap() > ay);
+
+        // 3. Target not visible in sidebar (Carol is in extra_contacts only) -> graceful window fallback!
+        let fallback_res = svc
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "contact",
+                    "display_name": "Carol"
+                }),
+            )
+            .unwrap();
+        assert_eq!(fallback_res["located"], true);
+        assert_eq!(fallback_res["precision"], "window");
+        assert_eq!(fallback_res["app"], "WeChat");
+        assert_eq!(fallback_res["rect"]["x"], 100.0);
+        assert_eq!(fallback_res["rect"]["y"], 80.0);
+        assert_eq!(fallback_res["rect"]["width"], 944.0);
+        assert_eq!(fallback_res["rect"]["height"], 618.0);
+
+        // 4. Missing both target_id and display_name or invalid target_kind fails closed.
+        assert!(svc.invoke_action("locate_target", &json!({})).is_err());
+        assert!(
+            svc.invoke_action(
+                "locate_target",
+                &json!({ "target_kind": "bogus", "display_name": "Alice" })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn locate_target_launches_closed_wechat_and_falls_back_when_screen_recording_missing() {
+        let mock = Arc::new(MockWeChatBackend::new());
+        mock.set_wechat_running(false, true);
+        mock.state()
+            .lock()
+            .unwrap()
+            .readiness
+            .screen_recording_granted = false;
+        let svc = test_service(Arc::clone(&mock));
+
+        let res = svc
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "display_name": "Alice"
+                }),
+            )
+            .unwrap();
+        assert_eq!(res["located"], true);
+        assert_eq!(res["precision"], "window");
+        assert_eq!(res["app"], "WeChat");
+        assert_eq!(res["rect"]["width"], 944.0);
+        assert_eq!(res["rect"]["height"], 618.0);
+        assert_eq!(mock.auto_launch_attempts(), 1);
+        assert_eq!(mock.activate_locate_calls(), 1);
     }
 }

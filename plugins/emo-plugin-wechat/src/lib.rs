@@ -5,7 +5,7 @@
 //! WeChat access via zero-focus on-device window capture + OCR, real-time
 //! inbound diff + Notification Center observation, targeted single/multi/group
 //! outbound send with strict fail-closed header verification, and unique WeChat
-//! extension actions (`moments_browse`, `moments_like`, `miniprogram_open`).
+//! extension actions (`moments_browse`, `moments_like`, `miniprogram_open`, `locate_target`).
 //!
 //! Strictly zero message bodies or private contact lists on disk or in logs.
 

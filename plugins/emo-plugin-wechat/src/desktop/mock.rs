@@ -60,6 +60,8 @@ pub struct MockState {
     pub auto_launch_attempts: usize,
     /// Whether `ensure_background_launched` succeeds in starting mock WeChat.
     pub auto_launch_succeeds: bool,
+    /// Tracks explicit user-initiated `locate_target` foreground activations.
+    pub activate_locate_calls: usize,
     /// Generation counter bumped whenever state changes, driving frame fingerprint diffs.
     pub revision: u64,
 }
@@ -176,6 +178,7 @@ impl Default for MockState {
             force_wrong_header_on_select: None,
             auto_launch_attempts: 0,
             auto_launch_succeeds: true,
+            activate_locate_calls: 0,
             revision: 1,
         }
     }
@@ -337,6 +340,10 @@ impl MockWeChatBackend {
 
     pub fn auto_launch_attempts(&self) -> usize {
         self.state.lock().unwrap().auto_launch_attempts
+    }
+
+    pub fn activate_locate_calls(&self) -> usize {
+        self.state.lock().unwrap().activate_locate_calls
     }
 }
 
@@ -789,5 +796,34 @@ impl WeChatDesktopBackend for MockWeChatBackend {
             map.insert(c.contact_id.clone(), c.clone());
         }
         map.into_values().collect()
+    }
+
+    fn activate_for_locate(&self) -> Result<DesktopReadiness, DesktopError> {
+        let mut st = self.state.lock().unwrap();
+        if st.readiness.screen_locked {
+            return Err(DesktopError::ScreenLocked);
+        }
+        if !st.readiness.wechat_running {
+            if !st.readiness.wechat_installed {
+                return Err(DesktopError::WeChatNotRunning);
+            }
+            st.auto_launch_attempts += 1;
+            if !st.auto_launch_succeeds {
+                return Err(DesktopError::WeChatNotRunning);
+            }
+            st.readiness.wechat_running = true;
+            st.readiness.wechat_pid = Some(42424);
+            st.readiness.main_window_id = Some(9001);
+            st.revision += 1;
+        }
+        if st.readiness.main_window_id.is_none()
+            || st.readiness.window_width <= 0.0
+            || st.readiness.window_height <= 0.0
+        {
+            return Err(DesktopError::WindowNotFound);
+        }
+        st.readiness.is_focused = true;
+        st.activate_locate_calls += 1;
+        Ok(st.readiness.clone())
     }
 }

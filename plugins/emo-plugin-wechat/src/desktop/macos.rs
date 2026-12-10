@@ -103,6 +103,7 @@ unsafe extern "C" {
         out_prev_text: *mut *mut c_char,
     ) -> i32;
     fn emo_wx_clipboard_restore(prev_text: *const c_char) -> i32;
+    fn emo_wx_activate_app(pid: i32) -> i32;
 }
 
 #[derive(Deserialize)]
@@ -414,6 +415,51 @@ impl WeChatDesktopBackend for MacOsWeChatBackend {
                 return Ok(cur);
             }
             std::thread::sleep(AUTO_LAUNCH_POLL_STEP);
+        }
+    }
+
+    fn activate_for_locate(&self) -> Result<DesktopReadiness, DesktopError> {
+        let mut r = self.inspect_readiness();
+        if r.screen_locked {
+            return Err(DesktopError::ScreenLocked);
+        }
+        if !r.wechat_running {
+            if !r.wechat_installed {
+                return Err(DesktopError::WeChatNotRunning);
+            }
+            // Silently start WeChat first if closed, then explicitly raise it below.
+            r = self.ensure_background_launched()?;
+        }
+
+        // Explicitly bring WeChat.app forward ONLY on user-initiated `locate_target`.
+        // `open -a WeChat` (without `-g`) also re-opens/unminimizes the main window if closed to Dock.
+        let _ = Command::new("open")
+            .args(["-a", "WeChat"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        let pid = r.wechat_pid.unwrap_or(0);
+        let _ = unsafe { emo_wx_activate_app(pid) };
+
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        loop {
+            let cur = self.inspect_readiness();
+            if cur.wechat_running
+                && cur.main_window_id.is_some()
+                && cur.window_width > 0.0
+                && cur.window_height > 0.0
+            {
+                return Ok(cur);
+            }
+            if Instant::now() >= deadline {
+                if !cur.wechat_running {
+                    return Err(DesktopError::WeChatNotRunning);
+                }
+                return Err(DesktopError::WindowNotFound);
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
