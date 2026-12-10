@@ -213,7 +213,7 @@ enum Commands {
     },
     /// Generate an ephemeral in-memory X25519 E2EE mobile pairing URI and terminal QR code.
     Pair {
-        /// Desktop WebSocket/HTTPS endpoint advertised to the mobile app (default: wss://127.0.0.1:8787).
+        /// Desktop endpoint advertised to the mobile app (default: active listener or wss://127.0.0.1:8787).
         #[arg(long)]
         endpoint: Option<String>,
         /// Optional TLS relay endpoint (`wss://` or `https://`).
@@ -225,6 +225,15 @@ enum Commands {
         /// One-time pairing code TTL in seconds (30..=900, default: 300).
         #[arg(long, default_value_t = 300)]
         ttl_secs: u64,
+        /// Opt-in: start the daemon's live E2EE mobile TCP listener before generating the pairing URI.
+        #[arg(long)]
+        listen: bool,
+        /// TCP bind address for `--listen` (e.g. `127.0.0.1:0` or `0.0.0.0:8787`).
+        #[arg(long)]
+        bind: Option<String>,
+        /// Stop the active opt-in mobile E2EE TCP listener and close all mobile sessions.
+        #[arg(long, conflicts_with = "listen")]
+        stop: bool,
         /// Emit machine-readable JSON instead of terminal QR display.
         #[arg(long)]
         json: bool,
@@ -1182,9 +1191,34 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
             relay,
             name,
             ttl_secs,
+            listen,
+            bind,
+            stop,
             json: as_json,
         } => {
             let client = IpcClient::new(home, Actor::human());
+            if stop {
+                let data = client
+                    .call(IpcCommand::PairStopListener)
+                    .await
+                    .map_err(ScriptError::from_daemon)?;
+                if as_json {
+                    return print_json(&data);
+                }
+                let stopped = data["stopped"].as_bool().unwrap_or(false);
+                if stopped {
+                    println!("Stopped opt-in mobile E2EE listener.");
+                } else {
+                    println!("Mobile E2EE listener was not running.");
+                }
+                return Ok(());
+            }
+            if listen || bind.is_some() {
+                let _ = client
+                    .call(IpcCommand::PairStartListener { bind })
+                    .await
+                    .map_err(ScriptError::from_daemon)?;
+            }
             let data = client
                 .call(IpcCommand::PairCreate {
                     endpoint,
@@ -1202,8 +1236,12 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                 let ep = data["endpoint"].as_str().unwrap_or("");
                 let ttl_s = data["ttl_ms"].as_u64().unwrap_or(300_000) / 1000;
                 let qr = data["qr_terminal"].as_str().unwrap_or("");
+                let listening = data["listening"].as_bool().unwrap_or(false);
                 println!("emo Mobile E2EE Pairing (in-memory only, expires in {ttl_s}s)");
                 println!("Endpoint:    {ep}");
+                if listening && let Some(bound) = data["bound_addr"].as_str() {
+                    println!("Listening:   {bound} (opt-in E2EE TCP active)");
+                }
                 println!("Fingerprint: {fp}");
                 println!();
                 print!("{qr}");

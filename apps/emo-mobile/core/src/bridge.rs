@@ -11,6 +11,7 @@ use crate::state::{
     ApprovalDecision, ClientState, IncomingApprovalInput, IncomingMessageInput, RosterEntry,
     RosterFilter, StateLimits,
 };
+use crate::transport::{MobileTransportClient, TransportError};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -149,11 +150,29 @@ struct SyncBatchParams {
     approvals: Vec<IncomingApprovalInput>,
 }
 
+#[derive(Debug, Deserialize)]
+struct TransportConnectParams {
+    #[serde(default)]
+    uri: Option<String>,
+    #[serde(default)]
+    device_key_id: Option<String>,
+    #[serde(default)]
+    now_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TransportCallParams {
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
 /// Stateful in-memory mobile engine holding bounded RAM state, active E2EE session,
-/// and strictly non-secret pairing metadata.
+/// optional live desktop E2EE transport connection, and strictly non-secret pairing metadata.
 pub struct MobileEngine {
     state: ClientState,
     session: Option<EncryptedSession>,
+    live_transport: Option<MobileTransportClient>,
     last_parsed_pairing: Option<PairingPayload>,
     metadata: Option<PersistedDeviceMetadata>,
     mobile_public_key_b64: Option<String>,
@@ -170,6 +189,7 @@ impl MobileEngine {
         Self {
             state: ClientState::new(limits),
             session: None,
+            live_transport: None,
             last_parsed_pairing: None,
             metadata: None,
             mobile_public_key_b64: None,
@@ -189,7 +209,11 @@ impl MobileEngine {
     }
 
     pub fn has_active_session(&self) -> bool {
-        self.session.is_some()
+        self.session.is_some() || self.live_transport.is_some()
+    }
+
+    pub fn is_transport_connected(&self) -> bool {
+        self.live_transport.is_some()
     }
 
     /// Unified single JSON-RPC command dispatcher.
@@ -217,6 +241,9 @@ impl MobileEngine {
             "clear_memory" => self.cmd_clear_memory(id, parsed.params),
             "sync_apply" => self.cmd_sync_apply(id, parsed.params),
             "export_metadata" => self.cmd_export_metadata(id),
+            "transport_connect" => self.cmd_transport_connect(id, parsed.params),
+            "transport_call" => self.cmd_transport_call(id, parsed.params),
+            "transport_disconnect" => self.cmd_transport_disconnect(id),
             other => BridgeResponse::err(
                 id,
                 "unknown_method",
@@ -595,8 +622,11 @@ impl MobileEngine {
     fn cmd_clear_memory(&mut self, id: Option<Value>, params: Value) -> BridgeResponse {
         let p: ClearMemoryParams = serde_json::from_value(params).unwrap_or_default();
         self.state.clear_memory();
-        // Dropping `EncryptedSession` and `PairingPayload` invokes `ZeroizeOnDrop`.
+        // Dropping `EncryptedSession`, `MobileTransportClient`, and `PairingPayload` invokes `ZeroizeOnDrop`.
         self.session = None;
+        if let Some(client) = self.live_transport.take() {
+            client.disconnect();
+        }
         self.last_parsed_pairing = None;
         if !p.keep_pairing_metadata {
             self.metadata = None;
@@ -644,6 +674,116 @@ impl MobileEngine {
         )
     }
 
+    fn cmd_transport_connect(&mut self, id: Option<Value>, params: Value) -> BridgeResponse {
+        let p: TransportConnectParams = match serde_json::from_value(params) {
+            Ok(v) => v,
+            Err(e) => {
+                return BridgeResponse::err(
+                    id,
+                    "invalid_params",
+                    format!("transport_connect params: {e}"),
+                );
+            }
+        };
+        let now_ms = p.now_ms.unwrap_or_else(current_unix_ms);
+        let payload = if let Some(ref uri) = p.uri {
+            match parse_pairing_uri(uri, Some(now_ms)) {
+                Ok(parsed) => parsed,
+                Err(e) => return BridgeResponse::err(id, "pairing_invalid", e.to_string()),
+            }
+        } else if let Some(cached) = self.last_parsed_pairing.take() {
+            cached
+        } else {
+            return BridgeResponse::err(
+                id,
+                "invalid_params",
+                "transport_connect requires `uri` or a prior `pair_parse`",
+            );
+        };
+
+        if let Some(old) = self.live_transport.take() {
+            old.disconnect();
+        }
+        match MobileTransportClient::connect_payload(&payload, p.device_key_id.as_deref()) {
+            Ok(client) => {
+                let meta = client.metadata().clone();
+                let session_id = client.session_id().to_string();
+                self.metadata = Some(meta.clone());
+                self.live_transport = Some(client);
+                self.last_parsed_pairing = None;
+                BridgeResponse::ok(
+                    id,
+                    json!({
+                        "connected": true,
+                        "session_id": session_id,
+                        "desktop_key_fingerprint": meta.desktop_key_fingerprint,
+                        "device_key_id": meta.device_key_id,
+                        "endpoint": meta.desktop_endpoint,
+                        "e2ee_cipher": "X25519+HKDF-SHA256+ChaCha20-Poly1305",
+                    }),
+                )
+            }
+            Err(err) => {
+                let code = transport_error_code(&err);
+                BridgeResponse::err(id, code, err.to_string())
+            }
+        }
+    }
+
+    fn cmd_transport_call(&mut self, id: Option<Value>, params: Value) -> BridgeResponse {
+        let p: TransportCallParams = match serde_json::from_value(params) {
+            Ok(v) => v,
+            Err(e) => {
+                return BridgeResponse::err(
+                    id,
+                    "invalid_params",
+                    format!("transport_call params: {e}"),
+                );
+            }
+        };
+        let Some(client) = self.live_transport.as_mut() else {
+            return BridgeResponse::err(
+                id,
+                "not_connected",
+                "no live E2EE transport connection; call transport_connect first",
+            );
+        };
+        match client.call(&p.method, p.params) {
+            Ok(val) => BridgeResponse::ok(id, val),
+            Err(err) => {
+                let drop_conn = matches!(
+                    err,
+                    TransportError::Io(_)
+                        | TransportError::RemoteRejected { .. }
+                        | TransportError::Crypto(_)
+                        | TransportError::Protocol(_)
+                );
+                let code = transport_error_code(&err);
+                let msg = err.to_string();
+                if drop_conn && let Some(c) = self.live_transport.take() {
+                    c.disconnect();
+                }
+                BridgeResponse::err(id, code, msg)
+            }
+        }
+    }
+
+    fn cmd_transport_disconnect(&mut self, id: Option<Value>) -> BridgeResponse {
+        let was_connected = if let Some(client) = self.live_transport.take() {
+            client.disconnect();
+            true
+        } else {
+            false
+        };
+        BridgeResponse::ok(
+            id,
+            json!({
+                "connected": false,
+                "disconnected": was_connected,
+            }),
+        )
+    }
+
     fn apply_sync_batch(&mut self, batch: SyncBatchParams) -> (usize, usize, usize) {
         let r_len = batch.roster.len();
         let m_len = batch.messages.len();
@@ -660,6 +800,20 @@ impl MobileEngine {
         }
 
         (r_len, m_len, a_len)
+    }
+}
+
+fn transport_error_code(err: &TransportError) -> &'static str {
+    match err {
+        TransportError::Pairing(_) => "pairing_invalid",
+        TransportError::Crypto(_) => "crypto_error",
+        TransportError::InvalidEndpoint(_, _) => "invalid_endpoint",
+        TransportError::Io(_) => "io_error",
+        TransportError::Json(_) => "invalid_json",
+        TransportError::HandshakeRejected { .. } => "handshake_rejected",
+        TransportError::RemoteRejected { .. } => "remote_rejected",
+        TransportError::Rpc { .. } => "rpc_error",
+        TransportError::Protocol(_) => "protocol_error",
     }
 }
 

@@ -20,7 +20,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
-use crate::pairing::PairingManager;
+use crate::mobile_transport::MobileListenerManager;
+use crate::pairing::{ConsumedPairingSession, PairingManager};
 use crate::paths::write_private_file_atomic;
 use crate::plugin_host::{PluginHost, read_bounded_line};
 use crate::plugin_mgmt::{disable_plugin, enable_plugin};
@@ -183,15 +184,27 @@ fn persist_dispatch_outcome(
     }
 }
 
-struct DaemonRuntime {
+pub(crate) struct DaemonRuntime {
     home: EmoHome,
     token: Zeroizing<String>,
     started_at_ms: i64,
     started_instant: tokio::time::Instant,
     core: Arc<StdMutex<CoreState>>,
     plugins: Arc<PluginHost>,
+    mobile_listener: MobileListenerManager,
     inbound_notify: Arc<Notify>,
     shutdown_notify: Arc<Notify>,
+}
+
+impl DaemonRuntime {
+    pub(crate) fn consume_pairing_code(
+        &self,
+        provided_code: &str,
+        now_ms: u64,
+    ) -> Option<ConsumedPairingSession> {
+        let mut guard = self.core.lock().expect("core lock poisoned");
+        guard.pairing.consume_by_code(provided_code, now_ms)
+    }
 }
 
 /// Reads resident set size (RSS) in KiB for `pid` without `unsafe` code.
@@ -331,6 +344,7 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
         started_instant: tokio::time::Instant::now(),
         core,
         plugins,
+        mobile_listener: MobileListenerManager::new(),
         inbound_notify,
         shutdown_notify: Arc::clone(&shutdown_notify),
     });
@@ -388,6 +402,7 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
         }
     }
 
+    runtime.mobile_listener.stop().await;
     runtime.plugins.shutdown_all().await;
     let _ = fs::remove_file(runtime.home.socket_path());
     let _ = fs::remove_file(runtime.home.token_path());
@@ -428,7 +443,7 @@ async fn handle_connection(
     Ok(())
 }
 
-async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
+async fn dispatch_request(req: IpcRequest, rt: &Arc<DaemonRuntime>) -> IpcResponse {
     let req_id = req.request_id.clone();
     if req.protocol_version != PROTOCOL_VERSION {
         return IpcResponse::err(
@@ -450,7 +465,64 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
         );
     }
 
+    // Opt-in mobile TCP listener lifecycle is strictly local Unix-socket IPC only (human owner).
     match req.command {
+        IpcCommand::PairStartListener { bind } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may start the opt-in mobile E2EE listener",
+                );
+            }
+            match rt
+                .mobile_listener
+                .start(bind.as_deref(), Arc::clone(rt))
+                .await
+            {
+                Ok(status) => IpcResponse::ok(
+                    req_id,
+                    serde_json::to_value(status).unwrap_or_else(|_| json!({})),
+                ),
+                Err(DaemonError::InvalidInput(msg)) => {
+                    IpcResponse::err(req_id, "invalid_input", msg)
+                }
+                Err(err) => IpcResponse::err(req_id, "io_error", err.to_string()),
+            }
+        }
+        IpcCommand::PairStopListener => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may stop the opt-in mobile E2EE listener",
+                );
+            }
+            let stopped = rt.mobile_listener.stop().await;
+            IpcResponse::ok(
+                req_id,
+                json!({
+                    "listening": false,
+                    "stopped": stopped,
+                }),
+            )
+        }
+        other => dispatch_authenticated_command(req_id, req.actor, other, rt).await,
+    }
+}
+
+pub(crate) async fn dispatch_authenticated_command(
+    req_id: String,
+    actor: Actor,
+    command: IpcCommand,
+    rt: &Arc<DaemonRuntime>,
+) -> IpcResponse {
+    struct AuthenticatedReq {
+        actor: Actor,
+    }
+    let req = AuthenticatedReq { actor };
+
+    match command {
         IpcCommand::Ping => IpcResponse::ok(
             req_id,
             json!({
@@ -464,6 +536,7 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             let connected_channels = channels.iter().filter(|c| c.connected).count();
             let uptime_ms = rt.started_instant.elapsed().as_millis() as u64;
             let rss_kb = current_process_rss_kb().unwrap_or(0);
+            let mobile_listener = rt.mobile_listener.status().await;
             IpcResponse::ok(
                 req_id,
                 json!({
@@ -477,6 +550,7 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     "rss_bytes": rss_kb.saturating_mul(1024),
                     "connected_channels": connected_channels,
                     "channels": channels,
+                    "mobile_listener": mobile_listener,
                 }),
             )
         }
@@ -501,6 +575,11 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                 }),
             )
         }
+        IpcCommand::PairStartListener { .. } | IpcCommand::PairStopListener => IpcResponse::err(
+            req_id,
+            "forbidden",
+            "mobile listener lifecycle commands are restricted to local Unix-socket IPC",
+        ),
         IpcCommand::PairCreate {
             endpoint,
             relay,
@@ -514,20 +593,30 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     "only the human owner may generate a mobile pairing code",
                 );
             }
+            let listener_status = rt.mobile_listener.status().await;
+            let effective_endpoint = endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| listener_status.endpoint.clone());
             let now_ms = now_unix_ms().max(0) as u64;
             let mut guard = rt.core.lock().expect("core lock poisoned");
             match guard.pairing.create_offer(
-                endpoint.as_deref(),
+                effective_endpoint.as_deref(),
                 relay.as_deref(),
                 device_name.as_deref(),
                 ttl_ms,
                 now_ms,
             ) {
-                Ok(offer) => {
+                Ok(mut offer) => {
+                    offer.listening = listener_status.listening;
+                    offer.bound_addr = listener_status.bound_addr;
                     tracing::info!(
                         pairing_id = %offer.pairing_id,
                         key_fingerprint = %offer.key_fingerprint,
                         expires_at_ms = offer.expires_at_ms,
+                        listening = offer.listening,
                         "created ephemeral in-memory mobile E2EE pairing offer"
                     );
                     IpcResponse::ok(

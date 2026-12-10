@@ -14,6 +14,7 @@ use emo_core::generate_hex_token;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
@@ -34,17 +35,22 @@ pub const MAX_ACTIVE_PAIRINGS: usize = 16;
 pub const DEFAULT_PAIRING_ENDPOINT: &str = "wss://127.0.0.1:8787";
 
 struct ActivePairingSession {
-    #[allow(dead_code)]
     pairing_id: String,
     /// Ephemeral desktop X25519 private key (zeroized on drop via `x25519-dalek` `zeroize` feature).
-    #[allow(dead_code)]
     desktop_secret: StaticSecret,
-    #[allow(dead_code)]
     desktop_public_key: [u8; 32],
     /// Short-lived one-time pairing code (zeroized on drop).
-    #[allow(dead_code)]
     pairing_code: Zeroizing<String>,
     expires_at_ms: u64,
+}
+
+/// Single-use ephemeral pairing session consumed during a live mobile E2EE handshake.
+/// All secret material (`desktop_secret`, `pairing_code`) is zeroized automatically on drop.
+pub struct ConsumedPairingSession {
+    pub pairing_id: String,
+    pub desktop_secret: StaticSecret,
+    pub desktop_public_key: [u8; 32],
+    pub pairing_code: Zeroizing<String>,
 }
 
 /// Response returned by daemon `pair.create` / `pair_create` IPC command.
@@ -64,6 +70,10 @@ pub struct PairingSessionOffer {
     pub expires_at_ms: u64,
     pub ttl_ms: u64,
     pub in_memory_only: bool,
+    #[serde(default)]
+    pub listening: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_addr: Option<String>,
     pub qr_terminal: String,
     pub qr_viewbox_size: i32,
 }
@@ -93,6 +103,39 @@ impl PairingManager {
 
     pub fn prune_expired(&mut self, now_ms: u64) {
         self.sessions.retain(|s| s.expires_at_ms > now_ms);
+    }
+
+    /// Constant-time lookup and single-use consumption of an active pairing session by code.
+    ///
+    /// Scans all active (non-expired) sessions without early-exit to prevent timing leaks.
+    /// Consumes and removes the matching session immediately so one-time pairing codes
+    /// cannot be replayed.
+    pub fn consume_by_code(
+        &mut self,
+        provided_code: &str,
+        now_ms: u64,
+    ) -> Option<ConsumedPairingSession> {
+        self.prune_expired(now_ms);
+        let provided = provided_code.trim().as_bytes();
+        if provided.is_empty() {
+            return None;
+        }
+        let mut matched_idx: Option<usize> = None;
+        for (idx, session) in self.sessions.iter().enumerate() {
+            let expected = session.pairing_code.as_bytes();
+            let same = expected.len() == provided.len() && bool::from(expected.ct_eq(provided));
+            if same && matched_idx.is_none() {
+                matched_idx = Some(idx);
+            }
+        }
+        let idx = matched_idx?;
+        let consumed = self.sessions.remove(idx)?;
+        Some(ConsumedPairingSession {
+            pairing_id: consumed.pairing_id,
+            desktop_secret: consumed.desktop_secret,
+            desktop_public_key: consumed.desktop_public_key,
+            pairing_code: consumed.pairing_code,
+        })
     }
 
     pub fn create_offer(
@@ -197,6 +240,8 @@ impl PairingManager {
             expires_at_ms,
             ttl_ms: ttl,
             in_memory_only: true,
+            listening: false,
+            bound_addr: None,
             qr_terminal: qr.terminal,
             qr_viewbox_size: qr.viewbox_size,
         })
@@ -238,6 +283,57 @@ pub fn encode_base64url_nopad(input: &[u8]) -> String {
         i += 3;
     }
     out
+}
+
+/// Decode canonical URL-safe unpadded base64 (`A-Z`, `a-z`, `0-9`, `-`, `_`).
+pub fn decode_base64url_nopad(input: &str) -> Result<Vec<u8>, DaemonError> {
+    let bytes = input.trim().as_bytes();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rem = bytes.len() % 4;
+    if rem == 1 {
+        return Err(DaemonError::InvalidInput("invalid base64url length".into()));
+    }
+    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let left = bytes.len() - i;
+        let v0 = b64url_val(bytes[i])?;
+        let v1 = b64url_val(bytes[i + 1])?;
+        out.push((v0 << 2) | (v1 >> 4));
+        if left >= 3 {
+            let v2 = b64url_val(bytes[i + 2])?;
+            out.push((v1 << 4) | (v2 >> 2));
+            if left >= 4 {
+                let v3 = b64url_val(bytes[i + 3])?;
+                out.push((v2 << 6) | v3);
+            } else if (v2 & 0x03) != 0 {
+                return Err(DaemonError::InvalidInput(
+                    "non-canonical trailing base64url bits".into(),
+                ));
+            }
+        } else if (v1 & 0x0f) != 0 {
+            return Err(DaemonError::InvalidInput(
+                "non-canonical trailing base64url bits".into(),
+            ));
+        }
+        i += 4;
+    }
+    Ok(out)
+}
+
+fn b64url_val(b: u8) -> Result<u8, DaemonError> {
+    match b {
+        b'A'..=b'Z' => Ok(b - b'A'),
+        b'a'..=b'z' => Ok(b - b'a' + 26),
+        b'0'..=b'9' => Ok(b - b'0' + 52),
+        b'-' => Ok(62),
+        b'_' => Ok(63),
+        _ => Err(DaemonError::InvalidInput(
+            "invalid base64url character".into(),
+        )),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -295,13 +391,13 @@ fn validate_endpoint(endpoint: &str, require_tls: bool) -> Result<(), DaemonErro
     let allowed = if require_tls {
         matches!(scheme, "https" | "wss")
     } else {
-        matches!(scheme, "https" | "wss" | "http" | "ws")
+        matches!(scheme, "https" | "wss" | "http" | "ws" | "tcp")
     };
     if !allowed {
         return Err(DaemonError::InvalidInput(if require_tls {
             "relay endpoint must use https:// or wss://".into()
         } else {
-            "endpoint scheme must be wss, https, ws, or http".into()
+            "endpoint scheme must be wss, https, ws, http, or tcp".into()
         }));
     }
     let authority = rest.split('/').next().unwrap_or("");
@@ -338,6 +434,65 @@ mod tests {
         assert_eq!(encode_base64url_nopad(b"foo"), "Zm9v");
         assert_eq!(encode_base64url_nopad(&[0xfb, 0xff, 0xfe]), "-__-");
         assert_eq!(encode_base64url_nopad(&[0x42; 32]).len(), 43);
+        for sample in [
+            b"".as_slice(),
+            b"f",
+            b"fo",
+            b"foo",
+            &[0xfb, 0xff, 0xfe],
+            &[0x42; 32],
+        ] {
+            let enc = encode_base64url_nopad(sample);
+            assert_eq!(decode_base64url_nopad(&enc).unwrap(), sample);
+        }
+    }
+
+    #[test]
+    fn pairing_code_consume_is_single_use_and_rejects_wrong_or_expired() {
+        let mut mgr = PairingManager::new("/tmp/test-emo-home");
+        let now = 1_800_000_000_000u64;
+        let offer = mgr
+            .create_offer(Some("tcp://127.0.0.1:9999"), None, None, None, now)
+            .unwrap();
+        let code = offer
+            .uri
+            .split("&code=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Wrong code must not consume the session.
+        assert!(
+            mgr.consume_by_code("wrong_code_00000000000000000000", now)
+                .is_none()
+        );
+        assert_eq!(mgr.active_count(now), 1);
+
+        // Correct code succeeds once and immediately consumes the session.
+        let consumed = mgr.consume_by_code(&code, now + 1000).expect("valid code");
+        assert_eq!(consumed.pairing_id, offer.pairing_id);
+        assert_eq!(mgr.active_count(now + 1000), 0);
+
+        // Replay of the same code fails closed.
+        assert!(mgr.consume_by_code(&code, now + 1001).is_none());
+
+        // Expired code fails closed.
+        let offer2 = mgr
+            .create_offer(Some("tcp://127.0.0.1:9999"), None, None, Some(30_000), now)
+            .unwrap();
+        let code2 = offer2
+            .uri
+            .split("&code=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(mgr.consume_by_code(&code2, now + 30_001).is_none());
     }
 
     #[test]
