@@ -69,7 +69,7 @@ impl PluginManifest {
     }
 }
 
-fn validate_action_name(field: &str, value: &str) -> Result<(), ProtoError> {
+pub fn validate_action_name(field: &str, value: &str) -> Result<(), ProtoError> {
     let bytes = value.as_bytes();
     if bytes.is_empty() || bytes.len() > 64 {
         return Err(ProtoError::InvalidManifest(format!(

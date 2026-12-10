@@ -972,6 +972,54 @@
   .step-line.awaiting_approval { border-left-color: var(--warn); }
   .step-line.failed, .step-line.canceled { border-left-color: var(--err); }
 
+  /* Clean Light-Native RSI Runtime Health Cards */
+  .rsi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+    gap: 9px;
+  }
+  .rsi-tile {
+    padding: 11px 13px;
+    border-radius: 11px;
+    border: 1px solid var(--hairline);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .rsi-label {
+    font-size: 11px;
+    font-weight: 560;
+    color: var(--text-secondary);
+  }
+  .rsi-value {
+    font-size: 16px;
+    font-weight: 680;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+  .rsi-sub {
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+    color: var(--text-tertiary);
+  }
+  .rsi-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--ok-soft);
+    color: var(--ok);
+  }
+  .rsi-pill.err {
+    background: var(--err-soft);
+    color: var(--err);
+  }
+
   .toast {
     position: fixed;
     right: 18px;
@@ -1860,18 +1908,21 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
     const m = item.meta;
     const row = el("div", "apr-inline-row");
     const info = el("div", "apr-inline-info");
-    info.appendChild(el("div", "apr-inline-head", "Pending Approval · by " + m.requested_by + " · sha256:" + m.body_sha256.slice(0, 10)));
+    const aprTitle = m.plugin_action
+      ? "Pending Action (" + m.plugin_action + ") · by " + m.requested_by + " · sha256:" + m.body_sha256.slice(0, 10)
+      : "Pending Approval · by " + m.requested_by + " · sha256:" + m.body_sha256.slice(0, 10);
+    info.appendChild(el("div", "apr-inline-head", aprTitle));
     info.appendChild(el("div", "apr-inline-preview", item.preview || "(preview hidden)"));
     row.appendChild(info);
 
     const btns = el("div", "row-inline");
-    const okBtn = el("button", "btn sm ok", "Approve & Send");
+    const okBtn = el("button", "btn sm ok", m.plugin_action ? "Approve & Run" : "Approve & Send");
     okBtn.onclick = async () => {
       try {
         await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", {
           expected_body_sha256: m.body_sha256
         });
-        showToast("Approved & sent");
+        showToast(m.plugin_action ? "Approved & executed " + m.plugin_action : "Approved & sent");
         await refresh();
       } catch (e) { showToast("Approve failed: " + e.message, true); }
     };
@@ -2071,7 +2122,7 @@ function renderInspector() {
   }
   root.appendChild(s2);
 
-  // Section 3: Stage 3 Goals for this Conversation
+  // Section 3: Stage 3 Goals (with optional Plugin Extension Action)
   const s3 = el("div", "insp-section");
   s3.appendChild(el("h3", "insp-title", "Stage 3 Goals"));
   const convGoals = (latestState.goals || []).filter(g => g.channel === chId && g.target === convId);
@@ -2081,20 +2132,60 @@ function renderInspector() {
     gt.appendChild(el("span", "mono", g.goal_id));
     gt.appendChild(el("span", "tag-pill", g.state));
     gb.appendChild(gt);
+    for (const st of (g.steps || [])) {
+      const sl = el("div", "step-line " + st.state);
+      sl.textContent = st.step_id + " · " + st.state + (st.plugin_action ? " · action=" + st.plugin_action : "");
+      gb.appendChild(sl);
+    }
     s3.appendChild(gb);
   }
   const gInp = el("input", "inp");
   gInp.placeholder = "New autonomous goal description...";
+  const gActSel = el("select", "sel");
+  gActSel.style.marginTop = "6px";
+  const noneOpt = el("option", "", "Step type: compute / messaging (no plugin action)");
+  noneOpt.value = "";
+  gActSel.appendChild(noneOpt);
+  for (const act of actions) {
+    const o = el("option", "", "Plugin action: " + act.name + (act.requires_approval ? " (approval)" : ""));
+    o.value = act.name;
+    gActSel.appendChild(o);
+  }
+  const gActParams = el("input", "inp mono");
+  gActParams.placeholder = 'Action params JSON (optional, e.g. {"message":"hi"})';
+  gActParams.value = JSON.stringify({ conversation_id: convId });
+  gActParams.style.marginTop = "6px";
+  gActParams.style.display = "none";
+  gActSel.onchange = () => {
+    gActParams.style.display = gActSel.value ? "block" : "none";
+  };
+
   const gBtn = el("button", "btn primary sm", "Dispatch Goal");
   gBtn.style.marginTop = "6px";
   gBtn.onclick = async () => {
     if (!gInp.value.trim()) return;
+    const stepSpec = {
+      step_id: "step-1",
+      depends_on: [],
+      required_capabilities: ["analyze"],
+      outbound_delivery: false,
+      input: gInp.value.trim()
+    };
+    if (gActSel.value) {
+      stepSpec.plugin_action = gActSel.value;
+      try {
+        stepSpec.action_params = JSON.parse(gActParams.value || "{}");
+      } catch (e) {
+        showToast("Invalid action params JSON: " + e.message, true);
+        return;
+      }
+    }
     try {
       await api("/api/goals", "POST", {
         description: gInp.value.trim(),
         channel: chId,
         target: convId,
-        steps: [{ step_id: "step-1", depends_on: [], required_capabilities: ["analyze"], outbound_delivery: false, input: gInp.value.trim() }],
+        steps: [stepSpec],
         auto_dispatch: true
       });
       gInp.value = "";
@@ -2103,8 +2194,24 @@ function renderInspector() {
     } catch (e) { showToast(e.message, true); }
   };
   s3.appendChild(gInp);
+  s3.appendChild(gActSel);
+  s3.appendChild(gActParams);
   s3.appendChild(gBtn);
   root.appendChild(s3);
+
+  // Section 4: Live RSI Health Metrics (Binary Size, Daemon RSS, 0 Disk Bodies)
+  const s4 = el("div", "insp-section");
+  s4.appendChild(el("h3", "insp-title", "RSI Runtime Health"));
+  const rsi = latestState.rsi || {};
+  const rRow = el("div", "row-inline");
+  const binMb = typeof rsi.binary_mib === "number" ? rsi.binary_mib.toFixed(2) + " MiB" : "—";
+  const rssMb = typeof rsi.daemon_rss_mib === "number" ? rsi.daemon_rss_mib.toFixed(1) + " MiB" : "—";
+  rRow.appendChild(el("span", "tag-pill", "Bin " + binMb));
+  rRow.appendChild(el("span", "tag-pill", "RSS " + rssMb));
+  const zeroOk = rsi.zero_disk_body_ok !== false;
+  rRow.appendChild(el("span", "rsi-pill" + (zeroOk ? "" : " err"), zeroOk ? "0 disk bodies" : "disk body alert"));
+  s4.appendChild(rRow);
+  root.appendChild(s4);
 }
 
 // ---- Popovers for Manual Pin, AI Takeover, Handoff ----
@@ -2293,7 +2400,7 @@ function renderApprovalsWorkspace(root) {
     const top = el("div", "row-between");
     const lhs = el("div", "row-inline");
     lhs.appendChild(makeChannelBadge(m.channel, channelDisplayName(m.channel)));
-    lhs.appendChild(el("strong", "", "→ " + m.target));
+    lhs.appendChild(el("strong", "", m.plugin_action ? "action: " + m.plugin_action : "→ " + m.target));
     top.appendChild(lhs);
     top.appendChild(el("span", "tag-pill", m.state));
     card.appendChild(top);
@@ -2305,11 +2412,11 @@ function renderApprovalsWorkspace(root) {
     }
     if (m.state === "pending") {
       const acts = el("div", "row-inline");
-      const okB = el("button", "btn sm ok", "Approve & Send");
+      const okB = el("button", "btn sm ok", m.plugin_action ? "Approve & Run" : "Approve & Send");
       okB.onclick = async () => {
         try {
           await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", { expected_body_sha256: m.body_sha256 });
-          showToast("Approved & sent " + m.approval_id);
+          showToast((m.plugin_action ? "Approved & executed " : "Approved & sent ") + m.approval_id);
           await refresh();
         } catch (e) { showToast(e.message, true); }
       };
@@ -2332,10 +2439,39 @@ function renderApprovalsWorkspace(root) {
 
 function renderGoalsWorkspace(root) {
   const hdr = el("div", "pane-header");
-  hdr.appendChild(el("strong", "", "Goals, AI Agents & Collaboration Sessions"));
+  hdr.appendChild(el("strong", "", "Goals, AI Agents & RSI Health"));
   root.appendChild(hdr);
   const ws = el("div", "workspace-scroll");
   const inner = el("div", "ws-inner");
+
+  // Live RSI Health Metrics (Binary Size, Daemon RSS, 0 Disk Bodies)
+  const bRsi = el("div", "ws-block");
+  const rsiHead = el("div", "row-between");
+  rsiHead.appendChild(el("h3", "insp-title", "RSI Runtime Health"));
+  const rsi = latestState.rsi || {};
+  const zeroOk = rsi.zero_disk_body_ok !== false;
+  rsiHead.appendChild(el("span", "rsi-pill" + (zeroOk ? "" : " err"), zeroOk ? "0 disk bodies · verified" : "disk body check failed"));
+  bRsi.appendChild(rsiHead);
+  const rGrid = el("div", "rsi-grid");
+  const tBin = el("div", "rsi-tile");
+  tBin.appendChild(el("span", "rsi-label", "Binary Size"));
+  tBin.appendChild(el("span", "rsi-value", typeof rsi.binary_mib === "number" ? rsi.binary_mib.toFixed(2) + " MiB" : "—"));
+  tBin.appendChild(el("span", "rsi-sub", (rsi.binary_bytes || 0) + " bytes · budget ≤ " + ((rsi.budgets && rsi.budgets.binary_mib) || 6) + " MiB"));
+  rGrid.appendChild(tBin);
+
+  const tRss = el("div", "rsi-tile");
+  tRss.appendChild(el("span", "rsi-label", "Daemon RSS"));
+  tRss.appendChild(el("span", "rsi-value", typeof rsi.daemon_rss_mib === "number" ? rsi.daemon_rss_mib.toFixed(1) + " MiB" : "—"));
+  tRss.appendChild(el("span", "rsi-sub", (rsi.daemon_rss_kib || 0) + " KiB · budget ≤ " + ((rsi.budgets && rsi.budgets.rss_mib) || 32) + " MiB"));
+  rGrid.appendChild(tRss);
+
+  const tZero = el("div", "rsi-tile");
+  tZero.appendChild(el("span", "rsi-label", "Disk Message Bodies"));
+  tZero.appendChild(el("span", "rsi-value", String(rsi.disk_body_columns || 0)));
+  tZero.appendChild(el("span", "rsi-sub", zeroOk ? "facts.db metadata-only" : "schema violation"));
+  rGrid.appendChild(tZero);
+  bRsi.appendChild(rGrid);
+  inner.appendChild(bRsi);
 
   // Actors
   const bAct = el("div", "ws-block");
@@ -2349,19 +2485,55 @@ function renderGoalsWorkspace(root) {
   bAct.appendChild(actRow);
   inner.appendChild(bAct);
 
-  // Create Goal
+  // Create Goal (supports messaging, handoff, and plugin extension action steps)
   const bNew = el("div", "ws-block");
   bNew.appendChild(el("h3", "insp-title", "Create & Dispatch Stage 3 Goal"));
   const fg = el("div", "form-grid");
   const dInp = el("input", "inp"); dInp.placeholder = "Goal description";
   const cInp = el("input", "inp"); cInp.placeholder = "Channel (optional)";
   const tInp = el("input", "inp"); tInp.placeholder = "Target conversation (optional)";
-  for (const [l, n] of [["Description", dInp], ["Channel", cInp], ["Target", tInp]]) {
+  const aSel = el("select", "sel");
+  const aNone = el("option", "", "None (messaging / compute)");
+  aNone.value = "";
+  aSel.appendChild(aNone);
+  for (const pl of (latestState.plugins || [])) {
+    for (const act of (pl.actions || [])) {
+      const opt = el("option", "", pl.channel_id + " · " + act.name + (act.requires_approval ? " (approval)" : ""));
+      opt.value = pl.channel_id + ":" + act.name;
+      aSel.appendChild(opt);
+    }
+  }
+  const apInp = el("input", "inp mono");
+  apInp.placeholder = '{"message":"hello"}';
+  for (const [l, n] of [
+    ["Description", dInp],
+    ["Channel", cInp],
+    ["Target", tInp],
+    ["Plugin Extension Action", aSel],
+    ["Action Params JSON", apInp]
+  ]) {
     const f = el("label", "fld"); f.appendChild(el("span", "", l)); f.appendChild(n); fg.appendChild(f);
   }
   bNew.appendChild(fg);
   const sTxt = el("textarea", "txt mono");
   sTxt.value = '[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"Analyze context"}]';
+  aSel.onchange = () => {
+    if (!aSel.value) return;
+    const [ch, actName] = aSel.value.split(":");
+    if (!cInp.value.trim()) cInp.value = ch;
+    let paramsObj = {};
+    if (apInp.value.trim()) {
+      try { paramsObj = JSON.parse(apInp.value); } catch (_) {}
+    }
+    try {
+      const arr = JSON.parse(sTxt.value);
+      if (Array.isArray(arr) && arr.length > 0) {
+        arr[0].plugin_action = actName;
+        arr[0].action_params = paramsObj;
+        sTxt.value = JSON.stringify(arr, null, 2);
+      }
+    } catch (_) {}
+  };
   bNew.appendChild(sTxt);
   const gBtn = el("button", "btn primary", "Create & Dispatch Goal");
   gBtn.style.marginTop = "8px";
@@ -2369,6 +2541,15 @@ function renderGoalsWorkspace(root) {
     let steps;
     try { steps = JSON.parse(sTxt.value); }
     catch (e) { showToast("Invalid steps JSON: " + e.message, true); return; }
+    if (aSel.value && Array.isArray(steps) && steps.length > 0 && !steps[0].plugin_action) {
+      const [ch, actName] = aSel.value.split(":");
+      if (!cInp.value.trim()) cInp.value = ch;
+      steps[0].plugin_action = actName;
+      if (apInp.value.trim()) {
+        try { steps[0].action_params = JSON.parse(apInp.value); }
+        catch (e) { showToast("Invalid action params JSON: " + e.message, true); return; }
+      }
+    }
     try {
       await api("/api/goals", "POST", {
         description: dInp.value.trim(),
@@ -2398,7 +2579,11 @@ function renderGoalsWorkspace(root) {
     card.appendChild(el("div", "mono", "dispatches=" + g.total_dispatches + " · failures=" + g.total_failures));
     for (const st of (g.steps || [])) {
       const sl = el("div", "step-line " + st.state);
-      sl.textContent = st.step_id + " · " + st.state + (st.assigned_actor_id ? " · actor=" + st.assigned_actor_id : "");
+      sl.textContent = st.step_id
+        + " · " + st.state
+        + (st.assigned_actor_id ? " · actor=" + st.assigned_actor_id : "")
+        + (st.plugin_action ? " · action=" + st.plugin_action : "")
+        + (st.approval_id ? " · approval=" + st.approval_id : "");
       card.appendChild(sl);
     }
     if (g.state === "pending" || g.state === "running" || g.state === "awaiting_approval") {

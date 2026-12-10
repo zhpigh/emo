@@ -1,6 +1,7 @@
 mod connect;
 mod daemon_ctl;
 mod mcp;
+mod rsi;
 mod schema;
 mod scripting;
 mod setup;
@@ -190,8 +191,19 @@ enum Commands {
         #[command(subcommand)]
         action: ActionCmd,
     },
+    /// Continuous RSI self-measurement engine and budget gate (`emo rsi bench`).
+    Rsi {
+        #[command(subcommand)]
+        action: RsiCmd,
+    },
     /// Inspect EMO_HOME permissions, facts.db schema, plugins, and daemon health.
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum RsiCmd {
+    /// Run the self-contained 5-dimension RSI benchmark in a fresh temp EMO_HOME.
+    Bench(rsi::RsiBenchArgs),
 }
 
 #[derive(Subcommand)]
@@ -967,6 +979,9 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                 .map_err(ScriptError::from_daemon)?;
             print_json(&data)
         }
+        Commands::Rsi { action } => match action {
+            RsiCmd::Bench(args) => rsi::run_rsi_bench(args).await,
+        },
         Commands::Doctor => {
             let db_path = home.facts_db_path();
             let schema_ok = if db_path.exists() {

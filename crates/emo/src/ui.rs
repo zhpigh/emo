@@ -27,6 +27,7 @@ pub async fn run_ui(home: EmoHome, port: u16) -> Result<(), String> {
         .map_err(|e| format!("cannot read bound address: {e}"))?;
 
     let token = Arc::new(generate_hex_token(32));
+    let home_arc = Arc::new(home.clone());
     let client = Arc::new(IpcClient::new(home, Actor::human()));
 
     // Print the local token-gated URL to stdout and flush immediately.
@@ -43,8 +44,9 @@ pub async fn run_ui(home: EmoHome, port: u16) -> Result<(), String> {
                     Ok((stream, _peer)) => {
                         let token = Arc::clone(&token);
                         let client = Arc::clone(&client);
+                        let home_ref = Arc::clone(&home_arc);
                         tokio::spawn(async move {
-                            let _ = handle_http(stream, &token, &client).await;
+                            let _ = handle_http(stream, &token, &client, &home_ref).await;
                         });
                     }
                     Err(_) => break,
@@ -59,6 +61,7 @@ async fn handle_http(
     stream: TcpStream,
     expected_token: &str,
     client: &IpcClient,
+    home: &EmoHome,
 ) -> Result<(), String> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
@@ -214,11 +217,13 @@ async fn handle_http(
                 .await
                 .map(|v| v["roster"].clone())
                 .unwrap_or_else(|_| json!([]));
+            let rsi = crate::rsi::collect_live_rsi_health(home, &daemon);
             write_json(
                 &mut write_half,
                 200,
                 &json!({
                     "daemon": daemon,
+                    "rsi": rsi,
                     "channels": channels,
                     "plugins": plugins,
                     "conversations": conversations,
@@ -232,6 +237,14 @@ async fn handle_http(
                 }),
             )
             .await
+        }
+        ("GET", "/api/rsi") => {
+            let daemon = client
+                .call(IpcCommand::DaemonStatus)
+                .await
+                .unwrap_or_else(|_| json!({ "running": false }));
+            let rsi = crate::rsi::collect_live_rsi_health(home, &daemon);
+            write_json(&mut write_half, 200, &rsi).await
         }
 
         // ---- Managed Platform Roster & AI Takeover ----

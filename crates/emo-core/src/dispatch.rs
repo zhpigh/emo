@@ -4,7 +4,9 @@ use emo_proto::{
     Actor, ActorKind, ApprovalMetadata, ApprovalState, ChannelStatus, ClaimedStep, Goal,
     GoalBudget, GoalState, GoalStep, GoalStepSpec, GoalView, Handoff, ReceiptStatus,
     RegisteredActor, Session, SessionState, StepReceipt, StepState, Visibility,
+    validate_action_name,
 };
+use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::security::{canonical_target, generate_hex_token, sha256_hex};
@@ -24,6 +26,7 @@ const MAX_ERROR_CODE_BYTES: usize = 64;
 struct GoalSecrets {
     description: Zeroizing<String>,
     step_inputs: HashMap<String, Zeroizing<String>>,
+    step_action_params: HashMap<String, Zeroizing<String>>,
     step_outputs: HashMap<String, Zeroizing<String>>,
 }
 
@@ -208,7 +211,11 @@ impl DispatchEngine {
                 .filter(|c| c.connected && c.enabled)
                 .collect();
             connected.sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
-            connected.first().map(|c| c.channel_id.clone())
+            let first = connected.first().map(|c| c.channel_id.clone());
+            if step.plugin_action.is_some() && first.is_none() {
+                return Err(CoreError::NoEligibleChannel);
+            }
+            first
         };
 
         let mut eligible_actors: Vec<&RegisteredActor> = self
@@ -313,6 +320,7 @@ impl DispatchEngine {
 
         let mut seen_ids = BTreeSet::new();
         let mut step_inputs = HashMap::new();
+        let mut step_action_params = HashMap::new();
         let mut steps = Vec::with_capacity(step_specs.len());
 
         for spec in step_specs {
@@ -330,6 +338,29 @@ impl DispatchEngine {
                 Some(tgt) => Some(canonical_target(&tgt)?),
                 None => None,
             };
+            let plugin_action = match spec.plugin_action {
+                Some(act) => {
+                    let trimmed = act.trim().to_string();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        validate_action_name("plugin_action", &trimmed)
+                            .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+                        Some(trimmed)
+                    }
+                }
+                None => None,
+            };
+            if spec.action_params.is_some() && plugin_action.is_none() {
+                return Err(CoreError::InvalidInput(format!(
+                    "step `{step_id}` specifies action_params without plugin_action"
+                )));
+            }
+            if let Some(params_val) = spec.action_params {
+                let encoded = serde_json::to_string(&params_val)
+                    .map_err(|e| CoreError::InvalidInput(format!("invalid action_params: {e}")))?;
+                step_action_params.insert(step_id.clone(), Zeroizing::new(encoded));
+            }
             if spec.outbound_delivery && step_target.is_none() && goal_target.is_none() {
                 return Err(CoreError::InvalidInput(format!(
                     "outbound delivery step `{step_id}` requires a target conversation"
@@ -350,6 +381,7 @@ impl DispatchEngine {
                 channel: step_channel,
                 target: step_target,
                 outbound_delivery: spec.outbound_delivery,
+                plugin_action,
                 assigned_actor_id: None,
                 selected_channel: None,
                 selected_target: None,
@@ -399,6 +431,7 @@ impl DispatchEngine {
             GoalSecrets {
                 description: Zeroizing::new(description),
                 step_inputs,
+                step_action_params,
                 step_outputs: HashMap::new(),
             },
         );
@@ -578,7 +611,7 @@ impl DispatchEngine {
         goal.updated_at_ms = now_ms;
         let step_clone = step.clone();
 
-        let (goal_description, input, upstream_outputs) =
+        let (goal_description, input, action_params, upstream_outputs) =
             if let Some(secrets) = self.secrets.get(&gid) {
                 let mut upstream = BTreeMap::new();
                 for dep in &step_clone.depends_on {
@@ -586,16 +619,21 @@ impl DispatchEngine {
                         upstream.insert(dep.clone(), val.to_string());
                     }
                 }
+                let parsed_params = secrets
+                    .step_action_params
+                    .get(&step_clone.step_id)
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
                 (
                     Some(secrets.description.to_string()),
                     secrets
                         .step_inputs
                         .get(&step_clone.step_id)
                         .map(|s| s.to_string()),
+                    parsed_params,
                     upstream,
                 )
             } else {
-                (None, None, BTreeMap::new())
+                (None, None, None, BTreeMap::new())
             };
 
         Ok(Some(ClaimedStep {
@@ -603,8 +641,21 @@ impl DispatchEngine {
             step: step_clone,
             goal_description,
             input,
+            action_params,
             upstream_outputs,
         }))
+    }
+
+    /// Returns `(selected_channel, plugin_action)` for a goal step so the daemon
+    /// can query plugin action approval requirements before closing a step receipt.
+    pub fn get_step_action_context(
+        &self,
+        goal_id: &str,
+        step_id: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let goal = self.goals.get(goal_id)?;
+        let step = goal.steps.iter().find(|s| s.step_id == step_id)?;
+        Some((step.selected_channel.clone(), step.plugin_action.clone()))
     }
 
     /// Reports a step execution receipt (`completed` or `failed`) from the assigned actor.
@@ -623,6 +674,8 @@ impl DispatchEngine {
         status: ReceiptStatus,
         output: Option<String>,
         outbound_text: Option<String>,
+        action_params: Option<Value>,
+        action_requires_approval: bool,
         approval_id: Option<String>,
         error_code: Option<String>,
         channels: &[ChannelStatus],
@@ -632,7 +685,16 @@ impl DispatchEngine {
     ) -> Result<DispatchOutcome, CoreError> {
         let _ = self.check_timeouts(now_ms);
 
-        let (step_idx, attempt, assigned_actor, is_outbound, sel_channel, sel_target, step_sess) = {
+        let (
+            step_idx,
+            attempt,
+            assigned_actor,
+            is_outbound,
+            step_plugin_action,
+            sel_channel,
+            sel_target,
+            step_sess,
+        ) = {
             let goal = self.goals.get(goal_id).ok_or(CoreError::GoalNotFound)?;
             if goal.state == GoalState::CircuitBroken {
                 return Err(CoreError::CircuitBroken(
@@ -661,6 +723,7 @@ impl DispatchEngine {
                 step.attempts,
                 caller.id.clone(),
                 step.outbound_delivery,
+                step.plugin_action.clone(),
                 step.selected_channel.clone(),
                 step.selected_target.clone(),
                 step.session_id.clone(),
@@ -710,7 +773,83 @@ impl DispatchEngine {
 
         match status {
             ReceiptStatus::Completed => {
-                if is_outbound {
+                if let Some(ref action_name) = step_plugin_action
+                    && action_requires_approval
+                {
+                    let ch = sel_channel.ok_or(CoreError::NoEligibleChannel)?;
+                    let tgt = sel_target.unwrap_or_else(|| format!("action:{action_name}"));
+
+                    let approval_meta = if let Some(aid) = approval_id {
+                        let meta = approvals
+                            .get_metadata(&aid, now_ms)
+                            .ok_or(CoreError::ApprovalNotFound)?;
+                        if meta.channel != ch
+                            || meta.plugin_action.as_deref() != Some(action_name.as_str())
+                        {
+                            return Err(CoreError::ApprovalBindingMismatch);
+                        }
+                        if meta.state != ApprovalState::Pending
+                            && meta.state != ApprovalState::Approved
+                        {
+                            return Err(CoreError::InvalidTransition);
+                        }
+                        meta
+                    } else {
+                        let params_json = if let Some(override_params) = action_params {
+                            serde_json::to_string(&override_params).map_err(|e| {
+                                CoreError::InvalidInput(format!("invalid action_params: {e}"))
+                            })?
+                        } else if let Some(stored) = self
+                            .secrets
+                            .get(goal_id)
+                            .and_then(|s| s.step_action_params.get(step_id))
+                        {
+                            stored.to_string()
+                        } else {
+                            "{}".to_string()
+                        };
+                        approvals.prepare_plugin_action(
+                            &ch,
+                            &tgt,
+                            action_name,
+                            params_json,
+                            step_sess,
+                            &caller.id,
+                            None,
+                            now_ms,
+                        )?
+                    };
+
+                    let already_executed = approval_meta.state == ApprovalState::Approved
+                        && approval_meta.sent_message_id.is_some();
+
+                    {
+                        let goal = self.goals.get_mut(goal_id).expect("goal exists");
+                        let step = &mut goal.steps[step_idx];
+                        step.last_receipt = Some(receipt);
+                        step.approval_id = Some(approval_meta.approval_id.clone());
+                        if already_executed {
+                            step.state = StepState::Completed;
+                            step.completed_at_ms = Some(now_ms);
+                        } else {
+                            step.state = StepState::AwaitingApproval;
+                            goal.state = GoalState::AwaitingApproval;
+                        }
+                        goal.updated_at_ms = now_ms;
+                    }
+
+                    if already_executed {
+                        self.advance_after_step_completed(
+                            goal_id,
+                            channels,
+                            collab,
+                            now_ms,
+                            &mut outcome,
+                        );
+                    } else {
+                        outcome.pending_approval = Some(approval_meta);
+                    }
+                } else if is_outbound {
                     let ch = sel_channel.ok_or(CoreError::NoEligibleChannel)?;
                     let tgt = sel_target.ok_or_else(|| {
                         CoreError::InvalidInput("outbound step missing target".into())
@@ -1322,6 +1461,8 @@ mod tests {
                         channel: None,
                         target: None,
                         outbound_delivery: false,
+                        plugin_action: None,
+                        action_params: None,
                         max_retries: None,
                         input: String::new(),
                     },
@@ -1332,6 +1473,8 @@ mod tests {
                         channel: None,
                         target: None,
                         outbound_delivery: false,
+                        plugin_action: None,
+                        action_params: None,
                         max_retries: None,
                         input: String::new(),
                     },
@@ -1406,6 +1549,8 @@ mod tests {
                     channel: None,
                     target: None,
                     outbound_delivery: false,
+                    plugin_action: None,
+                    action_params: None,
                     max_retries: None,
                     input: "secret".into(),
                 }],
@@ -1490,6 +1635,8 @@ mod tests {
                         channel: None,
                         target: None,
                         outbound_delivery: false,
+                        plugin_action: None,
+                        action_params: None,
                         max_retries: None,
                         input: "step1 secret".into(),
                     },
@@ -1500,6 +1647,8 @@ mod tests {
                         channel: None,
                         target: None,
                         outbound_delivery: true,
+                        plugin_action: None,
+                        action_params: None,
                         max_retries: None,
                         input: "step2 secret".into(),
                     },
@@ -1546,6 +1695,8 @@ mod tests {
                 Some("analysis brief".into()),
                 None,
                 None,
+                false,
+                None,
                 None,
                 &channels,
                 &mut collab,
@@ -1583,6 +1734,8 @@ mod tests {
                 ReceiptStatus::Completed,
                 Some("final message to user".into()),
                 None,
+                None,
+                false,
                 None,
                 None,
                 &channels,
@@ -1644,6 +1797,8 @@ mod tests {
                     channel: None,
                     target: None,
                     outbound_delivery: false,
+                    plugin_action: None,
+                    action_params: None,
                     max_retries: None,
                     input: "secret".into(),
                 }],
@@ -1670,6 +1825,8 @@ mod tests {
                 None,
                 None,
                 None,
+                false,
+                None,
                 Some("err_1".into()),
                 &channels,
                 &mut collab,
@@ -1690,6 +1847,8 @@ mod tests {
                 ReceiptStatus::Failed,
                 None,
                 None,
+                None,
+                false,
                 None,
                 Some("err_2".into()),
                 &channels,
@@ -1712,6 +1871,8 @@ mod tests {
                 None,
                 None,
                 None,
+                false,
+                None,
                 Some("err_3".into()),
                 &channels,
                 &mut collab,
@@ -1733,5 +1894,103 @@ mod tests {
         // Further dispatch attempts fail closed with CircuitBroken.
         let again = engine.dispatch_goal(&human, &goal.goal_id, &channels, &mut collab, 1_500);
         assert!(matches!(again, Err(CoreError::CircuitBroken(_))));
+    }
+
+    #[test]
+    fn privileged_plugin_action_step_routes_through_approval_and_zeroizes() {
+        let mut engine = DispatchEngine::new();
+        let mut collab = CollabEngine::new();
+        let mut approvals = ApprovalEngine::new();
+        let human = Actor::human();
+        let ai_b = Actor::agent("ai-b");
+        let channels = vec![loopback_channel(true)];
+
+        engine
+            .register_actor(
+                &ai_b,
+                None,
+                None,
+                vec!["publish".into()],
+                vec!["loopback".into()],
+                Some(10),
+                Some(2),
+                Some(true),
+                None,
+                1_000,
+            )
+            .unwrap();
+
+        let goal = engine
+            .create_goal(
+                &human,
+                "publish release note".into(),
+                Some("loopback".into()),
+                Some("conv_pub".into()),
+                vec![GoalStepSpec {
+                    step_id: "s-pub".into(),
+                    depends_on: vec![],
+                    required_capabilities: vec!["publish".into()],
+                    channel: None,
+                    target: None,
+                    outbound_delivery: false,
+                    plugin_action: Some("publish_ext".into()),
+                    action_params: Some(serde_json::json!({ "title": "SECRET_RELEASE_TITLE" })),
+                    max_retries: None,
+                    input: String::new(),
+                }],
+                None,
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(goal.steps[0].plugin_action.as_deref(), Some("publish_ext"));
+
+        engine
+            .dispatch_goal(&human, &goal.goal_id, &channels, &mut collab, 1_100)
+            .unwrap();
+
+        let claimed = engine
+            .claim_goal_step(&ai_b, Some(&goal.goal_id), None, 1_200)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.step.plugin_action.as_deref(), Some("publish_ext"));
+        assert_eq!(
+            claimed.action_params,
+            Some(serde_json::json!({ "title": "SECRET_RELEASE_TITLE" }))
+        );
+
+        let rec = engine
+            .report_step_receipt(
+                &ai_b,
+                &goal.goal_id,
+                "s-pub",
+                ReceiptStatus::Completed,
+                None,
+                None,
+                None,
+                true, // requires_approval == true
+                None,
+                None,
+                &channels,
+                &mut collab,
+                &mut approvals,
+                1_300,
+            )
+            .unwrap();
+        assert_eq!(rec.goal.state, GoalState::AwaitingApproval);
+        let pending = rec.pending_approval.expect("plugin action approval staged");
+        assert_eq!(pending.plugin_action.as_deref(), Some("publish_ext"));
+        assert_eq!(pending.state, ApprovalState::Pending);
+
+        let consumed = approvals
+            .consume_for_send(&pending.approval_id, "human", None, 1_400)
+            .unwrap();
+        assert_eq!(consumed.meta.plugin_action.as_deref(), Some("publish_ext"));
+        assert!(consumed.body.contains("SECRET_RELEASE_TITLE"));
+
+        let done = engine
+            .on_approval_resolved(&pending.approval_id, true, &channels, &mut collab, 1_450)
+            .unwrap();
+        assert_eq!(done.goal.state, GoalState::Completed);
+        assert!(!engine.has_in_memory_payloads(&goal.goal_id));
     }
 }

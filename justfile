@@ -5,6 +5,11 @@ default:
 build:
     cargo build --release --workspace
 
+# Build release emo and run the self-contained 5-dimension RSI benchmark + budget gate.
+bench:
+    cargo build --release --bin emo
+    ./target/release/emo rsi bench --budget-binary-mib 6.0 --budget-startup-ms 50.0 --budget-rss-mib 32.0 --budget-batch-ms 50.0
+
 # Build all 7 standalone channel plugins sharing one target dir and stage packages under target/dist/plugins/<id>/.
 build-plugins:
     #!/usr/bin/env bash

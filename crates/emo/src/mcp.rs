@@ -290,6 +290,7 @@ async fn dispatch_tool(
                 status,
                 output: opt_str(&args, "output"),
                 outbound_text: opt_str(&args, "outbound_text"),
+                action_params: args.get("action_params").cloned(),
                 approval_id: opt_str(&args, "approval_id"),
                 error_code: opt_str(&args, "error_code"),
             }
@@ -618,6 +619,7 @@ fn tool_definitions() -> Value {
                     },
                     "output": { "type": "string" },
                     "outbound_text": { "type": "string" },
+                    "action_params": { "type": "object" },
                     "approval_id": { "type": "string" },
                     "error_code": { "type": "string" }
                 },

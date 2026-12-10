@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Lifecycle state of a Stage 3 autonomous goal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +76,10 @@ pub struct GoalStepSpec {
     #[serde(default)]
     pub outbound_delivery: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_params: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<u32>,
     #[serde(default)]
     pub input: String,
@@ -112,6 +117,8 @@ pub struct GoalStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     pub outbound_delivery: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_actor_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,6 +202,8 @@ pub struct ClaimedStep {
     pub goal_description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_params: Option<Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub upstream_outputs: BTreeMap<String, String>,
 }
