@@ -6,6 +6,7 @@
 //! Message bodies are never persisted to disk or written to logs.
 
 pub mod config;
+pub mod login;
 pub mod reconnect;
 pub mod runtime;
 pub mod transport_default;

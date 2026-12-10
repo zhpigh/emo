@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Envelope, PROTOCOL_VERSION, ProtoError};
+use crate::{Envelope, MessageView, PROTOCOL_VERSION, ProtoError};
 
 /// Manifest stored in `<plugin-dir>/plugin.json`.
 /// Never contains credential values — only environment variable names.
@@ -21,6 +23,8 @@ pub struct PluginManifest {
     pub required_env: Vec<String>,
     #[serde(default)]
     pub optional_env: Vec<String>,
+    #[serde(default)]
+    pub actions: Vec<PluginActionSpec>,
 }
 
 impl PluginManifest {
@@ -57,6 +61,9 @@ impl PluginManifest {
         }
         for env_name in self.required_env.iter().chain(self.optional_env.iter()) {
             validate_env_var_name(env_name)?;
+        }
+        for action in &self.actions {
+            validate_slug("action.name", &action.name)?;
         }
         Ok(())
     }
@@ -130,6 +137,7 @@ fn validate_env_var_name(name: &str) -> Result<(), ProtoError> {
 }
 
 /// Summary of an installed plugin returned by management commands.
+/// Never carries secret values — only env var names and `configured` state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub id: String,
@@ -139,9 +147,108 @@ pub struct PluginInfo {
     pub enabled: bool,
     pub connected: bool,
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub required_env: Vec<String>,
+    #[serde(default)]
+    pub optional_env: Vec<String>,
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub configured_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<PluginActionSpec>,
+}
+
+/// Plugin-declared platform-unique extension action (two-layer plugin capability model).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginActionSpec {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: Value,
+    #[serde(default)]
+    pub requires_approval: bool,
+}
+
+/// Write-only secret configuration summary for a plugin.
+/// Never contains secret values — only key names and boolean `configured`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSecretStatus {
+    pub plugin_id: String,
+    pub configured: bool,
+    pub configured_keys: Vec<String>,
+}
+
+/// Conversation kind reported by a channel plugin's live conversation list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginConversationKind {
+    Direct,
+    Group,
+    Channel,
+}
+
+/// Metadata-only conversation entry returned on-demand by a channel plugin.
+/// Never persisted to disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginConversation {
+    pub conversation_id: String,
+    pub title: String,
+    pub kind: PluginConversationKind,
+    #[serde(default)]
+    pub unread_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_ms: Option<i64>,
+}
+
+/// Contact kind reported by a channel plugin's live contact/group directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginContactKind {
+    Friend,
+    Group,
+    Other,
+}
+
+/// In-memory contact or group entry returned on-demand by a channel plugin.
+/// Never persisted to disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginContact {
+    pub contact_id: String,
+    pub display_name: String,
+    pub kind: PluginContactKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+}
+
+/// Kind of interactive auth challenge emitted by a channel plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthChallengeKind {
+    Qr,
+    Fields,
+    OauthUrl,
+}
+
+/// Generic input field description emitted by a plugin during `AuthChallenge`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthFieldSpec {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
 }
 
 /// Frozen Channel Plugin Protocol v1: host -> plugin NDJSON frame over stdin.
+/// All new interactive auth frames are optional and backward-compatible.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostToPlugin {
@@ -168,9 +275,45 @@ pub enum HostToPlugin {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    AuthStart {
+        request_id: String,
+        #[serde(default)]
+        params: Value,
+    },
+    AuthPoll {
+        request_id: String,
+        session_id: String,
+        #[serde(default)]
+        params: Value,
+    },
+    ListConversations {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    ListContacts {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    FetchMessages {
+        request_id: String,
+        conversation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    InvokeAction {
+        request_id: String,
+        action: String,
+        #[serde(default)]
+        params: Value,
+    },
 }
 
 /// Frozen Channel Plugin Protocol v1: plugin -> host NDJSON frame over stdout.
+/// All new interactive auth frames are optional and backward-compatible.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PluginToHost {
@@ -180,6 +323,8 @@ pub enum PluginToHost {
         channel_id: String,
         display_name: String,
         capabilities: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<PluginActionSpec>,
     },
     Inbound {
         envelope: Envelope,
@@ -204,5 +349,63 @@ pub enum PluginToHost {
     },
     Shutdown {
         ok: bool,
+    },
+    AuthChallenge {
+        request_id: String,
+        session_id: String,
+        kind: AuthChallengeKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        qr_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oauth_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<AuthFieldSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    AuthComplete {
+        request_id: String,
+        #[serde(default)]
+        secrets: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    AuthError {
+        request_id: String,
+        error: String,
+        #[serde(default)]
+        retryable: bool,
+    },
+    Conversations {
+        request_id: String,
+        #[serde(default)]
+        conversations: Vec<PluginConversation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Contacts {
+        request_id: String,
+        #[serde(default)]
+        contacts: Vec<PluginContact>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Messages {
+        request_id: String,
+        conversation_id: String,
+        #[serde(default)]
+        messages: Vec<MessageView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ActionResult {
+        request_id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
 }

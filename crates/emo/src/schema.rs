@@ -111,11 +111,34 @@ pub fn build_schema() -> Value {
 }
 
 fn ipc_command_schemas() -> Value {
+    let mut cmds = Vec::new();
+    if let Value::Array(arr) = ipc_core_command_schemas() {
+        cmds.extend(arr);
+    }
+    if let Value::Array(arr) = ipc_management_and_stage3_schemas() {
+        cmds.extend(arr);
+    }
+    Value::Array(cmds)
+}
+
+fn ipc_core_command_schemas() -> Value {
     json!([
         {
             "cmd": "ping",
             "actor_requirement": "any",
             "description": "Check daemon liveness, version, and PID.",
+            "fields": {}
+        },
+        {
+            "cmd": "daemon_status",
+            "actor_requirement": "any",
+            "description": "Return daemon running state, PID, uptime, RSS, and connected channels.",
+            "fields": {}
+        },
+        {
+            "cmd": "shutdown",
+            "actor_requirement": "human_only",
+            "description": "Gracefully shut down the resident emo-daemon.",
             "fields": {}
         },
         {
@@ -133,9 +156,38 @@ fn ipc_command_schemas() -> Value {
         {
             "cmd": "list_conversations",
             "actor_requirement": "any",
-            "description": "List active in-memory conversations (metadata only).",
+            "description": "List live conversations merging plugin chat lists with in-memory ring summaries (metadata only).",
             "fields": {
                 "channel": { "type": "string", "optional": true }
+            }
+        },
+        {
+            "cmd": "list_plugin_conversations",
+            "actor_requirement": "any",
+            "description": "Pull live conversation lists directly from connected plugins declaring `list_conversations` (metadata only).",
+            "fields": {
+                "channel": { "type": "string", "optional": true },
+                "limit": { "type": "integer", "optional": true }
+            }
+        },
+        {
+            "cmd": "list_contacts",
+            "actor_requirement": "any",
+            "description": "Pull live contacts/groups directory from connected plugins declaring `list_contacts` (in-memory only, never persisted).",
+            "fields": {
+                "channel": { "type": "string", "optional": true },
+                "query": { "type": "string", "optional": true },
+                "limit": { "type": "integer", "optional": true }
+            }
+        },
+        {
+            "cmd": "fetch_messages",
+            "actor_requirement": "any (visibility-filtered server-side; unauthorized agents receive text: null)",
+            "description": "Pull recent message history on-demand for a conversation (falls back to in-memory ring; never persisted to disk).",
+            "fields": {
+                "channel": { "type": "string", "required": true },
+                "conversation_id": { "type": "string", "required": true },
+                "limit": { "type": "integer", "optional": true }
             }
         },
         {
@@ -251,12 +303,99 @@ fn ipc_command_schemas() -> Value {
             "actor_requirement": "any",
             "description": "List installed and running out-of-process channel plugins.",
             "fields": {}
-        },
+        }
+    ])
+}
+
+fn ipc_management_and_stage3_schemas() -> Value {
+    json!([
         {
             "cmd": "reload_plugins",
             "actor_requirement": "human_only",
             "description": "Reload enabled channel plugins from $EMO_HOME/plugins.",
             "fields": {}
+        },
+        {
+            "cmd": "enable_plugin",
+            "actor_requirement": "human_only",
+            "description": "Enable an installed plugin and hot-reload it in the daemon.",
+            "fields": {
+                "plugin_id": { "type": "string", "required": true }
+            }
+        },
+        {
+            "cmd": "disable_plugin",
+            "actor_requirement": "human_only",
+            "description": "Disable an installed plugin and stop its subprocess.",
+            "fields": {
+                "plugin_id": { "type": "string", "required": true }
+            }
+        },
+        {
+            "cmd": "set_plugin_secrets",
+            "actor_requirement": "human_only",
+            "description": "Write-only per-plugin secret store update ($EMO_HOME/secrets/<plugin_id>.json, 0600); never returns secret values.",
+            "fields": {
+                "plugin_id": { "type": "string", "required": true },
+                "secrets": { "type": "object<string,string>", "required": true },
+                "merge": { "type": "boolean", "optional": true, "default": false },
+                "enable": { "type": "boolean", "optional": true, "default": false }
+            }
+        },
+        {
+            "cmd": "clear_plugin_secrets",
+            "actor_requirement": "human_only",
+            "description": "Remove per-plugin secret file and reload the plugin.",
+            "fields": {
+                "plugin_id": { "type": "string", "required": true }
+            }
+        },
+        {
+            "cmd": "auth_start_plugin",
+            "actor_requirement": "human_only",
+            "description": "Start generic plugin interactive auth (QR / fields / OAuth) via HostToPlugin::AuthStart.",
+            "fields": {
+                "plugin_id": { "type": "string", "required": true },
+                "params": { "type": "object", "optional": true },
+                "enable": { "type": "boolean", "optional": true, "default": true }
+            }
+        },
+        {
+            "cmd": "auth_poll_plugin",
+            "actor_requirement": "human_only",
+            "description": "Poll or submit fields for an active generic plugin auth session via HostToPlugin::AuthPoll.",
+            "fields": {
+                "auth_session_id": { "type": "string", "required": true },
+                "params": { "type": "object", "optional": true },
+                "enable": { "type": "boolean", "optional": true }
+            }
+        },
+        {
+            "cmd": "auth_cancel_plugin",
+            "actor_requirement": "human_only",
+            "description": "Cancel an active plugin auth session and stop its subprocess.",
+            "fields": {
+                "auth_session_id": { "type": "string", "required": true }
+            }
+        },
+        {
+            "cmd": "list_plugin_actions",
+            "actor_requirement": "any",
+            "description": "List platform-unique extension actions declared by channel plugins.",
+            "fields": {
+                "channel": { "type": "string", "optional": true }
+            }
+        },
+        {
+            "cmd": "invoke_plugin_action",
+            "actor_requirement": "any (actions with requires_approval=true require human owner + approved=true)",
+            "description": "Invoke a plugin-declared extension action (in-memory only, never persisted).",
+            "fields": {
+                "channel": { "type": "string", "required": true },
+                "action": { "type": "string", "required": true },
+                "params": { "type": "object", "optional": true },
+                "approved": { "type": "boolean", "optional": true, "default": false }
+            }
         },
         {
             "cmd": "register_actor",
@@ -415,9 +554,14 @@ mod tests {
 
         let expected: BTreeSet<&str> = [
             "ping",
+            "daemon_status",
+            "shutdown",
             "doctor",
             "list_channels",
             "list_conversations",
+            "list_plugin_conversations",
+            "list_contacts",
+            "fetch_messages",
             "read_messages",
             "wait_messages",
             "prepare_send",
@@ -431,6 +575,15 @@ mod tests {
             "resolve_session",
             "list_plugins",
             "reload_plugins",
+            "enable_plugin",
+            "disable_plugin",
+            "set_plugin_secrets",
+            "clear_plugin_secrets",
+            "auth_start_plugin",
+            "auth_poll_plugin",
+            "auth_cancel_plugin",
+            "list_plugin_actions",
+            "invoke_plugin_action",
             "register_actor",
             "list_actors",
             "create_goal",

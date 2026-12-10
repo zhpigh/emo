@@ -277,6 +277,16 @@ impl CollabEngine {
         }
     }
 
+    /// Projects an on-demand fetched `MessageView` for a specific caller,
+    /// redacting `text` to `None` unless the caller holds `Visibility::SourceBody`.
+    pub fn project_message_view(&self, actor: &Actor, mut view: MessageView) -> MessageView {
+        let vis = self.visibility_for(actor, &view.envelope.source, &view.envelope.conversation_id);
+        if vis != Visibility::SourceBody {
+            view.text = None;
+        }
+        view
+    }
+
     /// Verifies whether an actor is allowed to stage a pending outbound send.
     pub fn authorize_prepare_send(
         &self,

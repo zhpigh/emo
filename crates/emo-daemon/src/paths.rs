@@ -48,6 +48,14 @@ impl EmoHome {
         self.run_dir().join("daemon.token")
     }
 
+    pub fn pid_path(&self) -> PathBuf {
+        self.run_dir().join("daemon.pid")
+    }
+
+    pub fn secrets_dir(&self) -> PathBuf {
+        self.root.join("secrets")
+    }
+
     pub fn facts_db_path(&self) -> PathBuf {
         self.root.join("facts.db")
     }
@@ -63,6 +71,7 @@ impl EmoHome {
     pub fn ensure_private_dirs(&self) -> Result<(), DaemonError> {
         ensure_dir_0700(&self.root)?;
         ensure_dir_0700(&self.run_dir())?;
+        ensure_dir_0700(&self.secrets_dir())?;
         ensure_dir_0700(&self.plugins_dir())?;
         ensure_dir_0700(&self.bin_dir())?;
         Ok(())

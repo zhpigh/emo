@@ -231,6 +231,7 @@ async fn full_socket_mode_and_web_api_lifecycle_over_stdio() {
             channel_id,
             display_name,
             capabilities,
+            ..
         } => {
             assert_eq!(protocol_version, PROTOCOL_VERSION);
             assert_eq!(plugin_id, "slack");

@@ -302,6 +302,7 @@ async fn default_transport_full_loopback_e2e_and_zero_leakage() {
             channel_id,
             display_name,
             capabilities,
+            ..
         } => {
             assert_eq!(protocol_version, PROTOCOL_VERSION);
             assert_eq!(plugin_id, "wechat");
@@ -783,6 +784,151 @@ async fn permanent_auth_revocation_stops_immediately_without_retries() {
     ));
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    proc.send(&HostToPlugin::Shutdown { reason: None }).await;
+    let _ = proc
+        .recv_until(Duration::from_secs(5), |f| {
+            matches!(f, PluginToHost::Shutdown { ok: true })
+        })
+        .await;
+    let _ = proc.finish_and_collect_stderr().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn wechat_plugin_generic_auth_start_and_poll_qr_flow_against_mock_server() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let poll_calls = Arc::new(AtomicUsize::new(0));
+    let poll_calls_srv = Arc::clone(&poll_calls);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let poll_calls = Arc::clone(&poll_calls_srv);
+            tokio::spawn(async move {
+                let Some(req) = read_http_request(&mut stream).await else {
+                    return;
+                };
+                if req.target.starts_with("/ilink/bot/get_bot_qrcode") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "qrcode": "mock_qr_handle_abc123",
+                            "qrcode_img_content": "https://weixin.qq.com/x/mock-qr-abc123"
+                        }),
+                    )
+                    .await;
+                    return;
+                }
+                if req.target.starts_with("/ilink/bot/get_qrcode_status") {
+                    let n = poll_calls.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        write_http_json(&mut stream, "200 OK", &json!({ "status": "scaned" }))
+                            .await;
+                    } else {
+                        write_http_json(
+                            &mut stream,
+                            "200 OK",
+                            &json!({
+                                "status": "confirmed",
+                                "bot_token": "WECHAT_QR_CONFIRMED_TOKEN_777",
+                                "ilink_user_id": "wx_user_owner",
+                                "ilink_bot_id": "wx_bot_001"
+                            }),
+                        )
+                        .await;
+                    }
+                    return;
+                }
+                write_http_json(&mut stream, "404 Not Found", &json!({})).await;
+            });
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut proc = PluginProc::spawn(&[], home.path(), tmp.path());
+
+    proc.send(&HostToPlugin::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        host_version: "0.2.0".into(),
+    })
+    .await;
+    let hello = proc.recv(Duration::from_secs(5)).await;
+    match hello {
+        PluginToHost::Hello { capabilities, .. } => {
+            assert!(capabilities.iter().any(|c| c == "auth_qr"));
+        }
+        other => panic!("expected Hello, got {other:?}"),
+    }
+
+    proc.send(&HostToPlugin::AuthStart {
+        request_id: "req_qr_1".into(),
+        params: json!({ "base_url": base_url }),
+    })
+    .await;
+    let session_id = match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::AuthChallenge {
+            request_id,
+            session_id,
+            qr_url,
+            status,
+            ..
+        } => {
+            assert_eq!(request_id, "req_qr_1");
+            assert_eq!(status.as_deref(), Some("wait"));
+            assert_eq!(
+                qr_url.as_deref(),
+                Some("https://weixin.qq.com/x/mock-qr-abc123")
+            );
+            session_id
+        }
+        other => panic!("expected AuthChallenge, got {other:?}"),
+    };
+
+    // First poll -> scanned
+    proc.send(&HostToPlugin::AuthPoll {
+        request_id: "req_qr_2".into(),
+        session_id: session_id.clone(),
+        params: json!({}),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::AuthChallenge { status, .. } => {
+            assert_eq!(status.as_deref(), Some("scanned"));
+        }
+        other => panic!("expected scanned AuthChallenge, got {other:?}"),
+    }
+
+    // Second poll -> confirmed with bot_token in secrets map
+    proc.send(&HostToPlugin::AuthPoll {
+        request_id: "req_qr_3".into(),
+        session_id,
+        params: json!({}),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::AuthComplete { secrets, .. } => {
+            assert_eq!(
+                secrets.get("EMO_WECHAT_TOKEN").map(String::as_str),
+                Some("WECHAT_QR_CONFIRMED_TOKEN_777")
+            );
+            assert_eq!(
+                secrets.get("EMO_WECHAT_USER_ID").map(String::as_str),
+                Some("wx_user_owner")
+            );
+            assert_eq!(
+                secrets.get("EMO_WECHAT_BOT_ID").map(String::as_str),
+                Some("wx_bot_001")
+            );
+        }
+        other => panic!("expected AuthComplete, got {other:?}"),
+    }
 
     proc.send(&HostToPlugin::Shutdown { reason: None }).await;
     let _ = proc

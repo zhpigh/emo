@@ -351,6 +351,7 @@ async fn dingtalk_stream_and_openapi_full_loopback_e2e_and_zero_leakage() {
             channel_id,
             display_name,
             capabilities,
+            ..
         } => {
             assert_eq!(protocol_version, PROTOCOL_VERSION);
             assert_eq!(plugin_id, "dingtalk");

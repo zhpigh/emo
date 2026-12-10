@@ -122,6 +122,26 @@ async fn dispatch_tool(
         "list_conversations" => IpcCommand::ListConversations {
             channel: opt_str(&args, "channel"),
         },
+        "list_contacts" => IpcCommand::ListContacts {
+            channel: opt_str(&args, "channel"),
+            query: opt_str(&args, "query"),
+            limit: args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize),
+        },
+        "fetch_messages" => {
+            let channel = req_str(&args, "channel")?;
+            let conversation_id = req_str(&args, "conversation_id")?;
+            IpcCommand::FetchMessages {
+                channel,
+                conversation_id,
+                limit: args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize),
+            }
+        }
         "read_messages" => IpcCommand::ReadMessages {
             channel: opt_str(&args, "channel"),
             conversation_id: opt_str(&args, "conversation_id"),
@@ -247,6 +267,21 @@ async fn dispatch_tool(
             };
             IpcCommand::ListGoals { state }
         }
+        "list_plugin_actions" => IpcCommand::ListPluginActions {
+            channel: opt_str(&args, "channel"),
+        },
+        "invoke_plugin_action" => {
+            let channel = req_str(&args, "channel")?;
+            let action = req_str(&args, "action")?;
+            let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+            IpcCommand::InvokePluginAction {
+                channel,
+                action,
+                params,
+                // Agents can never self-approve privileged actions; daemon enforces fail-closed.
+                approved: false,
+            }
+        }
         _ => {
             return Err(("unknown_tool".into(), format!("unknown tool: {name}")));
         }
@@ -345,11 +380,38 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_conversations",
-            "description": "List active in-memory conversations (metadata only).",
+            "description": "List live conversations across connected plugins merged with in-memory ring summaries (metadata only).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "channel": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_contacts",
+            "description": "List live contacts and groups from connected channel plugins (in-memory only, never persisted to disk).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "fetch_messages",
+            "description": "Fetch recent message history on-demand for a conversation (strictly in-memory, subject to daemon-side actor visibility redaction, never written to disk).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["channel", "conversation_id"],
+                "properties": {
+                    "channel": { "type": "string" },
+                    "conversation_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
                 },
                 "additionalProperties": false
             }
@@ -496,6 +558,31 @@ fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["pending", "running", "awaiting_approval", "completed", "circuit_broken", "canceled"]
                     }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_plugin_actions",
+            "description": "List platform-unique extension actions declared by installed channel plugins.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "invoke_plugin_action",
+            "description": "Invoke a plugin-declared extension action. Actions declaring requires_approval=true fail closed for non-human actors.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["channel", "action"],
+                "properties": {
+                    "channel": { "type": "string" },
+                    "action": { "type": "string" },
+                    "params": { "type": "object" }
                 },
                 "additionalProperties": false
             }

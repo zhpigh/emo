@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use emo_proto::{PluginInfo, PluginManifest};
 
+use crate::secrets::inspect_plugin_secrets;
 use crate::{DaemonError, EmoHome};
 
 #[derive(Debug, Clone)]
@@ -129,6 +130,7 @@ pub fn install_plugin(home: &EmoHome, source_dir: &Path) -> Result<PluginInfo, D
         fs::set_permissions(&dest_entry, fs::Permissions::from_mode(0o755))?;
     }
 
+    let secret_status = inspect_plugin_secrets(home, &manifest.id).ok();
     Ok(PluginInfo {
         id: manifest.id,
         channel_id: manifest.channel_id,
@@ -137,6 +139,12 @@ pub fn install_plugin(home: &EmoHome, source_dir: &Path) -> Result<PluginInfo, D
         enabled: false,
         connected: false,
         capabilities: manifest.capabilities,
+        required_env: manifest.required_env,
+        optional_env: manifest.optional_env,
+        configured: secret_status.as_ref().is_some_and(|s| s.configured),
+        configured_keys: secret_status.map(|s| s.configured_keys).unwrap_or_default(),
+        last_error: None,
+        actions: manifest.actions,
     })
 }
 
@@ -144,6 +152,7 @@ pub fn enable_plugin(home: &EmoHome, plugin_id: &str) -> Result<PluginInfo, Daem
     let dir = home.plugins_dir().join(plugin_id);
     let installed = load_plugin_dir(&dir)?;
     fs::write(dir.join("enabled"), b"1\n")?;
+    let secret_status = inspect_plugin_secrets(home, &installed.manifest.id).ok();
     Ok(PluginInfo {
         id: installed.manifest.id,
         channel_id: installed.manifest.channel_id,
@@ -152,6 +161,12 @@ pub fn enable_plugin(home: &EmoHome, plugin_id: &str) -> Result<PluginInfo, Daem
         enabled: true,
         connected: false,
         capabilities: installed.manifest.capabilities,
+        required_env: installed.manifest.required_env,
+        optional_env: installed.manifest.optional_env,
+        configured: secret_status.as_ref().is_some_and(|s| s.configured),
+        configured_keys: secret_status.map(|s| s.configured_keys).unwrap_or_default(),
+        last_error: None,
+        actions: installed.manifest.actions,
     })
 }
 
@@ -162,6 +177,7 @@ pub fn disable_plugin(home: &EmoHome, plugin_id: &str) -> Result<PluginInfo, Dae
     if marker.exists() {
         fs::remove_file(marker)?;
     }
+    let secret_status = inspect_plugin_secrets(home, &installed.manifest.id).ok();
     Ok(PluginInfo {
         id: installed.manifest.id,
         channel_id: installed.manifest.channel_id,
@@ -170,6 +186,12 @@ pub fn disable_plugin(home: &EmoHome, plugin_id: &str) -> Result<PluginInfo, Dae
         enabled: false,
         connected: false,
         capabilities: installed.manifest.capabilities,
+        required_env: installed.manifest.required_env,
+        optional_env: installed.manifest.optional_env,
+        configured: secret_status.as_ref().is_some_and(|s| s.configured),
+        configured_keys: secret_status.map(|s| s.configured_keys).unwrap_or_default(),
+        last_error: None,
+        actions: installed.manifest.actions,
     })
 }
 

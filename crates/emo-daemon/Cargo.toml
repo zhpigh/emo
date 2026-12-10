@@ -11,6 +11,7 @@ emo-core = { workspace = true }
 emo-proto = { workspace = true }
 emo-store = { workspace = true }
 fs2 = { workspace = true }
+qrcodegen = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

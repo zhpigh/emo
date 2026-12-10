@@ -536,3 +536,107 @@ async fn bounded_reconnect_budget_exhausts_when_imap_unreachable() {
     assert!(entries.is_empty());
     let _ = std::fs::remove_dir_all(&isolated_dir);
 }
+
+#[tokio::test]
+async fn email_plugin_generic_auth_discovers_provider_and_completes_secrets() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_emo-plugin-email"))
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn email plugin");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            host_version: "0.2.0".into(),
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::Hello { capabilities, .. } => {
+            assert!(capabilities.iter().any(|c| c == "auth_discover"));
+        }
+        other => panic!("expected Hello, got {other:?}"),
+    }
+
+    // Step 1: start with address only -> auto-discovers Gmail and asks for credential.
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::AuthStart {
+            request_id: "em_1".into(),
+            params: serde_json::json!({ "address": "alice@gmail.com" }),
+        },
+    )
+    .await;
+    let sid = match recv_frame(&mut stdout).await {
+        PluginToHost::AuthChallenge {
+            session_id,
+            fields,
+            detail,
+            ..
+        } => {
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields[0].key, "credential");
+            assert!(fields[0].secret);
+            assert!(detail.unwrap().contains("imap.gmail.com"));
+            session_id
+        }
+        other => panic!("expected AuthChallenge, got {other:?}"),
+    };
+
+    // Step 2: submit credential -> returns complete secrets with auto-discovered IMAP/SMTP.
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::AuthPoll {
+            request_id: "em_2".into(),
+            session_id: sid,
+            params: serde_json::json!({ "credential": "APP_PASS_XYZ_999" }),
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::AuthComplete { secrets, .. } => {
+            assert_eq!(
+                secrets.get("EMO_EMAIL_ADDRESS").map(String::as_str),
+                Some("alice@gmail.com")
+            );
+            assert_eq!(
+                secrets.get("EMO_EMAIL_CREDENTIAL").map(String::as_str),
+                Some("APP_PASS_XYZ_999")
+            );
+            assert_eq!(
+                secrets.get("EMO_EMAIL_PROVIDER").map(String::as_str),
+                Some("gmail")
+            );
+            assert_eq!(
+                secrets.get("EMO_EMAIL_IMAP_HOST").map(String::as_str),
+                Some("imap.gmail.com")
+            );
+            assert_eq!(
+                secrets.get("EMO_EMAIL_IMAP_PORT").map(String::as_str),
+                Some("993")
+            );
+            assert_eq!(
+                secrets.get("EMO_EMAIL_SMTP_HOST").map(String::as_str),
+                Some("smtp.gmail.com")
+            );
+            assert_eq!(
+                secrets.get("EMO_EMAIL_SMTP_PORT").map(String::as_str),
+                Some("465")
+            );
+        }
+        other => panic!("expected AuthComplete, got {other:?}"),
+    }
+
+    send_frame(&mut stdin, &HostToPlugin::Shutdown { reason: None }).await;
+    assert_eq!(
+        recv_frame(&mut stdout).await,
+        PluginToHost::Shutdown { ok: true }
+    );
+    let _ = child.wait().await;
+}

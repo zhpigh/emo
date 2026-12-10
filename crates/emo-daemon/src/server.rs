@@ -20,6 +20,8 @@ use zeroize::Zeroizing;
 
 use crate::paths::write_private_file_atomic;
 use crate::plugin_host::{PluginHost, read_bounded_line};
+use crate::plugin_mgmt::{disable_plugin, enable_plugin};
+use crate::secrets::{clear_plugin_secrets, set_plugin_secrets};
 use crate::{DaemonError, EmoHome};
 
 #[derive(Debug, Clone)]
@@ -60,9 +62,44 @@ fn persist_dispatch_outcome(store: &FactStore, outcome: &DispatchOutcome) {
 struct DaemonRuntime {
     home: EmoHome,
     token: Zeroizing<String>,
+    started_at_ms: i64,
+    started_instant: tokio::time::Instant,
     core: Arc<StdMutex<CoreState>>,
     plugins: Arc<PluginHost>,
     inbound_notify: Arc<Notify>,
+    shutdown_notify: Arc<Notify>,
+}
+
+/// Reads resident set size (RSS) in KiB for `pid` without `unsafe` code.
+pub fn read_process_rss_kb(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse().ok()) {
+                        return Some(kb);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return text.trim().parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+pub fn current_process_rss_kb() -> Option<u64> {
+    read_process_rss_kb(std::process::id())
 }
 
 pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
@@ -84,6 +121,10 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
     // Rotated per-start 256-bit capability token stored in 0600 file.
     let token = Zeroizing::new(generate_hex_token(32));
     write_private_file_atomic(&config.home.token_path(), token.as_bytes())?;
+
+    // Write daemon PID file (0600) inside $EMO_HOME/run/.
+    let pid_text = format!("{}\n", std::process::id());
+    write_private_file_atomic(&config.home.pid_path(), pid_text.as_bytes())?;
 
     // Clean any stale socket only after acquiring exclusive home lock.
     let sock_path = config.home.socket_path();
@@ -129,16 +170,21 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
     let plugins = Arc::new(PluginHost::new(config.home.clone(), inbound_cb));
     plugins.reload().await?;
 
+    let shutdown_notify = Arc::new(Notify::new());
     let runtime = Arc::new(DaemonRuntime {
         home: config.home.clone(),
         token,
+        started_at_ms: now_unix_ms(),
+        started_instant: tokio::time::Instant::now(),
         core,
         plugins,
         inbound_notify,
+        shutdown_notify: Arc::clone(&shutdown_notify),
     });
 
     tracing::info!(
         socket = %sock_path.display(),
+        pid = std::process::id(),
         "emo-daemon listening on private Unix socket"
     );
 
@@ -151,11 +197,15 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
                 _ = sigterm.recv() => {}
+                _ = shutdown_notify.notified() => {}
             }
         }
         #[cfg(not(unix))]
         {
-            let _ = tokio::signal::ctrl_c().await;
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = shutdown_notify.notified() => {}
+            }
         }
     };
 
@@ -188,6 +238,7 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
     runtime.plugins.shutdown_all().await;
     let _ = fs::remove_file(runtime.home.socket_path());
     let _ = fs::remove_file(runtime.home.token_path());
+    let _ = fs::remove_file(runtime.home.pid_path());
     drop(lock_file);
     Ok(())
 }
@@ -255,6 +306,48 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                 "pid": std::process::id(),
             }),
         ),
+        IpcCommand::DaemonStatus => {
+            let channels = rt.plugins.list_channels().await.unwrap_or_default();
+            let connected_channels = channels.iter().filter(|c| c.connected).count();
+            let uptime_ms = rt.started_instant.elapsed().as_millis() as u64;
+            let rss_kb = current_process_rss_kb().unwrap_or(0);
+            IpcResponse::ok(
+                req_id,
+                json!({
+                    "running": true,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "pid": std::process::id(),
+                    "home": rt.home.root().display().to_string(),
+                    "started_at_ms": rt.started_at_ms,
+                    "uptime_ms": uptime_ms,
+                    "rss_kb": rss_kb,
+                    "rss_bytes": rss_kb.saturating_mul(1024),
+                    "connected_channels": connected_channels,
+                    "channels": channels,
+                }),
+            )
+        }
+        IpcCommand::Shutdown => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may shut down emo-daemon",
+                );
+            }
+            let notify = Arc::clone(&rt.shutdown_notify);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                notify.notify_one();
+            });
+            IpcResponse::ok(
+                req_id,
+                json!({
+                    "shutting_down": true,
+                    "pid": std::process::id(),
+                }),
+            )
+        }
         IpcCommand::Doctor => {
             let channels = rt.plugins.list_channels().await.unwrap_or_default();
             let now_ms = now_unix_ms();
@@ -289,9 +382,164 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             Err(err) => IpcResponse::err(req_id, "internal_error", err.to_string()),
         },
         IpcCommand::ListConversations { channel } => {
-            let guard = rt.core.lock().expect("core lock poisoned");
-            let conversations = guard.ring.conversations(channel.as_deref());
+            let plugin_convs = rt
+                .plugins
+                .list_plugin_conversations(channel.as_deref(), None)
+                .await
+                .unwrap_or_default();
+            let ring_convs = {
+                let guard = rt.core.lock().expect("core lock poisoned");
+                guard.ring.conversations(channel.as_deref())
+            };
+
+            // Merge live plugin conversations with in-memory ring summaries (metadata only, zero disk persistence).
+            let mut merged: std::collections::BTreeMap<(String, String), serde_json::Value> =
+                std::collections::BTreeMap::new();
+            for c in ring_convs {
+                let key = (c.channel.clone(), c.conversation_id.clone());
+                merged.insert(key, json!(c));
+            }
+            for (ch, pc) in plugin_convs {
+                let key = (ch.clone(), pc.conversation_id.clone());
+                if let Some(existing) = merged.get_mut(&key) {
+                    if let Some(obj) = existing.as_object_mut() {
+                        obj.insert("title".into(), json!(pc.title));
+                        obj.insert("kind".into(), json!(pc.kind));
+                        obj.insert("unread_count".into(), json!(pc.unread_count));
+                        if let Some(ts) = pc.last_activity_ms {
+                            let cur_ts = obj
+                                .get("last_timestamp_ms")
+                                .and_then(serde_json::Value::as_i64)
+                                .unwrap_or(0);
+                            if ts > cur_ts {
+                                obj.insert("last_timestamp_ms".into(), json!(ts));
+                            }
+                        }
+                    }
+                } else {
+                    merged.insert(
+                        key,
+                        json!({
+                            "channel": ch,
+                            "conversation_id": pc.conversation_id,
+                            "title": pc.title,
+                            "kind": pc.kind,
+                            "unread_count": pc.unread_count,
+                            "last_message_id": "",
+                            "last_timestamp_ms": pc.last_activity_ms.unwrap_or(0),
+                            "last_seq": 0,
+                            "message_count": 0,
+                        }),
+                    );
+                }
+            }
+            let mut conversations: Vec<serde_json::Value> = merged.into_values().collect();
+            conversations.sort_by(|a, b| {
+                let ta = a["last_timestamp_ms"].as_i64().unwrap_or(0);
+                let tb = b["last_timestamp_ms"].as_i64().unwrap_or(0);
+                tb.cmp(&ta)
+            });
             IpcResponse::ok(req_id, json!({ "conversations": conversations }))
+        }
+        IpcCommand::ListPluginConversations { channel, limit } => {
+            match rt
+                .plugins
+                .list_plugin_conversations(channel.as_deref(), limit)
+                .await
+            {
+                Ok(items) => {
+                    let conversations: Vec<_> = items
+                        .into_iter()
+                        .map(|(ch, c)| {
+                            json!({
+                                "channel": ch,
+                                "conversation_id": c.conversation_id,
+                                "title": c.title,
+                                "kind": c.kind,
+                                "unread_count": c.unread_count,
+                                "last_activity_ms": c.last_activity_ms,
+                            })
+                        })
+                        .collect();
+                    IpcResponse::ok(req_id, json!({ "conversations": conversations }))
+                }
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::ListContacts {
+            channel,
+            query,
+            limit,
+        } => {
+            match rt
+                .plugins
+                .list_contacts(channel.as_deref(), query.as_deref(), limit)
+                .await
+            {
+                Ok(items) => {
+                    let contacts: Vec<_> = items
+                        .into_iter()
+                        .map(|(ch, c)| {
+                            json!({
+                                "channel": ch,
+                                "contact_id": c.contact_id,
+                                "display_name": c.display_name,
+                                "kind": c.kind,
+                                "handle": c.handle,
+                            })
+                        })
+                        .collect();
+                    IpcResponse::ok(req_id, json!({ "contacts": contacts }))
+                }
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::FetchMessages {
+            channel,
+            conversation_id,
+            limit,
+        } => {
+            let fetched = match rt
+                .plugins
+                .fetch_messages(&channel, &conversation_id, limit)
+                .await
+            {
+                Ok(opt) => opt,
+                Err(err) => return IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            };
+            let guard = rt.core.lock().expect("core lock poisoned");
+            let (source, messages) = match fetched {
+                Some(raw_msgs) => {
+                    // Enforce Stage 2 daemon-side actor visibility on every fetched message.
+                    // Never write fetched messages to facts.db or disk.
+                    let projected: Vec<_> = raw_msgs
+                        .into_iter()
+                        .map(|m| guard.collab.project_message_view(&req.actor, m))
+                        .collect();
+                    ("plugin", projected)
+                }
+                None => {
+                    // Fallback to in-memory ring buffer when plugin does not declare `fetch_messages`.
+                    let entries =
+                        guard
+                            .ring
+                            .read(Some(&channel), Some(&conversation_id), None, limit);
+                    let projected: Vec<_> = entries
+                        .into_iter()
+                        .map(|e| guard.collab.project_message(&req.actor, e))
+                        .collect();
+                    ("ring_fallback", projected)
+                }
+            };
+            IpcResponse::ok(
+                req_id,
+                json!({
+                    "channel": channel,
+                    "conversation_id": conversation_id,
+                    "source": source,
+                    "messages": messages,
+                }),
+            )
         }
         IpcCommand::ReadMessages {
             channel,
@@ -677,6 +925,228 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             }
             match rt.plugins.reload().await {
                 Ok(()) => IpcResponse::ok(req_id, json!({ "reloaded": true })),
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::EnablePlugin { plugin_id } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may enable plugins",
+                );
+            }
+            match enable_plugin(&rt.home, &plugin_id) {
+                Ok(info) => {
+                    let reload_res = rt.plugins.reload_plugin(&plugin_id).await;
+                    let (reloaded, reload_error) = match reload_res {
+                        Ok(started) => (started, None),
+                        Err(e) => (false, Some(e.to_string())),
+                    };
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "plugin": info,
+                            "reloaded": reloaded,
+                            "reload_error": reload_error,
+                        }),
+                    )
+                }
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::DisablePlugin { plugin_id } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may disable plugins",
+                );
+            }
+            match disable_plugin(&rt.home, &plugin_id) {
+                Ok(info) => {
+                    let _ = rt.plugins.reload_plugin(&plugin_id).await;
+                    IpcResponse::ok(req_id, json!({ "plugin": info, "reloaded": true }))
+                }
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::SetPluginSecrets {
+            plugin_id,
+            secrets,
+            merge,
+            enable,
+        } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may configure plugin secrets",
+                );
+            }
+            match set_plugin_secrets(&rt.home, &plugin_id, secrets, merge) {
+                Ok(status) => {
+                    let mut enabled = rt
+                        .home
+                        .plugins_dir()
+                        .join(&plugin_id)
+                        .join("enabled")
+                        .exists();
+                    if enable && enable_plugin(&rt.home, &plugin_id).is_ok() {
+                        enabled = true;
+                    }
+                    let (reloaded, reload_error) = if enabled {
+                        match rt.plugins.reload_plugin(&plugin_id).await {
+                            Ok(started) => (started, None),
+                            Err(e) => (false, Some(e.to_string())),
+                        }
+                    } else {
+                        (false, None)
+                    };
+                    // Write-only: NEVER return secret values, only configured key names.
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "plugin_id": status.plugin_id,
+                            "configured": status.configured,
+                            "configured_keys": status.configured_keys,
+                            "enabled": enabled,
+                            "reloaded": reloaded,
+                            "reload_error": reload_error,
+                        }),
+                    )
+                }
+                Err(DaemonError::InvalidInput(msg)) => {
+                    IpcResponse::err(req_id, "invalid_input", msg)
+                }
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::ClearPluginSecrets { plugin_id } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may clear plugin secrets",
+                );
+            }
+            match clear_plugin_secrets(&rt.home, &plugin_id) {
+                Ok(status) => {
+                    let reloaded = rt.plugins.reload_plugin(&plugin_id).await.is_ok();
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "plugin_id": status.plugin_id,
+                            "configured": status.configured,
+                            "configured_keys": status.configured_keys,
+                            "reloaded": reloaded,
+                        }),
+                    )
+                }
+                Err(DaemonError::InvalidInput(msg)) => {
+                    IpcResponse::err(req_id, "invalid_input", msg)
+                }
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::AuthStartPlugin {
+            plugin_id,
+            params,
+            enable,
+        } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may start plugin authentication",
+                );
+            }
+            match rt
+                .plugins
+                .auth_start(&plugin_id, params, enable.unwrap_or(true))
+                .await
+            {
+                Ok(resp) => IpcResponse::ok(req_id, json!(resp)),
+                Err(DaemonError::InvalidInput(msg)) => {
+                    IpcResponse::err(req_id, "invalid_input", msg)
+                }
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::AuthPollPlugin {
+            auth_session_id,
+            params,
+            enable,
+        } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may poll plugin authentication",
+                );
+            }
+            match rt.plugins.auth_poll(&auth_session_id, params, enable).await {
+                Ok(resp) => IpcResponse::ok(req_id, json!(resp)),
+                Err(DaemonError::InvalidInput(msg)) => {
+                    IpcResponse::err(req_id, "invalid_input", msg)
+                }
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::AuthCancelPlugin { auth_session_id } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may cancel plugin authentication",
+                );
+            }
+            match rt.plugins.auth_cancel(&auth_session_id).await {
+                Ok(canceled) => IpcResponse::ok(req_id, json!({ "canceled": canceled })),
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::ListPluginActions { channel } => {
+            match rt.plugins.list_plugin_actions(channel.as_deref()).await {
+                Ok(items) => {
+                    let actions: Vec<_> = items
+                        .into_iter()
+                        .map(|(ch, spec)| {
+                            json!({
+                                "channel": ch,
+                                "name": spec.name,
+                                "description": spec.description,
+                                "input_schema": spec.input_schema,
+                                "requires_approval": spec.requires_approval,
+                            })
+                        })
+                        .collect();
+                    IpcResponse::ok(req_id, json!({ "actions": actions }))
+                }
+                Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
+            }
+        }
+        IpcCommand::InvokePluginAction {
+            channel,
+            action,
+            params,
+            approved,
+        } => {
+            let is_human = req.actor.kind == ActorKind::Human;
+            match rt
+                .plugins
+                .invoke_plugin_action(&channel, &action, params, is_human, approved)
+                .await
+            {
+                Ok(data) => IpcResponse::ok(
+                    req_id,
+                    json!({
+                        "channel": channel,
+                        "action": action,
+                        "data": data,
+                    }),
+                ),
+                Err(DaemonError::Ipc { code, message }) => IpcResponse::err(req_id, code, message),
                 Err(err) => IpcResponse::err(req_id, "plugin_error", err.to_string()),
             }
         }

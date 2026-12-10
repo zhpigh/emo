@@ -112,6 +112,7 @@ pub async fn run_stdio() {
                         channel_id: CHANNEL_ID.into(),
                         display_name: DISPLAY_NAME.into(),
                         capabilities: vec!["receive_text".into(), "send_text".into()],
+                        actions: Vec::new(),
                     })
                     .await;
             }
@@ -261,6 +262,61 @@ pub async fn run_stdio() {
                 }
                 let _ = writer.emit(&PluginToHost::Shutdown { ok: true }).await;
                 break;
+            }
+            HostToPlugin::AuthStart { request_id, .. }
+            | HostToPlugin::AuthPoll { request_id, .. } => {
+                let _ = writer
+                    .emit(&PluginToHost::AuthError {
+                        request_id,
+                        error: "interactive auth not supported; configure required_env via secrets"
+                            .into(),
+                        retryable: false,
+                    })
+                    .await;
+            }
+            HostToPlugin::ListConversations { request_id, .. } => {
+                let _ = writer
+                    .emit(&PluginToHost::Conversations {
+                        request_id,
+                        conversations: Vec::new(),
+                        error: Some("list_conversations not supported".into()),
+                    })
+                    .await;
+            }
+            HostToPlugin::ListContacts { request_id, .. } => {
+                let _ = writer
+                    .emit(&PluginToHost::Contacts {
+                        request_id,
+                        contacts: Vec::new(),
+                        error: Some("list_contacts not supported".into()),
+                    })
+                    .await;
+            }
+            HostToPlugin::FetchMessages {
+                request_id,
+                conversation_id,
+                ..
+            } => {
+                let _ = writer
+                    .emit(&PluginToHost::Messages {
+                        request_id,
+                        conversation_id,
+                        messages: Vec::new(),
+                        error: Some("fetch_messages not supported".into()),
+                    })
+                    .await;
+            }
+            HostToPlugin::InvokeAction {
+                request_id, action, ..
+            } => {
+                let _ = writer
+                    .emit(&PluginToHost::ActionResult {
+                        request_id,
+                        ok: false,
+                        data: None,
+                        error: Some(format!("unknown action `{action}`")),
+                    })
+                    .await;
             }
         }
     }

@@ -7,6 +7,7 @@ use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 
 use crate::config::{CHANNEL_ID, DISPLAY_NAME, PLUGIN_ID, WeChatConfig, WeChatTransportConfig};
+use crate::login::WeChatQrSession;
 use crate::reconnect::{ReconnectBudget, ReconnectPolicy};
 use crate::transport_default::{DefaultWeChatTransport, TransportError};
 use crate::transport_kf::KfWeChatTransport;
@@ -96,6 +97,7 @@ pub async fn run_stdio() {
         detail: Some("initialized".into()),
     }));
     let mut session: Option<RunningSession> = None;
+    let mut qr_session: Option<WeChatQrSession> = None;
 
     let stdin = tokio::io::stdin();
     let mut reader = BufReader::new(stdin);
@@ -135,7 +137,12 @@ pub async fn run_stdio() {
                         plugin_id: PLUGIN_ID.into(),
                         channel_id: CHANNEL_ID.into(),
                         display_name: DISPLAY_NAME.into(),
-                        capabilities: vec!["receive_text".into(), "send_text".into()],
+                        capabilities: vec![
+                            "receive_text".into(),
+                            "send_text".into(),
+                            "auth_qr".into(),
+                        ],
+                        actions: Vec::new(),
                     })
                     .await;
             }
@@ -235,6 +242,7 @@ pub async fn run_stdio() {
                     .await;
             }
             HostToPlugin::Shutdown { .. } => {
+                drop(qr_session.take());
                 if let Some(running) = session.take() {
                     running.stop().await;
                 }
@@ -245,6 +253,108 @@ pub async fn run_stdio() {
                 }
                 let _ = writer.emit(&PluginToHost::Shutdown { ok: true }).await;
                 break;
+            }
+            HostToPlugin::AuthStart { request_id, params } => {
+                qr_session = None;
+                match WeChatQrSession::start(&params).await {
+                    Ok((new_qr, mut challenge)) => {
+                        if let PluginToHost::AuthChallenge {
+                            request_id: ref mut rid,
+                            ..
+                        } = challenge
+                        {
+                            *rid = request_id;
+                        }
+                        qr_session = Some(new_qr);
+                        let _ = writer.emit(&challenge).await;
+                    }
+                    Err(err) => {
+                        let _ = writer
+                            .emit(&PluginToHost::AuthError {
+                                request_id,
+                                error: err,
+                                retryable: false,
+                            })
+                            .await;
+                    }
+                }
+            }
+            HostToPlugin::AuthPoll {
+                request_id,
+                session_id: _,
+                params,
+            } => {
+                let Some(active) = qr_session.as_mut() else {
+                    let _ = writer
+                        .emit(&PluginToHost::AuthError {
+                            request_id,
+                            error: "no active WeChat QR login session".into(),
+                            retryable: false,
+                        })
+                        .await;
+                    continue;
+                };
+                match active.poll(request_id.clone(), &params).await {
+                    Ok((frame, done)) => {
+                        if done {
+                            qr_session = None;
+                        }
+                        let _ = writer.emit(&frame).await;
+                    }
+                    Err(err) => {
+                        let _ = writer
+                            .emit(&PluginToHost::AuthError {
+                                request_id,
+                                error: err,
+                                retryable: true,
+                            })
+                            .await;
+                    }
+                }
+            }
+            HostToPlugin::ListConversations { request_id, .. } => {
+                let _ = writer
+                    .emit(&PluginToHost::Conversations {
+                        request_id,
+                        conversations: Vec::new(),
+                        error: Some("list_conversations not supported".into()),
+                    })
+                    .await;
+            }
+            HostToPlugin::ListContacts { request_id, .. } => {
+                let _ = writer
+                    .emit(&PluginToHost::Contacts {
+                        request_id,
+                        contacts: Vec::new(),
+                        error: Some("list_contacts not supported".into()),
+                    })
+                    .await;
+            }
+            HostToPlugin::FetchMessages {
+                request_id,
+                conversation_id,
+                ..
+            } => {
+                let _ = writer
+                    .emit(&PluginToHost::Messages {
+                        request_id,
+                        conversation_id,
+                        messages: Vec::new(),
+                        error: Some("fetch_messages not supported".into()),
+                    })
+                    .await;
+            }
+            HostToPlugin::InvokeAction {
+                request_id, action, ..
+            } => {
+                let _ = writer
+                    .emit(&PluginToHost::ActionResult {
+                        request_id,
+                        ok: false,
+                        data: None,
+                        error: Some(format!("unknown action `{action}`")),
+                    })
+                    .await;
             }
         }
     }

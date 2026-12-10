@@ -1,3 +1,5 @@
+mod connect;
+mod daemon_ctl;
 mod mcp;
 mod schema;
 mod scripting;
@@ -35,8 +37,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run the resident emo daemon (private Unix socket + plugin host).
-    Daemon,
+    /// Run the resident emo daemon in foreground (no subcommand) or manage background lifecycle.
+    Daemon {
+        #[command(subcommand)]
+        action: Option<DaemonAction>,
+    },
+    /// Install or uninstall the user-scoped macOS LaunchAgent (`~/Library/LaunchAgents/io.emo.daemon.plist`).
+    Service {
+        #[command(subcommand)]
+        action: ServiceCmd,
+    },
+    /// Connect and configure any installed channel plugin (generic interactive auth or credentials).
+    Connect(connect::ConnectArgs),
     /// Run the stateless stdio MCP server for an AI actor.
     Mcp {
         /// Logical actor identifier enforced server-side by the daemon.
@@ -121,6 +133,31 @@ enum Commands {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// List live conversations (merges plugin chat lists with in-memory ring metadata).
+    Conversations {
+        #[arg(long)]
+        channel: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// List live contacts and groups from connected plugins (in-memory only, never persisted).
+    Contacts {
+        #[arg(long)]
+        channel: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Fetch recent message history on-demand from a conversation (in-memory only, never persisted).
+    History {
+        #[arg(long)]
+        channel: String,
+        #[arg(long)]
+        conversation: String,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
     /// Manage Stage 2 collaboration sessions and AI-to-AI handoffs.
     Session {
         #[command(subcommand)]
@@ -141,8 +178,53 @@ enum Commands {
         #[command(subcommand)]
         action: PluginCmd,
     },
+    /// Discover and invoke plugin-declared platform-unique extension actions.
+    Action {
+        #[command(subcommand)]
+        action: ActionCmd,
+    },
     /// Inspect EMO_HOME permissions, facts.db schema, plugins, and daemon health.
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum DaemonAction {
+    /// Start emo daemon detached in the background and wait until the Unix socket is ready.
+    Start {
+        /// Maximum time in milliseconds to wait for socket readiness.
+        #[arg(long, default_value_t = 5_000)]
+        timeout_ms: u64,
+    },
+    /// Gracefully stop the background emo daemon.
+    Stop {
+        /// Maximum time in milliseconds to wait for clean exit.
+        #[arg(long, default_value_t = 5_000)]
+        timeout_ms: u64,
+    },
+    /// Report daemon running/stopped state, PID, uptime, RSS, and connected channels.
+    Status,
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Write ~/Library/LaunchAgents/io.emo.daemon.plist (strictly inside user home).
+    Install {
+        /// Print planned plist path and content without writing to disk.
+        #[arg(long)]
+        dry_run: bool,
+        /// Override target user home directory (for testing/isolation).
+        #[arg(long)]
+        home_dir: Option<PathBuf>,
+    },
+    /// Remove ~/Library/LaunchAgents/io.emo.daemon.plist.
+    Uninstall {
+        /// Print planned action without removing files.
+        #[arg(long)]
+        dry_run: bool,
+        /// Override target user home directory (for testing/isolation).
+        #[arg(long)]
+        home_dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -205,6 +287,28 @@ enum PluginCmd {
     Enable { id: String },
     Disable { id: String },
     Remove { id: String },
+}
+
+#[derive(Subcommand)]
+enum ActionCmd {
+    /// List plugin-declared extension actions.
+    List {
+        #[arg(long)]
+        channel: Option<String>,
+    },
+    /// Invoke a plugin-declared extension action.
+    Invoke {
+        #[arg(long)]
+        channel: String,
+        #[arg(long)]
+        action: String,
+        /// JSON object of action parameters.
+        #[arg(long, default_value = "{}")]
+        params_json: String,
+        /// Explicitly confirm execution of an action that declares `requires_approval: true`.
+        #[arg(long)]
+        approve: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -305,6 +409,15 @@ fn main() -> ExitCode {
         Commands::Setup { dry_run, home_dir } => setup::run_setup(&home, home_dir, dry_run)
             .map_err(|msg| ScriptError::new("setup_error", msg, 1))
             .and_then(|report| print_json(&json!(report))),
+        Commands::Service { action } => match action {
+            ServiceCmd::Install { dry_run, home_dir } => {
+                daemon_ctl::service_install(&home, home_dir, dry_run)
+                    .and_then(|val| print_json(&val))
+            }
+            ServiceCmd::Uninstall { dry_run, home_dir } => {
+                daemon_ctl::service_uninstall(home_dir, dry_run).and_then(|val| print_json(&val))
+            }
+        },
         Commands::Plugin {
             action: PluginCmd::Install { path },
         } => install_plugin(&home, &path)
@@ -352,14 +465,32 @@ fn main() -> ExitCode {
 
 async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
     match cmd {
-        Commands::Daemon => {
-            let _ = tracing_subscriber::fmt()
-                .with_writer(std::io::stderr)
-                .with_max_level(tracing::Level::INFO)
-                .try_init();
-            run_daemon(DaemonConfig { home })
-                .await
-                .map_err(ScriptError::from_daemon)
+        Commands::Daemon { action } => match action {
+            None => {
+                let _ = tracing_subscriber::fmt()
+                    .with_writer(std::io::stderr)
+                    .with_max_level(tracing::Level::INFO)
+                    .try_init();
+                run_daemon(DaemonConfig { home })
+                    .await
+                    .map_err(ScriptError::from_daemon)
+            }
+            Some(DaemonAction::Start { timeout_ms }) => {
+                let data = daemon_ctl::daemon_start(&home, timeout_ms).await?;
+                print_json(&data)
+            }
+            Some(DaemonAction::Stop { timeout_ms }) => {
+                let data = daemon_ctl::daemon_stop(&home, timeout_ms).await?;
+                print_json(&data)
+            }
+            Some(DaemonAction::Status) => {
+                let data = daemon_ctl::daemon_status(&home).await?;
+                print_json(&data)
+            }
+        },
+        Commands::Connect(args) => {
+            let data = connect::run_connect(&home, args).await?;
+            print_json(&data)
         }
         Commands::Mcp { actor } => {
             let validated = scripting::validate_agent_actor_id(&actor)?;
@@ -461,6 +592,51 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
             };
             let data = client
                 .call(command)
+                .await
+                .map_err(ScriptError::from_daemon)?;
+            print_json(&data)
+        }
+        Commands::Conversations { channel, limit } => {
+            let client = IpcClient::new(home, Actor::human());
+            let mut data = client
+                .call(IpcCommand::ListConversations { channel })
+                .await
+                .map_err(ScriptError::from_daemon)?;
+            if let Some(lim) = limit
+                && let Some(arr) = data.get_mut("conversations").and_then(Value::as_array_mut)
+            {
+                arr.truncate(lim);
+            }
+            print_json(&data)
+        }
+        Commands::Contacts {
+            channel,
+            query,
+            limit,
+        } => {
+            let client = IpcClient::new(home, Actor::human());
+            let data = client
+                .call(IpcCommand::ListContacts {
+                    channel,
+                    query,
+                    limit,
+                })
+                .await
+                .map_err(ScriptError::from_daemon)?;
+            print_json(&data)
+        }
+        Commands::History {
+            channel,
+            conversation,
+            limit,
+        } => {
+            let client = IpcClient::new(home, Actor::human());
+            let data = client
+                .call(IpcCommand::FetchMessages {
+                    channel,
+                    conversation_id: conversation,
+                    limit,
+                })
                 .await
                 .map_err(ScriptError::from_daemon)?;
             print_json(&data)
@@ -630,6 +806,33 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
             }
             PluginCmd::Install { .. } => unreachable!(),
         },
+        Commands::Action { action } => {
+            let client = IpcClient::new(home, Actor::human());
+            let command = match action {
+                ActionCmd::List { channel } => IpcCommand::ListPluginActions { channel },
+                ActionCmd::Invoke {
+                    channel,
+                    action,
+                    params_json,
+                    approve,
+                } => {
+                    let params: Value = serde_json::from_str(&params_json).map_err(|e| {
+                        ScriptError::new("invalid_input", format!("invalid --params-json: {e}"), 2)
+                    })?;
+                    IpcCommand::InvokePluginAction {
+                        channel,
+                        action,
+                        params,
+                        approved: approve,
+                    }
+                }
+            };
+            let data = client
+                .call(command)
+                .await
+                .map_err(ScriptError::from_daemon)?;
+            print_json(&data)
+        }
         Commands::Doctor => {
             let db_path = home.facts_db_path();
             let schema_ok = if db_path.exists() {
@@ -653,7 +856,9 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                 "daemon": daemon
             }))
         }
-        Commands::Skill | Commands::Schema | Commands::Setup { .. } => unreachable!(),
+        Commands::Skill | Commands::Schema | Commands::Setup { .. } | Commands::Service { .. } => {
+            unreachable!()
+        }
     }
 }
 

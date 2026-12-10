@@ -8,14 +8,23 @@ pub mod client;
 pub mod paths;
 pub mod plugin_host;
 pub mod plugin_mgmt;
+pub mod qr;
+pub mod secrets;
 pub mod server;
 
 pub use client::{IpcClient, IpcSession};
 pub use paths::EmoHome;
+pub use plugin_host::{PluginAuthResponse, PluginHost};
 pub use plugin_mgmt::{
-    disable_plugin, enable_plugin, install_plugin, list_installed_plugins, remove_plugin,
+    disable_plugin, enable_plugin, install_plugin, list_installed_plugins, load_plugin_dir,
+    remove_plugin,
 };
-pub use server::{DaemonConfig, run_daemon};
+pub use qr::{RenderedQr, render_qr};
+pub use secrets::{
+    clear_plugin_secrets, inspect_plugin_secrets, load_plugin_secrets, secret_file_path,
+    set_plugin_secrets,
+};
+pub use server::{DaemonConfig, current_process_rss_kb, read_process_rss_kb, run_daemon};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
@@ -29,6 +38,8 @@ pub enum DaemonError {
     Proto(#[from] emo_proto::ProtoError),
     #[error("core error: {0}")]
     Core(#[from] emo_core::CoreError),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
     #[error("daemon already running for this EMO_HOME")]
     AlreadyRunning,
     #[error("daemon is not running (socket not found at {0})")]

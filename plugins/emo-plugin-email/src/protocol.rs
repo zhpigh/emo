@@ -1,18 +1,22 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use emo_proto::{
-    Envelope, HostToPlugin, MAX_FRAME_BYTES, MessageKind, PROTOCOL_VERSION, PluginToHost,
+    AuthChallengeKind, AuthFieldSpec, Envelope, HostToPlugin, MAX_FRAME_BYTES, MessageKind,
+    PROTOCOL_VERSION, PluginToHost,
 };
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, watch};
 use zeroize::Zeroizing;
 
 use crate::config::{EmailConfig, ReconnectBudgetConfig};
-use crate::discovery::is_valid_email_address;
+use crate::discovery::{
+    MailEndpoint, ProviderId, SecurityMode, discover_email, is_valid_email_address,
+};
 use crate::imap::poll_mailbox;
 use crate::mime::{ParsedEmail, format_rfc5322_message, generate_message_id, parse_raw_email};
 use crate::smtp::send_message;
@@ -350,6 +354,7 @@ where
     });
 
     let state = Arc::new(SharedState::new());
+    let mut auth_draft: BTreeMap<String, String> = BTreeMap::new();
     let mut lines = BufReader::new(reader);
     let mut buf = Vec::new();
 
@@ -382,7 +387,12 @@ where
                         plugin_id: PLUGIN_ID.to_owned(),
                         channel_id: CHANNEL_ID.to_owned(),
                         display_name: DISPLAY_NAME.to_owned(),
-                        capabilities: vec!["receive_text".to_owned(), "send_text".to_owned()],
+                        capabilities: vec![
+                            "receive_text".to_owned(),
+                            "send_text".to_owned(),
+                            "auth_discover".to_owned(),
+                        ],
+                        actions: Vec::new(),
                     },
                 )
                 .await;
@@ -466,6 +476,71 @@ where
                 emit_frame(&out_tx, PluginToHost::Shutdown { ok: true }).await;
                 break;
             }
+            HostToPlugin::AuthStart { request_id, params } => {
+                auth_draft.clear();
+                let reply = handle_email_auth(request_id, &params, &mut auth_draft);
+                emit_frame(&out_tx, reply).await;
+            }
+            HostToPlugin::AuthPoll {
+                request_id,
+                session_id: _,
+                params,
+            } => {
+                let reply = handle_email_auth(request_id, &params, &mut auth_draft);
+                emit_frame(&out_tx, reply).await;
+            }
+            HostToPlugin::ListConversations { request_id, .. } => {
+                emit_frame(
+                    &out_tx,
+                    PluginToHost::Conversations {
+                        request_id,
+                        conversations: Vec::new(),
+                        error: Some("list_conversations not supported".into()),
+                    },
+                )
+                .await;
+            }
+            HostToPlugin::ListContacts { request_id, .. } => {
+                emit_frame(
+                    &out_tx,
+                    PluginToHost::Contacts {
+                        request_id,
+                        contacts: Vec::new(),
+                        error: Some("list_contacts not supported".into()),
+                    },
+                )
+                .await;
+            }
+            HostToPlugin::FetchMessages {
+                request_id,
+                conversation_id,
+                ..
+            } => {
+                emit_frame(
+                    &out_tx,
+                    PluginToHost::Messages {
+                        request_id,
+                        conversation_id,
+                        messages: Vec::new(),
+                        error: Some("fetch_messages not supported".into()),
+                    },
+                )
+                .await;
+            }
+            HostToPlugin::InvokeAction {
+                request_id, action, ..
+            } => {
+                emit_frame(
+                    &out_tx,
+                    PluginToHost::ActionResult {
+                        request_id,
+                        ok: false,
+                        data: None,
+                        error: Some(format!("unknown action `{action}`")),
+                    },
+                )
+                .await;
+            }
         }
     }
 
@@ -473,6 +548,313 @@ where
     drop(out_tx);
     let _ = writer_task.await;
     Ok(())
+}
+
+fn security_mode_str(mode: SecurityMode) -> &'static str {
+    match mode {
+        SecurityMode::ImplicitTls => "implicit_tls",
+        SecurityMode::StartTls => "starttls",
+    }
+}
+
+fn handle_email_auth(
+    request_id: String,
+    params: &Value,
+    draft: &mut BTreeMap<String, String>,
+) -> PluginToHost {
+    if let Some(obj) = params.as_object() {
+        for (k, v) in obj {
+            let val_str = match v {
+                Value::String(s) => s.trim().to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => continue,
+            };
+            if !val_str.is_empty() {
+                draft.insert(k.clone(), val_str);
+            }
+        }
+    }
+
+    let address = draft
+        .get("address")
+        .or_else(|| draft.get("EMO_EMAIL_ADDRESS"))
+        .cloned();
+    let Some(address) = address else {
+        return PluginToHost::AuthChallenge {
+            request_id,
+            session_id: "email_discover_1".into(),
+            kind: AuthChallengeKind::Fields,
+            status: Some("needs_input".into()),
+            qr_url: None,
+            oauth_url: None,
+            fields: vec![
+                AuthFieldSpec {
+                    key: "address".into(),
+                    label: "Email Address".into(),
+                    secret: false,
+                    required: true,
+                    default_value: None,
+                    placeholder: Some("you@gmail.com".into()),
+                },
+                AuthFieldSpec {
+                    key: "credential".into(),
+                    label: "App Password / Authorization Code".into(),
+                    secret: true,
+                    required: true,
+                    default_value: None,
+                    placeholder: None,
+                },
+            ],
+            detail: Some(
+                "Enter your email address and app password (IMAP/SMTP endpoints auto-discovered for 13 providers)".into(),
+            ),
+        };
+    };
+
+    let explicit_provider = match draft
+        .get("provider")
+        .or_else(|| draft.get("EMO_EMAIL_PROVIDER"))
+    {
+        Some(raw) => match ProviderId::from_name(raw) {
+            Some(p) => Some(p),
+            None => {
+                return PluginToHost::AuthError {
+                    request_id,
+                    error: format!("unknown email provider `{raw}`"),
+                    retryable: true,
+                };
+            }
+        },
+        None => None,
+    };
+
+    let discovery = match discover_email(&address, explicit_provider) {
+        Ok(d) => d,
+        Err(err) => {
+            return PluginToHost::AuthError {
+                request_id,
+                error: err,
+                retryable: true,
+            };
+        }
+    };
+
+    let imap_host = draft
+        .get("imap_host")
+        .or_else(|| draft.get("EMO_EMAIL_IMAP_HOST"))
+        .cloned()
+        .or_else(|| discovery.profile.imap.as_ref().map(|e| e.host.clone()));
+    let imap_port = draft
+        .get("imap_port")
+        .or_else(|| draft.get("EMO_EMAIL_IMAP_PORT"))
+        .and_then(|s| s.parse::<u16>().ok())
+        .or_else(|| discovery.profile.imap.as_ref().map(|e| e.port));
+    let imap_security = match draft
+        .get("imap_security")
+        .or_else(|| draft.get("EMO_EMAIL_IMAP_SECURITY"))
+    {
+        Some(s) => match SecurityMode::parse(s) {
+            Ok(m) => Some(m),
+            Err(err) => {
+                return PluginToHost::AuthError {
+                    request_id,
+                    error: err,
+                    retryable: true,
+                };
+            }
+        },
+        None => discovery.profile.imap.as_ref().map(|e| e.security),
+    };
+
+    let smtp_host = draft
+        .get("smtp_host")
+        .or_else(|| draft.get("EMO_EMAIL_SMTP_HOST"))
+        .cloned()
+        .or_else(|| discovery.profile.smtp.as_ref().map(|e| e.host.clone()));
+    let smtp_port = draft
+        .get("smtp_port")
+        .or_else(|| draft.get("EMO_EMAIL_SMTP_PORT"))
+        .and_then(|s| s.parse::<u16>().ok())
+        .or_else(|| discovery.profile.smtp.as_ref().map(|e| e.port));
+    let smtp_security = match draft
+        .get("smtp_security")
+        .or_else(|| draft.get("EMO_EMAIL_SMTP_SECURITY"))
+    {
+        Some(s) => match SecurityMode::parse(s) {
+            Ok(m) => Some(m),
+            Err(err) => {
+                return PluginToHost::AuthError {
+                    request_id,
+                    error: err,
+                    retryable: true,
+                };
+            }
+        },
+        None => discovery.profile.smtp.as_ref().map(|e| e.security),
+    };
+
+    let credential = draft
+        .get("credential")
+        .or_else(|| draft.get("EMO_EMAIL_CREDENTIAL"))
+        .cloned();
+
+    let mut missing_fields = Vec::new();
+    if imap_host.is_none() {
+        missing_fields.push(AuthFieldSpec {
+            key: "imap_host".into(),
+            label: "IMAP Host".into(),
+            secret: false,
+            required: true,
+            default_value: None,
+            placeholder: Some("imap.example.com".into()),
+        });
+        missing_fields.push(AuthFieldSpec {
+            key: "imap_port".into(),
+            label: "IMAP Port".into(),
+            secret: false,
+            required: false,
+            default_value: Some("993".into()),
+            placeholder: Some("993".into()),
+        });
+        missing_fields.push(AuthFieldSpec {
+            key: "imap_security".into(),
+            label: "IMAP Security (implicit_tls / starttls)".into(),
+            secret: false,
+            required: false,
+            default_value: Some("implicit_tls".into()),
+            placeholder: Some("implicit_tls".into()),
+        });
+    }
+    if smtp_host.is_none() {
+        missing_fields.push(AuthFieldSpec {
+            key: "smtp_host".into(),
+            label: "SMTP Host".into(),
+            secret: false,
+            required: true,
+            default_value: None,
+            placeholder: Some("smtp.example.com".into()),
+        });
+        missing_fields.push(AuthFieldSpec {
+            key: "smtp_port".into(),
+            label: "SMTP Port".into(),
+            secret: false,
+            required: false,
+            default_value: Some("465".into()),
+            placeholder: Some("465".into()),
+        });
+        missing_fields.push(AuthFieldSpec {
+            key: "smtp_security".into(),
+            label: "SMTP Security (implicit_tls / starttls)".into(),
+            secret: false,
+            required: false,
+            default_value: Some("implicit_tls".into()),
+            placeholder: Some("implicit_tls".into()),
+        });
+    }
+    if credential.is_none() {
+        missing_fields.push(AuthFieldSpec {
+            key: "credential".into(),
+            label: "App Password / Authorization Code".into(),
+            secret: true,
+            required: true,
+            default_value: None,
+            placeholder: None,
+        });
+    }
+
+    if !missing_fields.is_empty() {
+        let detail = if let (Some(ih), Some(sh)) = (&imap_host, &smtp_host) {
+            format!(
+                "Discovered {} ({}) → IMAP {}:{}, SMTP {}:{}",
+                discovery.profile.display_name,
+                discovery.masked_address,
+                ih,
+                imap_port.unwrap_or(993),
+                sh,
+                smtp_port.unwrap_or(465),
+            )
+        } else {
+            format!(
+                "Custom domain `{}` ({}) — please enter IMAP/SMTP server settings",
+                discovery.domain, discovery.masked_address
+            )
+        };
+        return PluginToHost::AuthChallenge {
+            request_id,
+            session_id: "email_discover_1".into(),
+            kind: AuthChallengeKind::Fields,
+            status: Some("needs_input".into()),
+            qr_url: None,
+            oauth_url: None,
+            fields: missing_fields,
+            detail: Some(detail),
+        };
+    }
+
+    let imap_ep = MailEndpoint {
+        host: imap_host.unwrap(),
+        port: imap_port.unwrap_or(993),
+        security: imap_security.unwrap_or(SecurityMode::ImplicitTls),
+    };
+    let smtp_ep = MailEndpoint {
+        host: smtp_host.unwrap(),
+        port: smtp_port.unwrap_or(465),
+        security: smtp_security.unwrap_or(SecurityMode::ImplicitTls),
+    };
+    if let Err(err) = imap_ep.validate().and_then(|()| smtp_ep.validate()) {
+        return PluginToHost::AuthError {
+            request_id,
+            error: err,
+            retryable: true,
+        };
+    }
+
+    let mut secrets = BTreeMap::new();
+    secrets.insert("EMO_EMAIL_ADDRESS".into(), address);
+    secrets.insert("EMO_EMAIL_CREDENTIAL".into(), credential.unwrap());
+    secrets.insert(
+        "EMO_EMAIL_PROVIDER".into(),
+        discovery.provider.as_str().into(),
+    );
+    secrets.insert("EMO_EMAIL_IMAP_HOST".into(), imap_ep.host.clone());
+    secrets.insert("EMO_EMAIL_IMAP_PORT".into(), imap_ep.port.to_string());
+    secrets.insert(
+        "EMO_EMAIL_IMAP_SECURITY".into(),
+        security_mode_str(imap_ep.security).into(),
+    );
+    secrets.insert("EMO_EMAIL_SMTP_HOST".into(), smtp_ep.host.clone());
+    secrets.insert("EMO_EMAIL_SMTP_PORT".into(), smtp_ep.port.to_string());
+    secrets.insert(
+        "EMO_EMAIL_SMTP_SECURITY".into(),
+        security_mode_str(smtp_ep.security).into(),
+    );
+    if let Some(auth_mode) = draft
+        .get("auth_mode")
+        .or_else(|| draft.get("EMO_EMAIL_AUTH_MODE"))
+    {
+        secrets.insert("EMO_EMAIL_AUTH_MODE".into(), auth_mode.clone());
+    }
+    if let Some(folder) = draft
+        .get("folder")
+        .or_else(|| draft.get("EMO_EMAIL_FOLDER"))
+    {
+        secrets.insert("EMO_EMAIL_FOLDER".into(), folder.clone());
+    }
+
+    draft.clear();
+    PluginToHost::AuthComplete {
+        request_id,
+        secrets,
+        detail: Some(format!(
+            "Configured {} ({}) → IMAP {}:{}, SMTP {}:{}",
+            discovery.profile.display_name,
+            discovery.masked_address,
+            imap_ep.host,
+            imap_ep.port,
+            smtp_ep.host,
+            smtp_ep.port,
+        )),
+    }
 }
 
 async fn stop_poll_task(state: &SharedState) {

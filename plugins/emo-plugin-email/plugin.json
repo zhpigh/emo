@@ -6,7 +6,7 @@
   "version": "0.2.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-email",
-  "capabilities": ["receive_text", "send_text"],
+  "capabilities": ["receive_text", "send_text", "auth_discover"],
   "required_env": ["EMO_EMAIL_ADDRESS", "EMO_EMAIL_CREDENTIAL"],
   "optional_env": [
     "EMO_EMAIL_AUTH_MODE",

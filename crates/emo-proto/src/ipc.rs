@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -37,11 +39,33 @@ impl IpcRequest {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcCommand {
     Ping,
+    DaemonStatus,
+    Shutdown,
     Doctor,
     ListChannels,
     ListConversations {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<String>,
+    },
+    ListPluginConversations {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    ListContacts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    FetchMessages {
+        channel: String,
+        conversation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
     },
     ReadMessages {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +139,52 @@ pub enum IpcCommand {
     },
     ListPlugins,
     ReloadPlugins,
+    EnablePlugin {
+        plugin_id: String,
+    },
+    DisablePlugin {
+        plugin_id: String,
+    },
+    SetPluginSecrets {
+        plugin_id: String,
+        secrets: BTreeMap<String, String>,
+        #[serde(default)]
+        merge: bool,
+        #[serde(default)]
+        enable: bool,
+    },
+    ClearPluginSecrets {
+        plugin_id: String,
+    },
+    AuthStartPlugin {
+        plugin_id: String,
+        #[serde(default)]
+        params: Value,
+        #[serde(default)]
+        enable: Option<bool>,
+    },
+    AuthPollPlugin {
+        auth_session_id: String,
+        #[serde(default)]
+        params: Value,
+        #[serde(default)]
+        enable: Option<bool>,
+    },
+    AuthCancelPlugin {
+        auth_session_id: String,
+    },
+    ListPluginActions {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+    },
+    InvokePluginAction {
+        channel: String,
+        action: String,
+        #[serde(default)]
+        params: Value,
+        #[serde(default)]
+        approved: bool,
+    },
     RegisterActor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         actor_id: Option<String>,

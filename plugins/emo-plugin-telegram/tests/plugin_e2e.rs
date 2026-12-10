@@ -199,6 +199,7 @@ async fn full_protocol_lifecycle_over_stdio_with_loopback_mock() {
             channel_id,
             display_name,
             capabilities,
+            ..
         } => {
             assert_eq!(protocol_version, PROTOCOL_VERSION);
             assert_eq!(plugin_id, "telegram");

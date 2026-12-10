@@ -21,7 +21,11 @@ pub use envelope::{
     MAX_IDENTIFIER_BYTES, MessageKind, MessageView, PROTOCOL_VERSION,
 };
 pub use ipc::{IpcCommand, IpcRequest, IpcResponse};
-pub use plugin::{HostToPlugin, PluginInfo, PluginManifest, PluginToHost};
+pub use plugin::{
+    AuthChallengeKind, AuthFieldSpec, HostToPlugin, PluginActionSpec, PluginContact,
+    PluginContactKind, PluginConversation, PluginConversationKind, PluginInfo, PluginManifest,
+    PluginSecretStatus, PluginToHost,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProtoError {
@@ -84,6 +88,7 @@ mod tests {
             capabilities: vec!["receive_text".into(), "send_text".into()],
             required_env: vec!["EMO_TEST_SECRET".into()],
             optional_env: vec![],
+            actions: vec![],
         }
     }
 

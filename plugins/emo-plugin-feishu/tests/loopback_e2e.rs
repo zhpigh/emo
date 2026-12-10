@@ -372,6 +372,7 @@ async fn feishu_ws_and_rest_full_loopback_e2e_and_zero_leakage() {
             channel_id,
             display_name,
             capabilities,
+            ..
         } => {
             assert_eq!(protocol_version, PROTOCOL_VERSION);
             assert_eq!(plugin_id, "feishu");

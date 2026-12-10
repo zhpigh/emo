@@ -234,8 +234,11 @@ pub async fn run_batch(
             }
         };
 
-        // Hard boundary: outbound send approval can never be automated inside a batch.
-        if matches!(command, IpcCommand::ApproveSend { .. }) {
+        // Hard boundary: outbound send approval and privileged action approval can never be automated inside a batch.
+        if matches!(
+            command,
+            IpcCommand::ApproveSend { .. } | IpcCommand::InvokePluginAction { approved: true, .. }
+        ) {
             let elapsed_us = step_start.elapsed().as_micros() as u64;
             failed_steps += 1;
             if first_error_code.is_none() {

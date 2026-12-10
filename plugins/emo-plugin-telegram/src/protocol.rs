@@ -469,6 +469,7 @@ where
                         channel_id: CHANNEL_ID.to_owned(),
                         display_name: DISPLAY_NAME.to_owned(),
                         capabilities: vec!["receive_text".to_owned(), "send_text".to_owned()],
+                        actions: Vec::new(),
                     },
                 )
                 .await;
@@ -555,6 +556,71 @@ where
                 stop_poll_task(&state).await;
                 emit_frame(&out_tx, PluginToHost::Shutdown { ok: true }).await;
                 break;
+            }
+            HostToPlugin::AuthStart { request_id, .. }
+            | HostToPlugin::AuthPoll { request_id, .. } => {
+                emit_frame(
+                    &out_tx,
+                    PluginToHost::AuthError {
+                        request_id,
+                        error: "interactive auth not supported; configure required_env via secrets"
+                            .into(),
+                        retryable: false,
+                    },
+                )
+                .await;
+            }
+            HostToPlugin::ListConversations { request_id, .. } => {
+                emit_frame(
+                    &out_tx,
+                    PluginToHost::Conversations {
+                        request_id,
+                        conversations: Vec::new(),
+                        error: Some("list_conversations not supported".into()),
+                    },
+                )
+                .await;
+            }
+            HostToPlugin::ListContacts { request_id, .. } => {
+                emit_frame(
+                    &out_tx,
+                    PluginToHost::Contacts {
+                        request_id,
+                        contacts: Vec::new(),
+                        error: Some("list_contacts not supported".into()),
+                    },
+                )
+                .await;
+            }
+            HostToPlugin::FetchMessages {
+                request_id,
+                conversation_id,
+                ..
+            } => {
+                emit_frame(
+                    &out_tx,
+                    PluginToHost::Messages {
+                        request_id,
+                        conversation_id,
+                        messages: Vec::new(),
+                        error: Some("fetch_messages not supported".into()),
+                    },
+                )
+                .await;
+            }
+            HostToPlugin::InvokeAction {
+                request_id, action, ..
+            } => {
+                emit_frame(
+                    &out_tx,
+                    PluginToHost::ActionResult {
+                        request_id,
+                        ok: false,
+                        data: None,
+                        error: Some(format!("unknown action `{action}`")),
+                    },
+                )
+                .await;
             }
         }
     }

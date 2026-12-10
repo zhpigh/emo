@@ -6,79 +6,240 @@
 <title>emo v2 — Local Control Plane</title>
 <style>
   :root {
-    --bg: #0f1117; --card: #171a23; --border: #262b38;
-    --text: #e6e9f2; --muted: #8b93a7; --accent: #5b8cff;
+    --bg: #0b0e14; --surface: #121620; --card: #171c28; --border: #252c3d;
+    --text: #e8ecf4; --muted: #8b95ad; --accent: #5b8cff; --accent-soft: #1b2847;
     --ok: #2ecc71; --warn: #f1c40f; --err: #e74c3c;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
-  header { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--card); }
-  header h1 { margin: 0; font-size: 16px; letter-spacing: 0.02em; }
-  header .meta { font-size: 12px; color: var(--muted); display: flex; gap: 12px; align-items: center; }
-  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; padding: 18px; max-width: 1440px; margin: 0 auto; }
-  section { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
-  h2 { margin: 0 0 12px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-  .item { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; background: #12151d; }
+  body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 22px; border-bottom: 1px solid var(--border); background: var(--surface); position: sticky; top: 0; z-index: 20; }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: 0.01em; display: flex; align-items: center; gap: 8px; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: rgba(46, 204, 113, 0.45); }
+  .pill.warn { color: var(--warn); border-color: rgba(241, 196, 15, 0.5); }
+  .meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  nav.tabs { display: flex; gap: 4px; padding: 10px 22px 0; background: var(--surface); border-bottom: 1px solid var(--border); overflow-x: auto; }
+  nav.tabs button.tab { background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; color: var(--muted); padding: 10px 14px; font-size: 13px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  nav.tabs button.tab:hover { color: var(--text); background: rgba(255,255,255,0.03); }
+  nav.tabs button.tab.active { color: var(--text); border-bottom-color: var(--accent); background: rgba(91,140,255,0.08); }
+  .count { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: #22293a; color: var(--muted); }
+  .count.alert { background: #5a430c; color: #ffe787; font-weight: 600; }
+  main { max-width: 1400px; margin: 0 auto; padding: 18px 22px 40px; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+  .split { display: grid; grid-template-columns: 340px 1fr; gap: 16px; }
+  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+  section.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  h2 { margin: 0 0 12px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  h3 { margin: 0 0 8px; font-size: 14px; }
+  .item { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: var(--surface); }
+  .item.highlight { border-color: rgba(241, 196, 15, 0.55); background: #191810; }
+  .item.clickable { cursor: pointer; }
+  .item.clickable:hover { border-color: var(--accent); }
+  .item.selected { border-color: var(--accent); background: var(--accent-soft); }
   .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); }
-  .badge.ok { color: var(--ok); border-color: var(--ok); }
-  .badge.warn { color: var(--warn); border-color: var(--warn); }
-  .badge.err { color: var(--err); border-color: var(--err); }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
-  .body { margin: 8px 0; padding: 8px; border-radius: 6px; background: #0c0e14; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
-  button { cursor: pointer; border: 1px solid var(--border); background: #202534; color: var(--text); border-radius: 6px; padding: 6px 12px; font-size: 12px; }
-  button.approve { background: #164b2c; border-color: var(--ok); color: #d8ffe7; }
-  button.reject { background: #4d1919; border-color: var(--err); color: #ffd9d9; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .badge.ok { color: var(--ok); border-color: rgba(46,204,113,0.5); }
+  .badge.warn { color: var(--warn); border-color: rgba(241,196,15,0.5); }
+  .badge.err { color: var(--err); border-color: rgba(231,76,60,0.5); }
+  .badge.accent { color: #9fc0ff; border-color: rgba(91,140,255,0.5); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); word-break: break-all; }
+  .body { margin: 8px 0; padding: 9px 10px; border-radius: 6px; background: #0a0d13; white-space: pre-wrap; word-break: break-word; font-size: 13px; border: 1px solid #1e2433; }
+  button { cursor: pointer; border: 1px solid var(--border); background: #202636; color: var(--text); border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; }
+  button.primary { background: #22448f; border-color: var(--accent); color: #eef4ff; }
+  button.approve { background: #144d2d; border-color: var(--ok); color: #d8ffe7; }
+  button.reject { background: #4f1a1a; border-color: var(--err); color: #ffd9d9; }
   button:hover { filter: brightness(1.12); }
-  .empty { color: var(--muted); font-size: 13px; font-style: italic; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  input, select, textarea { width: 100%; background: #0c1018; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; font-size: 13px; font-family: inherit; }
+  textarea { min-height: 70px; resize: vertical; }
+  label.field { display: block; margin-bottom: 8px; font-size: 12px; color: var(--muted); }
+  label.field span { display: block; margin-bottom: 4px; }
+  .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-bottom: 8px; }
+  .empty { color: var(--muted); font-size: 13px; font-style: italic; padding: 6px 0; }
   .steps { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-  .step { border-left: 2px solid var(--border); padding: 6px 8px; background: #0c0e14; border-radius: 0 6px 6px 0; }
+  .step { border-left: 2px solid var(--border); padding: 6px 9px; background: #0b0e14; border-radius: 0 6px 6px 0; }
   .step.dispatched { border-left-color: var(--accent); }
   .step.awaiting_approval { border-left-color: var(--warn); }
   .step.completed { border-left-color: var(--ok); }
   .step.failed, .step.canceled { border-left-color: var(--err); }
-  .actors { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-  .actor-chip { font-size: 11px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: #0c0e14; }
-  .actor-chip.ok { border-color: var(--ok); }
-  .actor-chip.err { border-color: var(--err); color: var(--muted); }
-  .breaker { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #3b1313; border: 1px solid var(--err); color: #ffd9d9; font-size: 12px; }
-  section.wide { grid-column: 1 / -1; }
+  .actors { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .actor-chip { font-size: 11px; padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); }
+  .actor-chip.ok { border-color: rgba(46,204,113,0.5); }
+  .actor-chip.err { border-color: rgba(231,76,60,0.4); color: var(--muted); }
+  .breaker { margin-top: 6px; padding: 7px 9px; border-radius: 6px; background: #3b1313; border: 1px solid var(--err); color: #ffd9d9; font-size: 12px; }
+  .qr-box { margin-top: 10px; padding: 14px; border-radius: 8px; background: #0c1018; border: 1px solid var(--accent); display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .qr-frame { background: #ffffff; padding: 10px; border-radius: 8px; width: 210px; height: 210px; display: flex; align-items: center; justify-content: center; }
+  .qr-frame svg { width: 100%; height: 100%; display: block; }
+  .toast { position: fixed; right: 18px; bottom: 18px; max-width: 420px; padding: 10px 14px; border-radius: 8px; background: #1e2638; border: 1px solid var(--accent); color: var(--text); font-size: 13px; display: none; z-index: 50; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+  .toast.err { border-color: var(--err); background: #381717; }
+  details { margin-top: 8px; }
+  details summary { cursor: pointer; font-size: 12px; color: var(--accent); user-select: none; }
 </style>
 </head>
 <body>
 <header>
-  <h1>emo v2 · Local Control Plane (127.0.0.1)</h1>
+  <h1>
+    emo v2 · Local Control Plane
+    <span class="pill">127.0.0.1</span>
+    <span class="pill ok">Zero Disk Bodies</span>
+  </h1>
   <div class="meta">
-    <span id="status">connecting...</span>
+    <span id="daemonMeta" class="pill">connecting...</span>
+    <span id="status">syncing...</span>
     <button id="refreshBtn">Refresh</button>
   </div>
 </header>
+
+<nav class="tabs" id="tabNav">
+  <button class="tab active" data-tab="channels">Channels &amp; Connect <span id="cntChannels" class="count">0</span></button>
+  <button class="tab" data-tab="conversations">Conversations <span id="cntConversations" class="count">0</span></button>
+  <button class="tab" data-tab="approvals">Pending Send Approvals <span id="cntApprovals" class="count">0</span></button>
+  <button class="tab" data-tab="sessions">Sessions &amp; Handoffs <span id="cntSessions" class="count">0</span></button>
+  <button class="tab" data-tab="goals">Goals &amp; Dispatch <span id="cntGoals" class="count">0</span></button>
+</nav>
+
 <main>
-  <section class="wide">
-    <h2>Goals &amp; Dispatch</h2>
-    <div id="actors" class="actors"></div>
-    <div id="goals"></div>
-  </section>
-  <section>
-    <h2>Pending Send Approvals</h2>
-    <div id="approvals"></div>
-  </section>
-  <section>
-    <h2>Live Channels</h2>
-    <div id="channels"></div>
-  </section>
-  <section>
-    <h2>Stage 2 Sessions &amp; Handoffs</h2>
-    <div id="sessions"></div>
-  </section>
-  <section>
-    <h2>In-Memory Messages (Zero Disk Persistence)</h2>
-    <div id="messages"></div>
-  </section>
+  <!-- TAB 1: CHANNELS & CONNECT (100% plugin-manifest & generic-auth driven) -->
+  <div id="tab-channels" class="panel active">
+    <section class="card">
+      <h2>Installed Channel Plugins &amp; Generic Connect</h2>
+      <div id="authModalSlot"></div>
+      <div id="pluginsGrid" class="grid"></div>
+    </section>
+  </div>
+
+  <!-- TAB 2: CONVERSATIONS + CONTACTS + ON-DEMAND HISTORY + COMPOSER -->
+  <div id="tab-conversations" class="panel">
+    <div class="split">
+      <div>
+        <section class="card">
+          <h2>Live Conversations</h2>
+          <div id="conversationsList"></div>
+        </section>
+        <section class="card">
+          <h2>Contacts &amp; Groups (In-Memory)</h2>
+          <div class="actions" style="margin-top:0;margin-bottom:8px;">
+            <input id="contactQuery" placeholder="Filter contacts or groups..." style="flex:1">
+            <button id="contactSearchBtn">Search</button>
+          </div>
+          <div id="contactsList"></div>
+        </section>
+      </div>
+      <div>
+        <section class="card">
+          <div class="row" style="margin-bottom:8px;">
+            <h2 style="margin:0;">Compose Outbound Message (Stages Approval)</h2>
+            <span class="badge warn">Human Approval Required</span>
+          </div>
+          <div class="form-row">
+            <label class="field"><span>Channel</span><input id="compChannel" placeholder="channel id"></label>
+            <label class="field"><span>Target Conversation</span><input id="compTarget" placeholder="conversation id"></label>
+          </div>
+          <label class="field"><span>Message Text</span><textarea id="compText" placeholder="Write draft message..."></textarea></label>
+          <div class="actions">
+            <button id="composeBtn" class="primary">Stage for Approval</button>
+          </div>
+        </section>
+        <section class="card">
+          <div class="row" style="margin-bottom:10px;">
+            <h2 style="margin:0;" id="streamHeading">In-Memory Messages (Zero Disk Persistence)</h2>
+            <div class="actions" style="margin:0;">
+              <button id="loadHistoryBtn" style="display:none;">Pull History On-Demand</button>
+              <button id="clearFilterBtn" style="display:none;">Show All</button>
+            </div>
+          </div>
+          <div id="messagesList"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: APPROVALS -->
+  <div id="tab-approvals" class="panel">
+    <section class="card">
+      <h2>Pending Send Approvals</h2>
+      <div id="approvalsList"></div>
+    </section>
+  </div>
+
+  <!-- TAB 4: SESSIONS & HANDOFFS (STAGE 2) -->
+  <div id="tab-sessions" class="panel">
+    <section class="card">
+      <h2>Create Stage 2 Collaboration Session</h2>
+      <div class="form-row">
+        <label class="field"><span>Channel</span><input id="sessChannel" placeholder="channel id"></label>
+        <label class="field"><span>Conversation ID</span><input id="sessConv" placeholder="conversation id"></label>
+        <label class="field"><span>Assign AI Actor (optional)</span><input id="sessActor" placeholder="e.g. ai-a"></label>
+        <label class="field">
+          <span>Visibility</span>
+          <select id="sessVis">
+            <option value="source_body">source_body</option>
+            <option value="handoff_payload">handoff_payload</option>
+            <option value="metadata">metadata</option>
+          </select>
+        </label>
+      </div>
+      <div class="actions">
+        <button id="createSessionBtn" class="primary">Create Session</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Stage 2 Sessions &amp; Atomic Handoffs</h2>
+      <div id="sessionsList"></div>
+    </section>
+  </div>
+
+  <!-- TAB 5: GOALS & DISPATCH (STAGE 3) -->
+  <div id="tab-goals" class="panel">
+    <section class="card">
+      <h2>AI Actor Registry</h2>
+      <div id="actorsList" class="actors"></div>
+    </section>
+    <section class="card">
+      <h2>Create &amp; Dispatch Goal</h2>
+      <div class="form-row">
+        <label class="field"><span>Goal Description</span><input id="goalDesc" placeholder="Describe the autonomous goal"></label>
+        <label class="field"><span>Channel (optional)</span><input id="goalChannel" placeholder="channel id"></label>
+        <label class="field"><span>Target (optional)</span><input id="goalTarget" placeholder="conversation id"></label>
+      </div>
+      <label class="field">
+        <span>Steps JSON (GoalStepSpec[])</span>
+        <textarea id="goalStepsJson" class="mono">[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"Analyze latest context"}]</textarea>
+      </label>
+      <div class="actions">
+        <button id="createGoalBtn" class="primary">Create &amp; Dispatch Goal</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Goals &amp; Dispatch</h2>
+      <div id="goalsList"></div>
+    </section>
+  </div>
 </main>
+
+<div id="toast" class="toast"></div>
+
 <script>
 const params = new URLSearchParams(window.location.search);
 const TOKEN = params.get("token") || "";
+
+let currentTab = "channels";
+let selectedConv = null; // { channel, conversation_id }
+let historyMessages = null;
+let activeAuth = null; // { plugin_id, auth_session_id, kind, challenge_status, qr, oauth_url, fields, detail, pollTimer }
+let latestState = null;
+
+function showToast(msg, isErr = false) {
+  const node = document.getElementById("toast");
+  node.textContent = msg;
+  node.className = "toast" + (isErr ? " err" : "");
+  node.style.display = "block";
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => { node.style.display = "none"; }, 4200);
+}
 
 async function api(path, method = "GET", body = null) {
   const opts = {
@@ -102,36 +263,491 @@ function el(tag, cls, text) {
   return node;
 }
 
-function renderApprovals(list) {
-  const root = document.getElementById("approvals");
-  root.replaceChildren();
-  if (!list || list.length === 0) {
-    root.appendChild(el("div", "empty", "No approvals."));
+function stateBadgeClass(state) {
+  if (state === "completed" || state === "approved" || state === "active") return "badge ok";
+  if (state === "running" || state === "dispatched" || state === "pending" || state === "ready" || state === "awaiting_approval") return "badge warn";
+  return "badge err";
+}
+
+function switchTab(tab) {
+  currentTab = tab;
+  for (const btn of document.querySelectorAll("nav.tabs button.tab")) {
+    btn.classList.toggle("active", btn.dataset.tab === tab);
+  }
+  for (const panel of document.querySelectorAll("main .panel")) {
+    panel.classList.toggle("active", panel.id === "tab-" + tab);
+  }
+}
+
+for (const btn of document.querySelectorAll("nav.tabs button.tab")) {
+  btn.onclick = () => switchTab(btn.dataset.tab);
+}
+
+function buildQrSvg(qr) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const size = qr.viewbox_size || 33;
+  svg.setAttribute("viewBox", "0 0 " + size + " " + size);
+  svg.setAttribute("shape-rendering", "crispEdges");
+  const bg = document.createElementNS(ns, "rect");
+  bg.setAttribute("width", "100%");
+  bg.setAttribute("height", "100%");
+  bg.setAttribute("fill", "#ffffff");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", qr.svg_path || "");
+  path.setAttribute("fill", "#000000");
+  svg.appendChild(bg);
+  svg.appendChild(path);
+  return svg;
+}
+
+function stopActiveAuth(cancelOnServer = false) {
+  if (!activeAuth) return;
+  if (activeAuth.pollTimer) clearTimeout(activeAuth.pollTimer);
+  const sid = activeAuth.auth_session_id;
+  activeAuth = null;
+  renderActiveAuth();
+  if (cancelOnServer && sid) {
+    api("/api/plugins/auth/" + encodeURIComponent(sid) + "/cancel", "POST", {}).catch(() => {});
+  }
+}
+
+async function startPluginAuth(pluginId, initialParams = {}) {
+  stopActiveAuth(true);
+  try {
+    const resp = await api("/api/plugins/" + encodeURIComponent(pluginId) + "/auth/start", "POST", {
+      params: initialParams,
+      enable: true
+    });
+    handleAuthResponse(resp);
+  } catch (e) {
+    showToast("Auth start failed: " + e.message, true);
+  }
+}
+
+function handleAuthResponse(resp) {
+  if (resp.status === "complete") {
+    stopActiveAuth(false);
+    showToast("Connected " + resp.plugin_id + (resp.detail ? ": " + resp.detail : ""));
+    refresh();
     return;
   }
-  for (const item of list) {
-    const m = item.meta;
+  const prevQr = activeAuth && activeAuth.plugin_id === resp.plugin_id ? activeAuth.qr : null;
+  activeAuth = {
+    plugin_id: resp.plugin_id,
+    auth_session_id: resp.auth_session_id,
+    kind: resp.kind,
+    challenge_status: resp.challenge_status || "waiting",
+    qr: resp.qr || prevQr,
+    oauth_url: resp.oauth_url || null,
+    fields: resp.fields || [],
+    detail: resp.detail || "",
+    pollTimer: null
+  };
+  renderActiveAuth();
+  if (activeAuth.kind === "qr" || activeAuth.kind === "oauth_url") {
+    activeAuth.pollTimer = setTimeout(() => pollPluginAuth({}), 1200);
+  }
+}
+
+async function pollPluginAuth(paramsObj) {
+  if (!activeAuth || !activeAuth.auth_session_id) return;
+  const sid = activeAuth.auth_session_id;
+  try {
+    const resp = await api("/api/plugins/auth/" + encodeURIComponent(sid) + "/poll", "POST", {
+      params: paramsObj || {},
+      enable: true
+    });
+    if (!activeAuth || activeAuth.auth_session_id !== sid) return;
+    handleAuthResponse(resp);
+  } catch (e) {
+    showToast("Auth error: " + e.message, true);
+    stopActiveAuth(false);
+  }
+}
+
+function renderActiveAuth() {
+  const slot = document.getElementById("authModalSlot");
+  slot.replaceChildren();
+  if (!activeAuth) return;
+
+  const box = el("div", "qr-box");
+  const head = el("div", "row");
+  head.style.width = "100%";
+  head.appendChild(el("strong", "", "Interactive Connect · " + activeAuth.plugin_id));
+  head.appendChild(el("span", "badge accent", activeAuth.challenge_status || activeAuth.kind || "active"));
+  box.appendChild(head);
+
+  if (activeAuth.detail) {
+    box.appendChild(el("div", "mono", activeAuth.detail));
+  }
+
+  if (activeAuth.kind === "qr" && activeAuth.qr) {
+    const frame = el("div", "qr-frame");
+    frame.appendChild(buildQrSvg(activeAuth.qr));
+    box.appendChild(frame);
+  }
+
+  if (activeAuth.kind === "oauth_url" && activeAuth.oauth_url) {
+    box.appendChild(el("div", "mono", "Authorize URL: " + activeAuth.oauth_url));
+  }
+
+  if (activeAuth.kind === "fields" && activeAuth.fields && activeAuth.fields.length > 0) {
+    const form = el("div", "");
+    form.style.width = "100%";
+    form.style.maxWidth = "460px";
+    const inputs = {};
+    for (const f of activeAuth.fields) {
+      const lbl = el("label", "field");
+      lbl.appendChild(el("span", "", f.label + (f.required ? " *" : "")));
+      const inp = document.createElement("input");
+      inp.type = f.secret ? "password" : "text";
+      if (f.default_value) inp.value = f.default_value;
+      if (f.placeholder) inp.placeholder = f.placeholder;
+      inputs[f.key] = inp;
+      lbl.appendChild(inp);
+      form.appendChild(lbl);
+    }
+    const submitRow = el("div", "actions");
+    const submitBtn = el("button", "primary", "Submit & Continue");
+    submitBtn.onclick = () => {
+      const payload = {};
+      for (const [k, inp] of Object.entries(inputs)) {
+        if (inp.value.trim() !== "") payload[k] = inp.value.trim();
+      }
+      pollPluginAuth(payload);
+    };
+    submitRow.appendChild(submitBtn);
+    form.appendChild(submitRow);
+    box.appendChild(form);
+  }
+
+  const cancelRow = el("div", "actions");
+  const cancelBtn = el("button", "reject", "Cancel");
+  cancelBtn.onclick = () => stopActiveAuth(true);
+  cancelRow.appendChild(cancelBtn);
+  box.appendChild(cancelRow);
+
+  slot.appendChild(box);
+}
+
+function renderPlugins(list) {
+  const root = document.getElementById("pluginsGrid");
+  root.replaceChildren();
+  const arr = list || [];
+  document.getElementById("cntChannels").textContent = String(arr.length);
+  if (arr.length === 0) {
+    root.appendChild(el("div", "empty", "No channel plugins installed yet. Install any plugin package with `emo plugin install <dir>`."));
+    return;
+  }
+
+  for (const p of arr) {
     const card = el("div", "item");
     const top = el("div", "row");
+    top.appendChild(el("strong", "", p.display_name + " (" + p.id + ")"));
+    const badges = el("div", "row");
+    badges.appendChild(el("span", p.connected ? "badge ok" : (p.enabled ? "badge warn" : "badge"), p.connected ? "connected" : (p.enabled ? "enabled · offline" : "disabled")));
+    if (p.configured) {
+      badges.appendChild(el("span", "badge accent", "configured (" + (p.configured_keys || []).length + ")"));
+    }
+    top.appendChild(badges);
+    card.appendChild(top);
+
+    card.appendChild(el("div", "mono", "v" + p.version + " · channel=" + p.channel_id + " · caps=" + (p.capabilities || []).join(", ")));
+    if (p.configured_keys && p.configured_keys.length > 0) {
+      card.appendChild(el("div", "mono", "configured keys (write-only): " + p.configured_keys.join(", ")));
+    }
+    if (p.last_error) {
+      card.appendChild(el("div", "breaker", p.last_error));
+    }
+
+    const actions = el("div", "actions");
+    const toggleBtn = el("button", p.enabled ? "reject" : "approve", p.enabled ? "Disable" : "Enable");
+    toggleBtn.onclick = async () => {
+      try {
+        await api("/api/plugins/" + encodeURIComponent(p.id) + (p.enabled ? "/disable" : "/enable"), "POST", {});
+        showToast((p.enabled ? "Disabled " : "Enabled ") + p.id);
+        await refresh();
+      } catch (e) { showToast(e.message, true); }
+    };
+    actions.appendChild(toggleBtn);
+
+    const caps = p.capabilities || [];
+    if (caps.includes("auth_qr")) {
+      const qrBtn = el("button", "primary", "Scan QR to Connect");
+      qrBtn.onclick = () => startPluginAuth(p.id, {});
+      actions.appendChild(qrBtn);
+    }
+    if (caps.includes("auth_discover") || caps.includes("auth_oauth")) {
+      const guidedBtn = el("button", "primary", "Guided Connect");
+      guidedBtn.onclick = () => startPluginAuth(p.id, { mode: "fields" });
+      actions.appendChild(guidedBtn);
+    }
+    if (p.configured) {
+      const clearBtn = el("button", "", "Clear Secrets");
+      clearBtn.onclick = async () => {
+        try {
+          await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets/clear", "POST", {});
+          showToast("Cleared secrets for " + p.id);
+          await refresh();
+        } catch (e) { showToast(e.message, true); }
+      };
+      actions.appendChild(clearBtn);
+    }
+    card.appendChild(actions);
+
+    // Generic write-only credentials form driven purely by plugin.json required_env & optional_env.
+    const envKeys = [...(p.required_env || []), ...(p.optional_env || [])];
+    if (envKeys.length > 0) {
+      const det = document.createElement("details");
+      const sum = el("summary", "", "Configure Credentials (Write-Only)");
+      det.appendChild(sum);
+      const wrap = el("div", "");
+      wrap.style.marginTop = "8px";
+      const inputs = {};
+      for (const reqKey of (p.required_env || [])) {
+        const lbl = el("label", "field");
+        lbl.appendChild(el("span", "", reqKey + " *"));
+        const inp = document.createElement("input");
+        inp.type = "password";
+        inp.placeholder = (p.configured_keys || []).includes(reqKey) ? "(already configured — enter to update)" : "required";
+        inputs[reqKey] = inp;
+        lbl.appendChild(inp);
+        wrap.appendChild(lbl);
+      }
+      if ((p.optional_env || []).length > 0) {
+        const optDet = document.createElement("details");
+        optDet.appendChild(el("summary", "", "Optional Env Vars (" + p.optional_env.length + ")"));
+        for (const optKey of p.optional_env) {
+          const lbl = el("label", "field");
+          lbl.appendChild(el("span", "", optKey));
+          const inp = document.createElement("input");
+          inp.type = "password";
+          inp.placeholder = (p.configured_keys || []).includes(optKey) ? "(configured)" : "optional";
+          inputs[optKey] = inp;
+          lbl.appendChild(inp);
+          optDet.appendChild(lbl);
+        }
+        wrap.appendChild(optDet);
+      }
+      const saveRow = el("div", "actions");
+      const saveBtn = el("button", "primary", "Save Secrets & Enable");
+      saveBtn.onclick = async () => {
+        const secrets = {};
+        for (const [k, inp] of Object.entries(inputs)) {
+          if (inp.value.trim() !== "") secrets[k] = inp.value.trim();
+        }
+        if (Object.keys(secrets).length === 0) {
+          showToast("Enter at least one credential value", true);
+          return;
+        }
+        try {
+          await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets", "POST", {
+            secrets,
+            merge: true,
+            enable: true
+          });
+          for (const inp of Object.values(inputs)) inp.value = "";
+          showToast("Saved write-only secrets & reloaded " + p.id);
+          await refresh();
+        } catch (e) { showToast("Save failed: " + e.message, true); }
+      };
+      saveRow.appendChild(saveBtn);
+      wrap.appendChild(saveRow);
+      det.appendChild(wrap);
+      card.appendChild(det);
+    }
+
+    // Plugin-declared unique extension actions (two-layer capability model).
+    if (p.actions && p.actions.length > 0) {
+      const actDet = document.createElement("details");
+      actDet.appendChild(el("summary", "", "Extension Actions (" + p.actions.length + ")"));
+      const actWrap = el("div", "");
+      actWrap.style.marginTop = "8px";
+      for (const act of p.actions) {
+        const aCard = el("div", "item");
+        const aTop = el("div", "row");
+        aTop.appendChild(el("strong", "", act.name));
+        if (act.requires_approval) {
+          aTop.appendChild(el("span", "badge warn", "requires approval"));
+        }
+        aCard.appendChild(aTop);
+        if (act.description) aCard.appendChild(el("div", "mono", act.description));
+        const pInp = document.createElement("input");
+        pInp.className = "mono";
+        pInp.value = "{}";
+        pInp.style.marginTop = "6px";
+        aCard.appendChild(pInp);
+        const aRow = el("div", "actions");
+        const runBtn = el("button", act.requires_approval ? "approve" : "primary", act.requires_approval ? "Approve & Invoke" : "Invoke");
+        const outNode = el("div", "mono", "");
+        runBtn.onclick = async () => {
+          let paramsObj = {};
+          try { paramsObj = JSON.parse(pInp.value || "{}"); }
+          catch (e) { showToast("Invalid params JSON: " + e.message, true); return; }
+          try {
+            const res = await api("/api/actions/invoke", "POST", {
+              channel: p.channel_id,
+              action: act.name,
+              params: paramsObj,
+              approved: !!act.requires_approval
+            });
+            outNode.textContent = "Result: " + JSON.stringify(res.data);
+            showToast("Invoked " + p.channel_id + "." + act.name);
+          } catch (e) { showToast("Invoke failed: " + e.message, true); }
+        };
+        aRow.appendChild(runBtn);
+        aCard.appendChild(aRow);
+        aCard.appendChild(outNode);
+        actWrap.appendChild(aCard);
+      }
+      actDet.appendChild(actWrap);
+      card.appendChild(actDet);
+    }
+
+    root.appendChild(card);
+  }
+}
+
+function renderConversations(list) {
+  const root = document.getElementById("conversationsList");
+  root.replaceChildren();
+  const arr = list || [];
+  document.getElementById("cntConversations").textContent = String(arr.length);
+  if (arr.length === 0) {
+    root.appendChild(el("div", "empty", "No conversations yet."));
+    return;
+  }
+  for (const c of arr) {
+    const isSel = selectedConv && selectedConv.channel === c.channel && selectedConv.conversation_id === c.conversation_id;
+    const card = el("div", "item clickable" + (isSel ? " selected" : ""));
+    const top = el("div", "row");
+    top.appendChild(el("strong", "", c.title || c.conversation_id));
+    const badges = el("div", "row");
+    if (c.kind) badges.appendChild(el("span", "badge", c.kind));
+    if (c.unread_count && c.unread_count > 0) badges.appendChild(el("span", "badge warn", c.unread_count + " unread"));
+    top.appendChild(badges);
+    card.appendChild(top);
+    card.appendChild(el("div", "mono", c.channel + " / " + c.conversation_id + (c.message_count ? (" · " + c.message_count + " in ring") : "")));
+    card.onclick = () => {
+      selectedConv = { channel: c.channel, conversation_id: c.conversation_id };
+      historyMessages = null;
+      document.getElementById("compChannel").value = c.channel;
+      document.getElementById("compTarget").value = c.conversation_id;
+      renderConversations(arr);
+      renderMessages(latestState ? latestState.messages : []);
+    };
+    root.appendChild(card);
+  }
+}
+
+function renderContacts(list) {
+  const root = document.getElementById("contactsList");
+  root.replaceChildren();
+  const arr = list || [];
+  if (arr.length === 0) {
+    root.appendChild(el("div", "empty", "No contacts reported by connected plugins."));
+    return;
+  }
+  for (const ct of arr) {
+    const card = el("div", "item clickable");
+    const top = el("div", "row");
+    top.appendChild(el("strong", "", ct.display_name));
+    top.appendChild(el("span", "badge", ct.kind));
+    card.appendChild(top);
+    card.appendChild(el("div", "mono", ct.channel + " · " + ct.contact_id + (ct.handle ? (" (" + ct.handle + ")") : "")));
+    card.onclick = () => {
+      document.getElementById("compChannel").value = ct.channel;
+      document.getElementById("compTarget").value = ct.contact_id;
+      showToast("Selected target " + ct.channel + "/" + ct.contact_id);
+    };
+    root.appendChild(card);
+  }
+}
+
+function renderMessages(list) {
+  const root = document.getElementById("messagesList");
+  root.replaceChildren();
+  const heading = document.getElementById("streamHeading");
+  const histBtn = document.getElementById("loadHistoryBtn");
+  const clearBtn = document.getElementById("clearFilterBtn");
+
+  let msgs = list || [];
+  if (selectedConv) {
+    heading.textContent = "Messages · " + selectedConv.channel + " / " + selectedConv.conversation_id + (historyMessages ? " (On-Demand History)" : " (In-Memory)");
+    histBtn.style.display = "";
+    clearBtn.style.display = "";
+    if (historyMessages) {
+      msgs = historyMessages;
+    } else {
+      msgs = msgs.filter(m => m.envelope.source === selectedConv.channel && m.envelope.conversation_id === selectedConv.conversation_id);
+    }
+  } else {
+    heading.textContent = "In-Memory Messages (Zero Disk Persistence)";
+    histBtn.style.display = "none";
+    clearBtn.style.display = "none";
+  }
+
+  if (msgs.length === 0) {
+    root.appendChild(el("div", "empty", selectedConv ? "No messages in ring buffer yet. Click 'Pull History On-Demand' to fetch recent messages." : "No in-memory messages yet."));
+    return;
+  }
+  for (const msg of msgs.slice().reverse()) {
+    const card = el("div", "item");
+    const env = msg.envelope;
+    card.appendChild(el("div", "mono", "#" + msg.seq + " · " + env.source + "/" + env.conversation_id + " · " + env.message_id + " · " + env.sender_hash));
+    card.appendChild(el("div", "body", msg.text === null ? "[redacted: metadata only]" : msg.text));
+    root.appendChild(card);
+  }
+}
+
+function renderApprovals(list) {
+  const root = document.getElementById("approvalsList");
+  root.replaceChildren();
+  const arr = (list || []).slice().sort((a, b) => {
+    const pa = a.meta.state === "pending" ? 0 : 1;
+    const pb = b.meta.state === "pending" ? 0 : 1;
+    return pa - pb || (b.meta.created_at_ms - a.meta.created_at_ms);
+  });
+  const pendingCount = arr.filter(x => x.meta.state === "pending").length;
+  const cntNode = document.getElementById("cntApprovals");
+  cntNode.textContent = String(pendingCount);
+  cntNode.className = pendingCount > 0 ? "count alert" : "count";
+
+  if (arr.length === 0) {
+    root.appendChild(el("div", "empty", "No outbound send approvals."));
+    return;
+  }
+  for (const item of arr) {
+    const m = item.meta;
+    const card = el("div", m.state === "pending" ? "item highlight" : "item");
+    const top = el("div", "row");
     top.appendChild(el("strong", "", m.channel + " → " + m.target));
-    const bcls = m.state === "pending" ? "badge warn" : (m.state === "approved" ? "badge ok" : "badge err");
-    top.appendChild(el("span", bcls, m.state));
+    top.appendChild(el("span", stateBadgeClass(m.state), m.state));
     card.appendChild(top);
     card.appendChild(el("div", "mono", "id=" + m.approval_id + " · by=" + m.requested_by + " · sha256=" + m.body_sha256.slice(0, 12)));
     if (item.preview) {
       card.appendChild(el("div", "body", item.preview));
     }
     if (m.state === "pending") {
-      const actions = el("div", "row");
+      const actions = el("div", "actions");
       const okBtn = el("button", "approve", "Approve & Send");
       okBtn.onclick = async () => {
-        try { await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", {}); await refresh(); }
-        catch (e) { alert("Approve failed: " + e.message); }
+        try {
+          await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", {
+            expected_body_sha256: m.body_sha256
+          });
+          showToast("Approved & sent " + m.approval_id);
+          await refresh();
+        } catch (e) { showToast("Approve failed: " + e.message, true); }
       };
       const noBtn = el("button", "reject", "Reject");
       noBtn.onclick = async () => {
-        try { await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/reject", "POST", {}); await refresh(); }
-        catch (e) { alert("Reject failed: " + e.message); }
+        try {
+          await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/reject", "POST", {});
+          showToast("Rejected " + m.approval_id);
+          await refresh();
+        } catch (e) { showToast("Reject failed: " + e.message, true); }
       };
       actions.appendChild(okBtn);
       actions.appendChild(noBtn);
@@ -141,75 +757,87 @@ function renderApprovals(list) {
   }
 }
 
-function renderChannels(list) {
-  const root = document.getElementById("channels");
-  root.replaceChildren();
-  if (!list || list.length === 0) {
-    root.appendChild(el("div", "empty", "No channel plugins installed."));
-    return;
-  }
-  for (const ch of list) {
-    const card = el("div", "item");
-    const top = el("div", "row");
-    top.appendChild(el("strong", "", ch.display_name + " (" + ch.channel_id + ")"));
-    top.appendChild(el("span", ch.connected ? "badge ok" : "badge warn", ch.connected ? "connected" : "offline"));
-    card.appendChild(top);
-    card.appendChild(el("div", "mono", "plugin=" + ch.plugin_id + " · caps=" + (ch.capabilities || []).join(",")));
-    root.appendChild(card);
-  }
-}
-
 function renderSessions(list) {
-  const root = document.getElementById("sessions");
+  const root = document.getElementById("sessionsList");
   root.replaceChildren();
-  if (!list || list.length === 0) {
+  const arr = list || [];
+  document.getElementById("cntSessions").textContent = String(arr.length);
+  if (arr.length === 0) {
     root.appendChild(el("div", "empty", "No active Stage 2 sessions."));
     return;
   }
-  for (const s of list) {
+  for (const s of arr) {
     const card = el("div", "item");
     const top = el("div", "row");
     top.appendChild(el("strong", "", s.channel + " / " + s.conversation_id));
-    top.appendChild(el("span", "badge ok", s.state + " · rev " + s.revision));
+    top.appendChild(el("span", stateBadgeClass(s.state), s.state + " · rev " + s.revision));
     card.appendChild(top);
     card.appendChild(el("div", "mono", "id=" + s.session_id + " · assigned=" + (s.assigned_actor_id || "none")));
+
+    if (s.actor_visibility) {
+      const visWrap = el("div", "actions");
+      for (const [actorId, vis] of Object.entries(s.actor_visibility)) {
+        visWrap.appendChild(el("span", "badge accent", actorId + ": " + vis));
+      }
+      card.appendChild(visWrap);
+    }
     if (s.last_handoff) {
       card.appendChild(el("div", "mono", "last handoff: " + s.last_handoff.from_actor + " → " + s.last_handoff.to_actor + " (" + s.last_handoff.target_visibility + ")"));
+    }
+
+    if (s.state !== "resolved") {
+      const hRow = el("div", "actions");
+      const toInp = document.createElement("input");
+      toInp.placeholder = "Handoff to actor (e.g. ai-b)";
+      toInp.style.width = "190px";
+      const visSel = document.createElement("select");
+      visSel.style.width = "150px";
+      for (const optVal of ["source_body", "handoff_payload", "metadata"]) {
+        const o = document.createElement("option");
+        o.value = optVal;
+        o.textContent = optVal;
+        visSel.appendChild(o);
+      }
+      const hofBtn = el("button", "primary", "Atomic Handoff");
+      hofBtn.onclick = async () => {
+        if (!toInp.value.trim()) { showToast("Enter target actor id", true); return; }
+        try {
+          await api("/api/sessions/" + encodeURIComponent(s.session_id) + "/handoff", "POST", {
+            to_actor: toInp.value.trim(),
+            target_visibility: visSel.value,
+            expected_revision: s.revision
+          });
+          showToast("Handed off " + s.session_id + " → " + toInp.value.trim());
+          await refresh();
+        } catch (e) { showToast("Handoff failed: " + e.message, true); }
+      };
+      const resBtn = el("button", "reject", "Resolve");
+      resBtn.onclick = async () => {
+        try {
+          await api("/api/sessions/" + encodeURIComponent(s.session_id) + "/resolve", "POST", {});
+          showToast("Resolved " + s.session_id);
+          await refresh();
+        } catch (e) { showToast("Resolve failed: " + e.message, true); }
+      };
+      hRow.appendChild(toInp);
+      hRow.appendChild(visSel);
+      hRow.appendChild(hofBtn);
+      hRow.appendChild(resBtn);
+      card.appendChild(hRow);
     }
     root.appendChild(card);
   }
 }
 
-function renderMessages(list) {
-  const root = document.getElementById("messages");
-  root.replaceChildren();
-  if (!list || list.length === 0) {
-    root.appendChild(el("div", "empty", "No in-memory messages yet."));
-    return;
-  }
-  for (const msg of list.slice().reverse()) {
-    const card = el("div", "item");
-    const env = msg.envelope;
-    card.appendChild(el("div", "mono", "#" + msg.seq + " · " + env.source + "/" + env.conversation_id + " · " + env.message_id));
-    card.appendChild(el("div", "body", msg.text === null ? "[redacted: metadata only]" : msg.text));
-    root.appendChild(card);
-  }
-}
-
-function stateBadgeClass(state) {
-  if (state === "completed" || state === "approved") return "badge ok";
-  if (state === "running" || state === "dispatched" || state === "pending" || state === "ready" || state === "awaiting_approval") return "badge warn";
-  return "badge err";
-}
-
 function renderActors(list) {
-  const root = document.getElementById("actors");
+  const root = document.getElementById("actorsList");
   root.replaceChildren();
-  if (!list || list.length === 0) {
+  const arr = list || [];
+  if (arr.length === 0) {
     root.appendChild(el("span", "empty", "No registered AI actors."));
     return;
   }
-  for (const a of list) {
+  for (const a of arr) {
     const label = a.actor_id + " [" + (a.capabilities || []).join(",") + "] · "
       + a.latency_ms + "ms · load " + a.active_steps + "/" + a.max_concurrency
       + (a.healthy ? " · healthy" : " · offline");
@@ -218,13 +846,15 @@ function renderActors(list) {
 }
 
 function renderGoals(list) {
-  const root = document.getElementById("goals");
+  const root = document.getElementById("goalsList");
   root.replaceChildren();
-  if (!list || list.length === 0) {
+  const arr = list || [];
+  document.getElementById("cntGoals").textContent = String(arr.length);
+  if (arr.length === 0) {
     root.appendChild(el("div", "empty", "No Stage 3 goals yet."));
     return;
   }
-  for (const g of list) {
+  for (const g of arr) {
     const card = el("div", "item");
     const top = el("div", "row");
     const title = g.goal_id + (g.channel ? (" · " + g.channel + (g.target ? "/" + g.target : "")) : "");
@@ -254,12 +884,8 @@ function renderGoals(list) {
       sTop.appendChild(el("span", stateBadgeClass(s.state), s.state + " · try " + s.attempts));
       sNode.appendChild(sTop);
 
-      const sMetaParts = [
-        "caps=[" + (s.required_capabilities || []).join(",") + "]"
-      ];
-      if (s.depends_on && s.depends_on.length > 0) {
-        sMetaParts.push("deps=[" + s.depends_on.join(",") + "]");
-      }
+      const sMetaParts = ["caps=[" + (s.required_capabilities || []).join(",") + "]"];
+      if (s.depends_on && s.depends_on.length > 0) sMetaParts.push("deps=[" + s.depends_on.join(",") + "]");
       if (s.outbound_delivery) sMetaParts.push("outbound_delivery=true");
       if (s.handoff_id) sMetaParts.push("handoff=" + s.handoff_id);
       if (s.approval_id) sMetaParts.push("approval=" + s.approval_id);
@@ -267,30 +893,26 @@ function renderGoals(list) {
 
       if (s.last_receipt) {
         const r = s.last_receipt;
-        const rLine = "receipt " + r.receipt_id + ": " + r.status
-          + " by " + r.actor_id + " (attempt " + r.attempt + ", " + r.output_bytes + "B"
-          + (r.error_code ? (", err=" + r.error_code) : "") + ")";
-        sNode.appendChild(el("div", "mono", rLine));
+        sNode.appendChild(el("div", "mono", "receipt " + r.receipt_id + ": " + r.status + " by " + r.actor_id + " (attempt " + r.attempt + ", " + r.output_bytes + "B" + (r.error_code ? (", err=" + r.error_code) : "") + ")"));
       }
       stepsWrap.appendChild(sNode);
     }
     card.appendChild(stepsWrap);
 
     if (g.state === "pending" || g.state === "running" || g.state === "awaiting_approval") {
-      const actions = el("div", "row");
-      actions.style.marginTop = "8px";
+      const actions = el("div", "actions");
       if (g.state === "pending" || g.state === "running") {
         const dispBtn = el("button", "approve", "Dispatch Ready");
         dispBtn.onclick = async () => {
           try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/dispatch", "POST", {}); await refresh(); }
-          catch (e) { alert("Dispatch failed: " + e.message); }
+          catch (e) { showToast("Dispatch failed: " + e.message, true); }
         };
         actions.appendChild(dispBtn);
       }
       const cancelBtn = el("button", "reject", "Cancel Goal");
       cancelBtn.onclick = async () => {
         try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/cancel", "POST", {}); await refresh(); }
-        catch (e) { alert("Cancel failed: " + e.message); }
+        catch (e) { showToast("Cancel failed: " + e.message, true); }
       };
       actions.appendChild(cancelBtn);
       card.appendChild(actions);
@@ -299,16 +921,102 @@ function renderGoals(list) {
   }
 }
 
+document.getElementById("composeBtn").onclick = async () => {
+  const channel = document.getElementById("compChannel").value.trim();
+  const target = document.getElementById("compTarget").value.trim();
+  const text = document.getElementById("compText").value;
+  if (!channel || !target || !text) { showToast("Channel, target, and message text are required", true); return; }
+  try {
+    const res = await api("/api/messages/prepare", "POST", { channel, target, text });
+    document.getElementById("compText").value = "";
+    showToast("Staged pending approval " + (res.approval ? res.approval.approval_id : ""));
+    await refresh();
+    switchTab("approvals");
+  } catch (e) { showToast("Prepare send failed: " + e.message, true); }
+};
+
+document.getElementById("contactSearchBtn").onclick = async () => {
+  const q = document.getElementById("contactQuery").value.trim();
+  try {
+    const data = await api("/api/contacts" + (q ? ("?query=" + encodeURIComponent(q)) : ""));
+    renderContacts(data.contacts);
+  } catch (e) { showToast("Contact search failed: " + e.message, true); }
+};
+
+document.getElementById("loadHistoryBtn").onclick = async () => {
+  if (!selectedConv) return;
+  try {
+    const data = await api("/api/history?channel=" + encodeURIComponent(selectedConv.channel) + "&conversation=" + encodeURIComponent(selectedConv.conversation_id) + "&limit=50");
+    historyMessages = data.messages || [];
+    renderMessages(historyMessages);
+    showToast("Fetched " + historyMessages.length + " messages (" + data.source + ")");
+  } catch (e) { showToast("History fetch failed: " + e.message, true); }
+};
+
+document.getElementById("clearFilterBtn").onclick = () => {
+  selectedConv = null;
+  historyMessages = null;
+  if (latestState) {
+    renderConversations(latestState.conversations);
+    renderMessages(latestState.messages);
+  }
+};
+
+document.getElementById("createSessionBtn").onclick = async () => {
+  const channel = document.getElementById("sessChannel").value.trim();
+  const conversation_id = document.getElementById("sessConv").value.trim();
+  const assigned_actor = document.getElementById("sessActor").value.trim() || null;
+  const assigned_visibility = document.getElementById("sessVis").value;
+  if (!channel || !conversation_id) { showToast("Channel and conversation ID are required", true); return; }
+  try {
+    await api("/api/sessions", "POST", { channel, conversation_id, assigned_actor, assigned_visibility });
+    document.getElementById("sessConv").value = "";
+    showToast("Created Stage 2 session");
+    await refresh();
+  } catch (e) { showToast("Create session failed: " + e.message, true); }
+};
+
+document.getElementById("createGoalBtn").onclick = async () => {
+  const description = document.getElementById("goalDesc").value.trim();
+  const channel = document.getElementById("goalChannel").value.trim() || null;
+  const target = document.getElementById("goalTarget").value.trim() || null;
+  let steps;
+  try { steps = JSON.parse(document.getElementById("goalStepsJson").value); }
+  catch (e) { showToast("Invalid Steps JSON: " + e.message, true); return; }
+  if (!description) { showToast("Goal description is required", true); return; }
+  try {
+    await api("/api/goals", "POST", { description, channel, target, steps, auto_dispatch: true });
+    document.getElementById("goalDesc").value = "";
+    showToast("Created & dispatched Stage 3 goal");
+    await refresh();
+  } catch (e) { showToast("Create goal failed: " + e.message, true); }
+};
+
 async function refresh() {
   try {
     const data = await api("/api/state");
+    latestState = data;
+    const d = data.daemon || {};
+    const dNode = document.getElementById("daemonMeta");
+    if (d.running) {
+      const upSec = Math.floor((d.uptime_ms || 0) / 1000);
+      dNode.textContent = "daemon pid=" + d.pid + " · up " + upSec + "s · " + Math.round((d.rss_kb || 0) / 1024 * 10) / 10 + " MiB";
+      dNode.className = "pill ok";
+    } else {
+      dNode.textContent = "daemon offline";
+      dNode.className = "pill warn";
+    }
+    renderPlugins(data.plugins);
+    renderConversations(data.conversations);
+    if (!document.getElementById("contactQuery").value.trim()) {
+      renderContacts(data.contacts);
+    }
+    renderMessages(data.messages);
+    renderApprovals(data.approvals);
+    renderSessions(data.sessions);
     renderActors(data.actors);
     renderGoals(data.goals);
-    renderApprovals(data.approvals);
-    renderChannels(data.channels);
-    renderSessions(data.sessions);
-    renderMessages(data.messages);
-    document.getElementById("status").textContent = "live · updated " + new Date().toLocaleTimeString();
+    document.getElementById("status").textContent = "live · " + new Date().toLocaleTimeString();
   } catch (e) {
     document.getElementById("status").textContent = "error: " + e.message;
   }
