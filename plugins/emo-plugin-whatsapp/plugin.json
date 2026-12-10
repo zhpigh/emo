@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "id": "whatsapp",
+  "channel_id": "whatsapp",
+  "display_name": "WhatsApp",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "entrypoint": "bin/emo-plugin-whatsapp",
+  "capabilities": ["receive_text", "send_text"],
+  "required_env": [
+    "EMO_WHATSAPP_ACCESS_TOKEN",
+    "EMO_WHATSAPP_PHONE_NUMBER_ID",
+    "EMO_WHATSAPP_APP_SECRET"
+  ],
+  "optional_env": [
+    "EMO_WHATSAPP_GRAPH_VERSION",
+    "EMO_WHATSAPP_ALLOWED_RECIPIENTS",
+    "EMO_WHATSAPP_SEND_AUTHORIZED",
+    "EMO_WHATSAPP_VERIFY_TOKEN",
+    "EMO_WHATSAPP_INGRESS_ADDR",
+    "EMO_WHATSAPP_MAX_RETRY_ATTEMPTS"
+  ]
+}
