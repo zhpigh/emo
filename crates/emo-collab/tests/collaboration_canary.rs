@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use emo_api::session::{CollabAuthority, attach_source_body};
-use emo_api::{
+use emo_collab::session::{CollabAuthority, attach_source_body};
+use emo_collab::{
     ActorId, ActorKind, CollabOperation, CollabRequest, DeliveryId, HandoffId, OperationId,
     PayloadId, SessionId, SourceRef,
 };
@@ -70,7 +70,7 @@ fn operation_id(value: &str) -> OperationId {
 
 fn request(actor: &ActorId, operation: &str, body: CollabOperation) -> CollabRequest {
     CollabRequest {
-        contract: emo_api::COLLAB_CONTRACT_VERSION,
+        contract: emo_collab::COLLAB_CONTRACT_VERSION,
         operation_id: operation_id(operation),
         actor: actor.clone(),
         expected_revision: None,

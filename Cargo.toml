@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/emo-core",
+    "crates/emo-collab",
     "crates/emo-api",
     "crates/emo-bench",
     "crates/emo-webhook",
@@ -53,6 +54,7 @@ repository = "https://github.com/zhpigh/emo"
 
 [workspace.dependencies]
 emo-core = { path = "crates/emo-core" }
+emo-collab = { path = "crates/emo-collab" }
 emo-api = { path = "crates/emo-api" }
 emo-plugin-host = { path = "crates/emo-plugin-host" }
 emo-plugin-wecom = { path = "crates/emo-plugin-wecom" }

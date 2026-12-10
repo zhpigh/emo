@@ -34,6 +34,7 @@ emo-channel-whatsapp.workspace = true
 emo-channel-x.workspace = true
 emo-channel-xiaohongshu.workspace = true
 emo-core.workspace = true
+emo-collab.workspace = true
 emo-plugin-host.workspace = true
 emo-store.workspace = true
 emo-webhook.workspace = true
@@ -55,11 +56,16 @@ zeroize = { workspace = true, features = ["serde"] }
 # Test-only: the daemon's LINE send path is exercised against the adapter's
 # loopback transport. Production builds must stay plugin-only.
 aes.workspace = true
+async-trait.workspace = true
 base64.workspace = true
 cbc.workspace = true
 emo-channel-line = { workspace = true, features = ["test-transport"] }
+emo-channel-whatsapp.workspace = true
+emo-webhook.workspace = true
 rusqlite.workspace = true
+serde_json.workspace = true
 sha1.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true
 walkdir.workspace = true
+zeroize.workspace = true
