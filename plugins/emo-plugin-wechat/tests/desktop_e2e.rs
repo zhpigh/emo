@@ -121,6 +121,12 @@ fn manifest_declares_all_mandatory_desktop_capabilities_and_extension_actions() 
     assert_eq!(manifest.id, "wechat");
     assert_eq!(manifest.channel_id, "wechat");
     assert_eq!(manifest.display_name, "微信");
+    assert!(
+        manifest
+            .optional_env
+            .iter()
+            .any(|e| e == "EMO_WECHAT_AUTO_LAUNCH")
+    );
 
     for cap in [
         "receive_text",
@@ -652,6 +658,127 @@ async fn desktop_auth_start_and_poll_guides_qr_login_and_permissions() {
         })
         .await;
     let _ = proc.finish_and_collect_stderr().await;
+}
+
+#[tokio::test]
+async fn silent_background_auto_launch_e2e_via_env_and_connect() {
+    let home = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Default in production binary (EMO_WECHAT_AUTO_LAUNCH unset -> true):
+    //    when WeChat is installed but not running, silently launches in background
+    //    and reports connected=true with focused=false!
+    let mut proc = PluginProc::spawn(
+        &[
+            ("EMO_WECHAT_MODE", "mock"),
+            ("EMO_WECHAT_POLL_INTERVAL_MS", "100"),
+        ],
+        home.path(),
+        tmp.path(),
+    );
+    proc.send(&HostToPlugin::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        host_version: "0.2.0".into(),
+    })
+    .await;
+    let _ = proc.recv(Duration::from_secs(5)).await;
+
+    proc.send(&HostToPlugin::Connect {
+        channel_id: "wechat".into(),
+        config: json!({
+            "mode": "mock",
+            "mock_wechat_running": false,
+            "mock_wechat_installed": true
+        }),
+    })
+    .await;
+    let st = proc
+        .recv_until(Duration::from_secs(5), |f| {
+            matches!(
+                f,
+                PluginToHost::Status {
+                    connected: true,
+                    ..
+                }
+            )
+        })
+        .await;
+    match st {
+        PluginToHost::Status {
+            connected: true,
+            detail: Some(detail),
+            ..
+        } => {
+            assert!(detail.contains("focused=false"));
+        }
+        other => panic!("expected connected status after silent auto-launch, got {other:?}"),
+    }
+
+    proc.send(&HostToPlugin::Shutdown { reason: None }).await;
+    let _ = proc
+        .recv_until(Duration::from_secs(5), |f| {
+            matches!(f, PluginToHost::Shutdown { ok: true })
+        })
+        .await;
+    let _ = proc.finish_and_collect_stderr().await;
+
+    // 2. Explicit opt-out via EMO_WECHAT_AUTO_LAUNCH=false: stays disconnected when not running.
+    let mut proc_off = PluginProc::spawn(
+        &[
+            ("EMO_WECHAT_MODE", "mock"),
+            ("EMO_WECHAT_AUTO_LAUNCH", "false"),
+            ("EMO_WECHAT_POLL_INTERVAL_MS", "100"),
+        ],
+        home.path(),
+        tmp.path(),
+    );
+    proc_off
+        .send(&HostToPlugin::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            host_version: "0.2.0".into(),
+        })
+        .await;
+    let _ = proc_off.recv(Duration::from_secs(5)).await;
+
+    proc_off
+        .send(&HostToPlugin::Connect {
+            channel_id: "wechat".into(),
+            config: json!({
+                "mode": "mock",
+                "mock_wechat_running": false,
+                "mock_wechat_installed": true
+            }),
+        })
+        .await;
+    let st_off = proc_off
+        .recv_until(Duration::from_secs(5), |f| {
+            matches!(
+                f,
+                PluginToHost::Status {
+                    connected: false,
+                    detail: Some(d),
+                    ..
+                } if d.contains("not running")
+            )
+        })
+        .await;
+    assert!(matches!(
+        st_off,
+        PluginToHost::Status {
+            connected: false,
+            ..
+        }
+    ));
+
+    proc_off
+        .send(&HostToPlugin::Shutdown { reason: None })
+        .await;
+    let _ = proc_off
+        .recv_until(Duration::from_secs(5), |f| {
+            matches!(f, PluginToHost::Shutdown { ok: true })
+        })
+        .await;
+    let _ = proc_off.finish_and_collect_stderr().await;
 }
 
 /// Real anonymized read-only smoke test against a running local macOS WeChat 4.2.1 window.

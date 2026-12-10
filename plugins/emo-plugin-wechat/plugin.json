@@ -17,6 +17,7 @@
   "required_env": [],
   "optional_env": [
     "EMO_WECHAT_MODE",
+    "EMO_WECHAT_AUTO_LAUNCH",
     "EMO_WECHAT_POLL_INTERVAL_MS",
     "EMO_WECHAT_OCR_LEVEL",
     "EMO_WECHAT_NOTIFICATIONS",

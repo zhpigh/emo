@@ -229,6 +229,17 @@ impl DesktopWeChatService {
         self.backend.inspect_readiness()
     }
 
+    fn inspect_or_auto_launch(&self) -> Result<DesktopReadiness, DesktopError> {
+        let r = self.backend.inspect_readiness();
+        if r.screen_locked {
+            return Err(DesktopError::ScreenLocked);
+        }
+        if !r.wechat_running && self.cfg.auto_launch && r.wechat_installed {
+            return self.backend.ensure_background_launched();
+        }
+        Ok(r)
+    }
+
     /// Clear all ephemeral in-memory caches on shutdown.
     pub fn clear_memory(&self) {
         if let Ok(mut idx) = self.index.lock() {
@@ -247,7 +258,7 @@ impl DesktopWeChatService {
         ),
         DesktopError,
     > {
-        let readiness = self.backend.inspect_readiness();
+        let readiness = self.inspect_or_auto_launch()?;
         if readiness.screen_locked {
             return Err(DesktopError::ScreenLocked);
         }
@@ -534,7 +545,7 @@ impl DesktopWeChatService {
     /// 3. If pixels changed (or baseline not yet set), run OCR and emit newly arrived
     ///    incoming messages (active chat bubbles + conversation list updates).
     pub fn poll_inbound_tick(&self) -> Result<(DesktopReadiness, Vec<InboundItem>), DesktopError> {
-        let readiness = self.backend.inspect_readiness();
+        let readiness = self.inspect_or_auto_launch()?;
         if readiness.screen_locked {
             return Err(DesktopError::ScreenLocked);
         }
@@ -826,7 +837,21 @@ impl DesktopWeChatService {
         session_id: String,
         mode_name: &str,
     ) -> (PluginToHost, bool) {
-        let r = self.backend.inspect_readiness();
+        let r = match self.inspect_or_auto_launch() {
+            Ok(readiness) => readiness,
+            Err(DesktopError::ScreenLocked) => {
+                return (
+                    PluginToHost::AuthError {
+                        request_id,
+                        error: "Host screen is locked; unlock macOS to use personal WeChat desktop"
+                            .into(),
+                        retryable: true,
+                    },
+                    false,
+                );
+            }
+            Err(_) => self.backend.inspect_readiness(),
+        };
         if r.screen_locked {
             return (
                 PluginToHost::AuthError {
@@ -1137,5 +1162,64 @@ mod tests {
         let (frame2, done2) = svc.evaluate_desktop_auth("r2".into(), "s1".into(), "mock");
         assert!(done2);
         assert!(matches!(frame2, PluginToHost::AuthComplete { .. }));
+    }
+
+    #[test]
+    fn silent_background_auto_launch_respects_config_install_and_lock_guards() {
+        // 1. Unit-test default disables auto-launch so unit tests never spawn WeChat.
+        assert!(!DesktopModeConfig::default().auto_launch);
+
+        let mock = Arc::new(MockWeChatBackend::new());
+        mock.set_wechat_running(false, true);
+        let svc_off = DesktopWeChatService::new(
+            Arc::clone(&mock) as Arc<dyn WeChatDesktopBackend>,
+            DesktopModeConfig::default(),
+        );
+        assert_eq!(
+            svc_off.list_conversations(None).unwrap_err(),
+            DesktopError::WeChatNotRunning
+        );
+        assert_eq!(mock.auto_launch_attempts(), 0);
+
+        // 2. When enabled and WeChat is installed, auto-launches silently without stealing focus.
+        let cfg_on = DesktopModeConfig {
+            auto_launch: true,
+            ..DesktopModeConfig::default()
+        };
+        let svc_on = DesktopWeChatService::new(
+            Arc::clone(&mock) as Arc<dyn WeChatDesktopBackend>,
+            cfg_on.clone(),
+        );
+        let convs = svc_on.list_conversations(None).unwrap();
+        assert_eq!(convs.len(), 3);
+        assert_eq!(mock.auto_launch_attempts(), 1);
+        assert!(!mock.inspect_readiness().is_focused);
+
+        // 3. When WeChat is NOT installed, never attempts launch.
+        let mock_missing = Arc::new(MockWeChatBackend::new());
+        mock_missing.set_wechat_running(false, false);
+        let svc_missing = DesktopWeChatService::new(
+            Arc::clone(&mock_missing) as Arc<dyn WeChatDesktopBackend>,
+            cfg_on.clone(),
+        );
+        assert_eq!(
+            svc_missing.list_conversations(None).unwrap_err(),
+            DesktopError::WeChatNotRunning
+        );
+        assert_eq!(mock_missing.auto_launch_attempts(), 0);
+
+        // 4. When screen is locked, fails closed without launching.
+        let mock_locked = Arc::new(MockWeChatBackend::new());
+        mock_locked.set_wechat_running(false, true);
+        mock_locked.state().lock().unwrap().readiness.screen_locked = true;
+        let svc_locked = DesktopWeChatService::new(
+            Arc::clone(&mock_locked) as Arc<dyn WeChatDesktopBackend>,
+            cfg_on,
+        );
+        assert_eq!(
+            svc_locked.poll_inbound_tick().unwrap_err(),
+            DesktopError::ScreenLocked
+        );
+        assert_eq!(mock_locked.auto_launch_attempts(), 0);
     }
 }

@@ -56,6 +56,10 @@ pub struct MockState {
     /// When set, `select_conversation` deliberately lands on this wrong header
     /// to test fail-closed target header verification!
     pub force_wrong_header_on_select: Option<String>,
+    /// Tracks silent background auto-launch attempts in tests.
+    pub auto_launch_attempts: usize,
+    /// Whether `ensure_background_launched` succeeds in starting mock WeChat.
+    pub auto_launch_succeeds: bool,
     /// Generation counter bumped whenever state changes, driving frame fingerprint diffs.
     pub revision: u64,
 }
@@ -120,6 +124,7 @@ impl Default for MockState {
                 accessibility_granted: true,
                 screen_recording_granted: true,
                 screen_locked: false,
+                wechat_installed: true,
                 wechat_running: true,
                 wechat_pid: Some(42424),
                 is_focused: false,
@@ -169,6 +174,8 @@ impl Default for MockState {
             opened_miniprograms: Vec::new(),
             delivered_messages: Vec::new(),
             force_wrong_header_on_select: None,
+            auto_launch_attempts: 0,
+            auto_launch_succeeds: true,
             revision: 1,
         }
     }
@@ -193,6 +200,19 @@ impl MockWeChatBackend {
         }
         if let Some(running) = config.get("mock_wechat_running").and_then(Value::as_bool) {
             st.readiness.wechat_running = running;
+            if !running {
+                st.readiness.wechat_pid = None;
+                st.readiness.main_window_id = None;
+            }
+        }
+        if let Some(installed) = config.get("mock_wechat_installed").and_then(Value::as_bool) {
+            st.readiness.wechat_installed = installed;
+        }
+        if let Some(succeeds) = config
+            .get("mock_auto_launch_succeeds")
+            .and_then(Value::as_bool)
+        {
+            st.auto_launch_succeeds = succeeds;
         }
         if let Some(ax) = config
             .get("mock_accessibility_granted")
@@ -299,6 +319,24 @@ impl MockWeChatBackend {
         let mut st = self.state.lock().unwrap();
         st.readiness.login_required = required;
         st.revision += 1;
+    }
+
+    pub fn set_wechat_running(&self, running: bool, installed: bool) {
+        let mut st = self.state.lock().unwrap();
+        st.readiness.wechat_running = running;
+        st.readiness.wechat_installed = installed;
+        if !running {
+            st.readiness.wechat_pid = None;
+            st.readiness.main_window_id = None;
+        } else {
+            st.readiness.wechat_pid = Some(42424);
+            st.readiness.main_window_id = Some(9001);
+        }
+        st.revision += 1;
+    }
+
+    pub fn auto_launch_attempts(&self) -> usize {
+        self.state.lock().unwrap().auto_launch_attempts
     }
 }
 
@@ -506,6 +544,29 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
 impl WeChatDesktopBackend for MockWeChatBackend {
     fn inspect_readiness(&self) -> DesktopReadiness {
         self.state.lock().unwrap().readiness.clone()
+    }
+
+    fn ensure_background_launched(&self) -> Result<DesktopReadiness, DesktopError> {
+        let mut st = self.state.lock().unwrap();
+        if st.readiness.screen_locked {
+            return Err(DesktopError::ScreenLocked);
+        }
+        if st.readiness.wechat_running {
+            return Ok(st.readiness.clone());
+        }
+        if !st.readiness.wechat_installed {
+            return Err(DesktopError::WeChatNotRunning);
+        }
+        st.auto_launch_attempts += 1;
+        if st.auto_launch_succeeds {
+            st.readiness.wechat_running = true;
+            st.readiness.wechat_pid = Some(42424);
+            st.readiness.main_window_id = Some(9001);
+            // Silent background launch must NEVER steal foreground focus!
+            st.readiness.is_focused = false;
+            st.revision += 1;
+        }
+        Ok(st.readiness.clone())
     }
 
     fn capture_snapshot(&self, _opts: CaptureOptions) -> Result<DesktopSnapshot, DesktopError> {

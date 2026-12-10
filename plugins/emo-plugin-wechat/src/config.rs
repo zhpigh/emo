@@ -16,6 +16,7 @@ pub const CHANNEL_ID: &str = "wechat";
 pub const DISPLAY_NAME: &str = "微信";
 
 pub const ENV_MODE: &str = "EMO_WECHAT_MODE";
+pub const ENV_AUTO_LAUNCH: &str = "EMO_WECHAT_AUTO_LAUNCH";
 pub const ENV_POLL_INTERVAL_MS: &str = "EMO_WECHAT_POLL_INTERVAL_MS";
 pub const ENV_OCR_LEVEL: &str = "EMO_WECHAT_OCR_LEVEL";
 pub const ENV_NOTIFICATIONS: &str = "EMO_WECHAT_NOTIFICATIONS";
@@ -132,6 +133,7 @@ pub struct DesktopModeConfig {
     pub poll_interval: Duration,
     pub fast_ocr: bool,
     pub notifications_enabled: bool,
+    pub auto_launch: bool,
     pub allowed_targets: BTreeSet<String>,
 }
 
@@ -141,6 +143,8 @@ impl Default for DesktopModeConfig {
             poll_interval: Duration::from_millis(DEFAULT_DESKTOP_POLL_INTERVAL_MS),
             fast_ocr: false,
             notifications_enabled: true,
+            // Disabled by default in Rust unit tests to avoid spawning real GUI apps.
+            auto_launch: !cfg!(test),
             allowed_targets: BTreeSet::new(),
         }
     }
@@ -152,6 +156,7 @@ impl fmt::Debug for DesktopModeConfig {
             .field("poll_interval", &self.poll_interval)
             .field("fast_ocr", &self.fast_ocr)
             .field("notifications_enabled", &self.notifications_enabled)
+            .field("auto_launch", &self.auto_launch)
             .field("allowed_targets_count", &self.allowed_targets.len())
             .finish()
     }
@@ -263,6 +268,9 @@ pub fn load_desktop_config(config_json: &Value) -> Result<DesktopModeConfig, Con
         })
         .unwrap_or(true);
 
+    let auto_launch =
+        read_opt_bool(config_json, "auto_launch", &[ENV_AUTO_LAUNCH]).unwrap_or(!cfg!(test));
+
     let mut allowed_targets = BTreeSet::new();
     if let Some(raw) = read_opt_str(
         config_json,
@@ -286,6 +294,7 @@ pub fn load_desktop_config(config_json: &Value) -> Result<DesktopModeConfig, Con
         poll_interval: Duration::from_millis(poll_interval_ms),
         fast_ocr,
         notifications_enabled,
+        auto_launch,
         allowed_targets,
     })
 }
@@ -500,6 +509,33 @@ fn read_opt_str(config_json: &Value, key: &str, env_keys: &[&str]) -> Option<Str
     None
 }
 
+fn read_opt_bool(config_json: &Value, key: &str, env_keys: &[&str]) -> Option<bool> {
+    if let Some(val) = config_json.get(key) {
+        if let Some(b) = val.as_bool() {
+            return Some(b);
+        }
+        if let Some(s) = val.as_str() {
+            return parse_bool_flag(s);
+        }
+    }
+    for env_key in env_keys {
+        if let Ok(val) = std::env::var(env_key)
+            && let Some(parsed) = parse_bool_flag(&val)
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 fn read_opt_u64(config_json: &Value, key: &str, env_keys: &[&str]) -> Option<u64> {
     if let Some(val) = config_json.get(key).and_then(Value::as_u64) {
         return Some(val);
@@ -553,5 +589,21 @@ mod tests {
         let kf_dbg = format!("{kf:?}");
         assert!(!kf_dbg.contains("KF_SECRET_999"));
         assert!(!kf_dbg.contains("CallBackToken123"));
+    }
+
+    #[test]
+    fn desktop_auto_launch_config_parses_bool_and_string_flags() {
+        // Default inside unit tests is false.
+        let def = load_desktop_config(&json!({})).unwrap();
+        assert!(!def.auto_launch);
+
+        let enabled = load_desktop_config(&json!({ "auto_launch": true })).unwrap();
+        assert!(enabled.auto_launch);
+
+        let enabled_str = load_desktop_config(&json!({ "auto_launch": "true" })).unwrap();
+        assert!(enabled_str.auto_launch);
+
+        let disabled = load_desktop_config(&json!({ "auto_launch": "false" })).unwrap();
+        assert!(!disabled.auto_launch);
     }
 }

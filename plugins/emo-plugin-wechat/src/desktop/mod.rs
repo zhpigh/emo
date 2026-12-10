@@ -70,6 +70,7 @@ pub struct DesktopReadiness {
     pub accessibility_granted: bool,
     pub screen_recording_granted: bool,
     pub screen_locked: bool,
+    pub wechat_installed: bool,
     pub wechat_running: bool,
     pub wechat_pid: Option<i32>,
     pub is_focused: bool,
@@ -371,6 +372,13 @@ pub trait WeChatDesktopBackend: Send + Sync {
     /// Inspect running state, OS permissions, lock state, and focus state.
     /// NEVER steals window focus.
     fn inspect_readiness(&self) -> DesktopReadiness;
+
+    /// Silently launch an installed WeChat desktop client in the background
+    /// (e.g. `open -g -a WeChat` on macOS) and wait up to a bounded timeout for
+    /// window/process readiness without stealing foreground focus.
+    fn ensure_background_launched(&self) -> Result<DesktopReadiness, DesktopError> {
+        Ok(self.inspect_readiness())
+    }
 
     /// Capture WeChat window in memory (zero disk write, zero focus steal) and run OCR.
     fn capture_snapshot(&self, opts: CaptureOptions) -> Result<DesktopSnapshot, DesktopError>;

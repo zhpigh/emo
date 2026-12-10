@@ -13,9 +13,10 @@
 //!   mandatory ROI Vision header verification before pressing Return.
 
 use std::ffi::{CStr, CString, c_char};
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -27,6 +28,11 @@ use crate::desktop::{
     FrameFingerprint, MiniProgramOutcome, MomentsActionOutcome, MomentsBrowseResult, OcrBox,
     WeChatDesktopBackend, now_unix_ms, short_content_hash,
 };
+
+pub const WECHAT_APP_BUNDLE_PATH: &str = "/Applications/WeChat.app";
+const AUTO_LAUNCH_COOLDOWN: Duration = Duration::from_secs(15);
+const AUTO_LAUNCH_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
+const AUTO_LAUNCH_POLL_STEP: Duration = Duration::from_millis(250);
 
 // macOS Carbon virtual keycodes & CGEventFlags
 const VK_ANSI_A: u16 = 0x00;
@@ -169,6 +175,7 @@ impl Drop for ClipboardGuard {
 pub struct MacOsWeChatBackend {
     notifications_enabled: bool,
     input_lock: Mutex<()>,
+    last_launch_attempt: Mutex<Option<Instant>>,
 }
 
 impl MacOsWeChatBackend {
@@ -176,7 +183,12 @@ impl MacOsWeChatBackend {
         Self {
             notifications_enabled,
             input_lock: Mutex::new(()),
+            last_launch_attempt: Mutex::new(None),
         }
+    }
+
+    fn is_wechat_bundle_installed() -> bool {
+        Path::new(WECHAT_APP_BUNDLE_PATH).exists()
     }
 
     fn capture_window_ocr(
@@ -322,6 +334,7 @@ impl WeChatDesktopBackend for MacOsWeChatBackend {
             accessibility_granted: c.accessibility_granted != 0,
             screen_recording_granted: c.screen_recording_granted != 0,
             screen_locked: c.screen_locked != 0,
+            wechat_installed: Self::is_wechat_bundle_installed(),
             wechat_running: c.wechat_running != 0,
             wechat_pid: if c.wechat_pid > 0 {
                 Some(c.wechat_pid)
@@ -345,6 +358,62 @@ impl WeChatDesktopBackend for MacOsWeChatBackend {
                 None
             },
             wechat_window_count: c.wechat_window_count,
+        }
+    }
+
+    fn ensure_background_launched(&self) -> Result<DesktopReadiness, DesktopError> {
+        let initial = self.inspect_readiness();
+        if initial.screen_locked {
+            return Err(DesktopError::ScreenLocked);
+        }
+        if initial.wechat_running {
+            return Ok(initial);
+        }
+        if !initial.wechat_installed {
+            return Err(DesktopError::WeChatNotRunning);
+        }
+
+        // Guard against rapid relaunch loops if WeChat fails to start.
+        {
+            let mut last = self
+                .last_launch_attempt
+                .lock()
+                .map_err(|_| DesktopError::InputFailed("launch mutex poisoned".into()))?;
+            if let Some(prev) = *last
+                && prev.elapsed() < AUTO_LAUNCH_COOLDOWN
+            {
+                return Ok(self.inspect_readiness());
+            }
+            *last = Some(Instant::now());
+        }
+
+        // Official macOS background launch (`-g` never brings WeChat to the foreground).
+        let status = Command::new("open")
+            .args(["-g", "-a", "WeChat"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| {
+                DesktopError::InputFailed(format!("failed to invoke `open -g -a WeChat`: {e}"))
+            })?;
+
+        if !status.success() {
+            return Err(DesktopError::InputFailed(format!(
+                "`open -g -a WeChat` exited with status {status}"
+            )));
+        }
+
+        let deadline = Instant::now() + AUTO_LAUNCH_WAIT_TIMEOUT;
+        loop {
+            let cur = self.inspect_readiness();
+            if cur.wechat_running && (cur.main_window_id.is_some() || cur.login_required) {
+                return Ok(cur);
+            }
+            if Instant::now() >= deadline {
+                return Ok(cur);
+            }
+            std::thread::sleep(AUTO_LAUNCH_POLL_STEP);
         }
     }
 
