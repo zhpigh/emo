@@ -41,6 +41,7 @@ EXIT_INVARIANT=4
 
 BIN_DIR=""
 KEEP=0
+SELF_TEST=0
 
 usage() {
     cat <<'EOF'
@@ -49,6 +50,8 @@ Usage: scripts/dev/verify-collaboration.sh [options]
 Options:
   --bin-dir DIR   Directory containing emo, emo-mcp, and emo-daemon
   --keep          Keep the temporary EMO_HOME after the run
+  --self-test     Run the offline permission-mode self-test only: it needs no
+                  daemon, no binary, and no network access
   -h, --help      Show this help
 EOF
 }
@@ -64,6 +67,10 @@ while [ $# -gt 0 ]; do
             KEEP=1
             shift
             ;;
+        --self-test)
+            SELF_TEST=1
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -74,6 +81,67 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+# The offline self-test. It proves that the permission-mode assertions this
+# script makes are real assertions on the platform the script runs on, rather
+# than a comparison that happens to hold everywhere.
+#
+# The mode check is the one that needs this: `stat -f` means "file mode" on
+# BSD and "file system" on GNU coreutils, where it prints a filesystem
+# snapshot to stdout and exits non-zero. A `stat -f ... || stat -c ...`
+# fallback therefore captures the snapshot *and* the fallback's output, and
+# the comparison against "700" fails on every Linux run for a reason that has
+# nothing to do with the daemon. `file_mode` dispatches on the platform
+# instead.
+#
+# The negative control matters as much as the positive case: a check that
+# always fails would also "pass" a run that never got as far as the daemon.
+# The control makes the mode wrong on purpose and requires the assertion to
+# name the real mode, so a check that silently stopped comparing would be
+# caught here.
+if [ "$SELF_TEST" -eq 1 ]; then
+    self_test_dir=$(mktemp -d "${TMPDIR:-/tmp}/emo-collab-selftest.XXXXXX")
+    trap 'rm -rf "$self_test_dir"' EXIT
+    chmod 700 "$self_test_dir"
+
+    self_mode=$(file_mode "$self_test_dir")
+    if [ "$self_mode" != "700" ]; then
+        die "$EXIT_INVARIANT" "the self-test directory is $self_mode, expected 700"
+    fi
+    printf '[%s] self-test mode_700 value=%s exit=0\n' "$(timestamp_utc)" "$self_mode"
+
+    # The negative control: the mode is wrong, and the assertion has to say
+    # so with the real mode in the message.
+    chmod 755 "$self_test_dir"
+    self_bad_mode=$(file_mode "$self_test_dir")
+    if [ "$self_bad_mode" = "700" ]; then
+        die "$EXIT_INVARIANT" "the self-test negative control reported 700 for a 755 directory"
+    fi
+    if [ "$self_bad_mode" != "755" ]; then
+        die "$EXIT_INVARIANT" "the self-test negative control reported $self_bad_mode, expected 755"
+    fi
+    printf '[%s] self-test mode_755 value=%s exit=0\n' "$(timestamp_utc)" "$self_bad_mode"
+
+    # The file-mode case the credential assertion uses.
+    self_file="$self_test_dir/owner-credential"
+    printf 'secret\n' >"$self_file"
+    chmod 600 "$self_file"
+    self_file_mode=$(file_mode "$self_file")
+    if [ "$self_file_mode" != "600" ]; then
+        die "$EXIT_INVARIANT" "the self-test credential file is $self_file_mode, expected 600"
+    fi
+    printf '[%s] self-test file_600 value=%s exit=0\n' "$(timestamp_utc)" "$self_file_mode"
+
+    chmod 644 "$self_file"
+    self_bad_file_mode=$(file_mode "$self_file")
+    if [ "$self_bad_file_mode" != "644" ]; then
+        die "$EXIT_INVARIANT" "the self-test negative control reported $self_bad_file_mode, expected 644"
+    fi
+    printf '[%s] self-test file_644 value=%s exit=0\n' "$(timestamp_utc)" "$self_bad_file_mode"
+
+    printf '[%s] result status=pass self-test=permissions\n' "$(timestamp_utc)"
+    exit 0
+fi
 
 # Resolve the daemon binary, then the MCP binary the status check uses. The
 # default search order is target/release, then target/debug, then PATH.
@@ -141,7 +209,13 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 [ -d "$COLLAB_DIR" ] || die "$EXIT_INVARIANT" "the daemon did not create its collaboration directory"
-MODE=$(stat -f '%Lp' "$COLLAB_DIR" 2>/dev/null || stat -c '%a' "$COLLAB_DIR")
+# `file_mode` dispatches on the platform. A bare `stat -f ... || stat -c ...`
+# fallback does not: GNU's `stat -f` is `--file-system`, so it prints a
+# filesystem snapshot to stdout and exits non-zero, and the command
+# substitution captures that snapshot *and* the fallback's output. The mode
+# would then be a hundred bytes of noise followed by the real value, and the
+# comparison below would always fail.
+MODE=$(file_mode "$COLLAB_DIR")
 [ "$MODE" = "700" ] || die "$EXIT_INVARIANT" "the collaboration directory is $MODE, expected 700"
 evidence "credentials" "dir_mode=$MODE"
 
@@ -211,8 +285,7 @@ drive() {
 OWNER_CREDENTIAL_FILE="$COLLAB_DIR/actor-actor-owner"
 [ -f "$OWNER_CREDENTIAL_FILE" ] \
     || die "$EXIT_INVARIANT" "the daemon did not write the owner credential"
-OWNER_MODE=$(stat -f '%Lp' "$OWNER_CREDENTIAL_FILE" 2>/dev/null \
-    || stat -c '%a' "$OWNER_CREDENTIAL_FILE")
+OWNER_MODE=$(file_mode "$OWNER_CREDENTIAL_FILE")
 [ "$OWNER_MODE" = "600" ] \
     || die "$EXIT_INVARIANT" "the owner credential is $OWNER_MODE, expected 600"
 
