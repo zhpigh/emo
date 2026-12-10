@@ -213,6 +213,42 @@ fn initialize_result() -> Value {
     })
 }
 
+/// Read a collaboration credential from the local daemon run directory.
+///
+/// The credential file lives in a `0700` directory and is `0600`. This reader
+/// only accepts a path inside the daemon run directory, so a Harness cannot
+/// point the tool at an arbitrary file and have its contents sent to the
+/// daemon. The credential value is never returned, echoed, or logged.
+fn read_collaboration_credential(path: &str) -> Result<String, ToolError> {
+    let requested = std::path::Path::new(path);
+    let root = collaboration_credential_root()?;
+    let resolved = requested
+        .canonicalize()
+        .map_err(|_| ToolError::new("invalid_input", "the credential path does not exist"))?;
+    let root = root
+        .canonicalize()
+        .map_err(|_| ToolError::new("invalid_input", "the daemon run directory does not exist"))?;
+    if !resolved.starts_with(&root) {
+        return Err(ToolError::new(
+            "invalid_input",
+            "the credential path must be inside the daemon run directory",
+        ));
+    }
+    let raw = std::fs::read_to_string(&resolved)
+        .map_err(|_| ToolError::new("invalid_input", "the credential file could not be read"))?;
+    Ok(raw.trim().to_owned())
+}
+
+/// The daemon run directory that holds collaboration credentials.
+fn collaboration_credential_root() -> Result<std::path::PathBuf, ToolError> {
+    let home = std::env::var_os("EMO_HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| {
+            ToolError::new("invalid_input", "collaboration requires a local emo home")
+        })?;
+    Ok(home.join("run").join("collab"))
+}
+
 pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -388,6 +424,18 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "collab_sessions",
+            "description": "Read the metadata of the Stage 2 collaboration sessions the caller may observe. A session carries identifiers, state, revision, and timestamps only: no message body, no credential, and no attachment content is ever returned. The acting identity is bound to the connection by the credential the caller presents, so this tool cannot read a session the caller may not see.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "credential_path": { "type": "string", "description": "Path to the private collaboration credential file in the local run directory. The credential itself is never returned and never logged." }
+                },
+                "required": ["credential_path"],
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -458,6 +506,16 @@ async fn call_tool(client: &IpcClient, params: Option<&Value>) -> Result<String,
             let app = Application::with_client(client_for(client), Operation::ChannelsList);
             let channels = app.channels().await?;
             json!({ "channels": channels })
+        }
+        "collab_sessions" => {
+            // The credential identifies the acting actor to the daemon. It is
+            // read from a private local file and never returned, echoed, or
+            // logged.
+            let credential_path = required_string(&arguments, "credential_path")?;
+            let credential = read_collaboration_credential(&credential_path)?;
+            let app = Application::with_client(client_for(client), Operation::ChannelsList);
+            let sessions = app.collab_sessions(&credential).await?;
+            json!({ "sessions": sessions })
         }
         "list_connections" => {
             let response = client
