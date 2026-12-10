@@ -2057,20 +2057,22 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
     const cap = el("div", "apr-sheet-cap");
     cap.appendChild(el("span", "apr-dot"));
     const drafter = m.requested_by || "AI";
-    cap.appendChild(el("span", "", drafter + " 起草了回复，确认后发送"));
+    cap.appendChild(el("span", "", m.plugin_action
+      ? drafter + " 请求执行 " + m.plugin_action + "，确认后执行"
+      : drafter + " 起草了回复，确认后发送"));
     info.appendChild(cap);
 
     info.appendChild(el("div", "apr-sheet-text", item.preview || "(内容预览已隐藏)"));
     sheet.appendChild(info);
 
     const btns = el("div", "apr-sheet-acts");
-    const okBtn = el("button", "pill-send", "发送");
+    const okBtn = el("button", "pill-send", m.plugin_action ? "执行" : "发送");
     okBtn.onclick = async () => {
       try {
         await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", {
           expected_body_sha256: m.body_sha256
         });
-        showToast("已确认发送");
+        showToast(m.plugin_action ? ("已确认并执行 " + m.plugin_action) : "已确认发送");
         await refresh();
       } catch (e) { showToast("发送失败: " + e.message, true); }
     };
@@ -2558,8 +2560,8 @@ function renderApprovalsWorkspace(root) {
     const lhs = el("div", "row-inline");
     lhs.appendChild(makeAvatar(title, m.channel + ":" + m.target, m.channel, chName, "sm"));
     const meta = el("div", "");
-    meta.appendChild(el("div", "hdr-name", title));
-    meta.appendChild(el("div", "muted", chName + " · " + m.requested_by + " 起草"));
+    meta.appendChild(el("div", "hdr-name", m.plugin_action ? (title + " · " + m.plugin_action) : title));
+    meta.appendChild(el("div", "muted", chName + " · " + (m.plugin_action ? (m.requested_by + " 请求执行动作") : (m.requested_by + " 起草"))));
     lhs.appendChild(meta);
     top.appendChild(lhs);
     top.appendChild(el("span", "chip" + (m.state === "pending" ? " warn" : (m.state === "approved" ? " ok" : "")), m.state === "pending" ? "待确认" : m.state));
@@ -2573,11 +2575,11 @@ function renderApprovalsWorkspace(root) {
     if (m.state === "pending") {
       const acts = el("div", "row-inline");
       acts.style.marginTop = "10px";
-      const okB = el("button", "pill-send", "发送");
+      const okB = el("button", "pill-send", m.plugin_action ? "执行" : "发送");
       okB.onclick = async () => {
         try {
           await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", { expected_body_sha256: m.body_sha256 });
-          showToast("已确认发送");
+          showToast(m.plugin_action ? ("已确认并执行 " + m.plugin_action) : "已确认发送");
           await refresh();
         } catch (e) { showToast(e.message, true); }
       };
@@ -2622,12 +2624,48 @@ function renderGoalsWorkspace(root) {
   const dInp = el("input", "inp"); dInp.placeholder = "目标描述";
   const cInp = el("input", "inp"); cInp.placeholder = "渠道（可选）";
   const tInp = el("input", "inp"); tInp.placeholder = "目标会话（可选）";
-  for (const [l, n] of [["描述", dInp], ["渠道", cInp], ["目标会话", tInp]]) {
+  const aSel = el("select", "sel");
+  const aNone = el("option", "", "无扩展动作（仅消息 / 计算）");
+  aNone.value = "";
+  aSel.appendChild(aNone);
+  for (const pl of (latestState.plugins || [])) {
+    for (const act of (pl.actions || [])) {
+      const opt = el("option", "", pl.channel_id + " · " + act.name + (act.requires_approval ? "（需确认）" : ""));
+      opt.value = pl.channel_id + ":" + act.name;
+      aSel.appendChild(opt);
+    }
+  }
+  const apInp = el("input", "inp mono");
+  apInp.placeholder = '{"message":"hello"}';
+  for (const [l, n] of [
+    ["描述", dInp],
+    ["渠道", cInp],
+    ["目标会话", tInp],
+    ["Plugin Extension Action", aSel],
+    ["Action Params JSON", apInp]
+  ]) {
     const f = el("label", "fld"); f.appendChild(el("span", "", l)); f.appendChild(n); fg.appendChild(f);
   }
   cNew.appendChild(fg);
   const sTxt = el("textarea", "txt mono");
   sTxt.value = '[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"Analyze context"}]';
+  aSel.onchange = () => {
+    if (!aSel.value) return;
+    const [ch, actName] = aSel.value.split(":");
+    if (!cInp.value.trim()) cInp.value = ch;
+    let paramsObj = {};
+    if (apInp.value.trim()) {
+      try { paramsObj = JSON.parse(apInp.value); } catch (_) {}
+    }
+    try {
+      const arr = JSON.parse(sTxt.value);
+      if (Array.isArray(arr) && arr.length > 0) {
+        arr[0].plugin_action = actName;
+        arr[0].action_params = paramsObj;
+        sTxt.value = JSON.stringify(arr, null, 2);
+      }
+    } catch (_) {}
+  };
   cNew.appendChild(sTxt);
   const gBtn = el("button", "btn primary", "创建并派发");
   gBtn.style.marginTop = "10px";
@@ -2635,6 +2673,15 @@ function renderGoalsWorkspace(root) {
     let steps;
     try { steps = JSON.parse(sTxt.value); }
     catch (e) { showToast("步骤 JSON 格式有误: " + e.message, true); return; }
+    if (aSel.value && Array.isArray(steps) && steps.length > 0 && !steps[0].plugin_action) {
+      const [ch, actName] = aSel.value.split(":");
+      if (!cInp.value.trim()) cInp.value = ch;
+      steps[0].plugin_action = actName;
+      if (apInp.value.trim()) {
+        try { steps[0].action_params = JSON.parse(apInp.value); }
+        catch (e) { showToast("动作参数 JSON 格式有误: " + e.message, true); return; }
+      }
+    }
     try {
       await api("/api/goals", "POST", {
         description: dInp.value.trim(),
@@ -2660,7 +2707,10 @@ function renderGoalsWorkspace(root) {
     card.appendChild(el("div", "muted", (g.channel ? channelDisplayName(g.channel) + " · " + (g.target || "*") : "通用") + " · 派发 " + g.total_dispatches + " 次"));
     for (const st of (g.steps || [])) {
       const sl = el("div", "step-line " + st.state);
-      sl.textContent = st.step_id + " · " + st.state + (st.assigned_actor_id ? " · " + st.assigned_actor_id : "");
+      sl.textContent = st.step_id
+        + " · " + st.state
+        + (st.assigned_actor_id ? " · " + st.assigned_actor_id : "")
+        + (st.plugin_action ? " · " + st.plugin_action : "");
       card.appendChild(sl);
     }
     if (g.state === "pending" || g.state === "running" || g.state === "awaiting_approval") {
@@ -2725,10 +2775,15 @@ function renderChannelsWorkspace(root) {
   const ws = el("div", "workspace-scroll");
   const inner = el("div", "ws-inner");
 
-  // Clean Apple Settings-style System Info Card (Daemon PID, RSS, Loopback, Zero Disk Storage)
+  // Clean Apple Settings-style System Info & RSI Runtime Health Card
   const d = latestState.daemon || {};
+  const rsi = latestState.rsi || {};
+  const zeroOk = rsi.zero_disk_body_ok !== false;
   const sysCard = el("div", "ws-card");
-  sysCard.appendChild(el("h3", "insp-title", "本地运行状态 · System Info"));
+  const sysHead = el("div", "row-between");
+  sysHead.appendChild(el("h3", "insp-title", "本地运行状态 · System Info · RSI Runtime Health"));
+  sysHead.appendChild(el("span", "chip" + (zeroOk ? " ok" : " warn"), zeroOk ? "0 磁盘正文 · 已验证" : "磁盘正文告警"));
+  sysCard.appendChild(sysHead);
   const grid = el("div", "sys-grid");
 
   const kv1 = el("div", "sys-kv");
@@ -2740,9 +2795,20 @@ function renderChannelsWorkspace(root) {
   grid.appendChild(kv1);
 
   const kv2 = el("div", "sys-kv");
-  kv2.appendChild(el("div", "sys-k", "内存占用"));
-  kv2.appendChild(el("div", "sys-v", d.rss_kb ? (d.rss_kb / 1024).toFixed(1) + " MiB" : "—"));
+  kv2.appendChild(el("div", "sys-k", "内存占用 (RSS)"));
+  const rssVal = typeof rsi.daemon_rss_mib === "number"
+    ? rsi.daemon_rss_mib.toFixed(1) + " MiB / ≤ " + ((rsi.budgets && rsi.budgets.rss_mib) || 32) + " MiB"
+    : (d.rss_kb ? (d.rss_kb / 1024).toFixed(1) + " MiB" : "—");
+  kv2.appendChild(el("div", "sys-v", rssVal));
   grid.appendChild(kv2);
+
+  const kvBin = el("div", "sys-kv");
+  kvBin.appendChild(el("div", "sys-k", "核心二进制体积"));
+  const binVal = typeof rsi.binary_mib === "number"
+    ? rsi.binary_mib.toFixed(2) + " MiB / ≤ " + ((rsi.budgets && rsi.budgets.binary_mib) || 6) + " MiB"
+    : "—";
+  kvBin.appendChild(el("div", "sys-v", binVal));
+  grid.appendChild(kvBin);
 
   const kv3 = el("div", "sys-kv");
   kv3.appendChild(el("div", "sys-k", "监听范围"));
@@ -2750,8 +2816,8 @@ function renderChannelsWorkspace(root) {
   grid.appendChild(kv3);
 
   const kv4 = el("div", "sys-kv");
-  kv4.appendChild(el("div", "sys-k", "消息存储"));
-  kv4.appendChild(el("div", "sys-v", "0 磁盘正文（纯内存）"));
+  kv4.appendChild(el("div", "sys-k", "磁盘消息正文列"));
+  kv4.appendChild(el("div", "sys-v", String(rsi.disk_body_columns || 0) + (zeroOk ? "（纯内存零落盘）" : "（异常）")));
   grid.appendChild(kv4);
 
   sysCard.appendChild(grid);

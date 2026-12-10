@@ -67,6 +67,7 @@ impl ApprovalEngine {
             body_bytes,
             reply_to,
             session_id,
+            plugin_action: None,
             requested_by: requested_by.to_string(),
             state: ApprovalState::Pending,
             created_at_ms: now_ms,
@@ -81,6 +82,67 @@ impl ApprovalEngine {
             StoredApproval {
                 meta: meta.clone(),
                 body: Some(Zeroizing::new(text)),
+            },
+        );
+        self.order.push(approval_id);
+        self.evict_old();
+        Ok(meta)
+    }
+
+    /// Stages a single-use approval for a privileged plugin extension action
+    /// (`requires_approval == true`). The serialized JSON params stay strictly
+    /// in RAM (`Zeroizing<String>`), bound by SHA-256 + TTL + channel + action name.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_plugin_action(
+        &mut self,
+        channel: &str,
+        target: &str,
+        plugin_action: &str,
+        params_json: String,
+        session_id: Option<String>,
+        requested_by: &str,
+        ttl_ms: Option<u64>,
+        now_ms: i64,
+    ) -> Result<ApprovalMetadata, CoreError> {
+        let channel = canonical_target(channel)?;
+        let target = canonical_target(target)?;
+        emo_proto::validate_action_name("plugin_action", plugin_action)
+            .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        let canonical_params = if params_json.trim().is_empty() {
+            "{}".to_string()
+        } else {
+            params_json
+        };
+        let ttl = ttl_ms
+            .unwrap_or(DEFAULT_APPROVAL_TTL_MS)
+            .clamp(1_000, MAX_APPROVAL_TTL_MS) as i64;
+        let approval_id = format!("apr_{}", generate_hex_token(16));
+        let body_sha256 = sha256_hex(canonical_params.as_bytes());
+        let body_bytes = canonical_params.len();
+
+        let meta = ApprovalMetadata {
+            approval_id: approval_id.clone(),
+            channel,
+            target,
+            body_sha256,
+            body_bytes,
+            reply_to: None,
+            session_id,
+            plugin_action: Some(plugin_action.to_string()),
+            requested_by: requested_by.to_string(),
+            state: ApprovalState::Pending,
+            created_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(ttl),
+            decided_at_ms: None,
+            decided_by: None,
+            sent_message_id: None,
+        };
+
+        self.records.insert(
+            approval_id.clone(),
+            StoredApproval {
+                meta: meta.clone(),
+                body: Some(Zeroizing::new(canonical_params)),
             },
         );
         self.order.push(approval_id);

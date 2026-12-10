@@ -283,6 +283,8 @@ pub enum IpcCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outbound_text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        action_params: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         approval_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error_code: Option<String>,

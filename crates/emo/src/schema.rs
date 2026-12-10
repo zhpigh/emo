@@ -30,7 +30,8 @@ pub fn build_schema() -> Value {
             "send_safe_stdin": "printf '%s' 'Draft reply' | emo send --channel loopback --to conv_1 --text-stdin",
             "skill": "emo skill",
             "schema": "emo schema",
-            "setup": "emo setup [--dry-run] [--home-dir <path>]"
+            "setup": "emo setup [--dry-run] [--home-dir <path>]",
+            "rsi_bench": "emo rsi bench [--budget-binary-mib <f64>] [--budget-startup-ms <f64>] [--budget-rss-mib <f64>] [--budget-batch-ms <f64>]"
         },
         "batch": {
             "command": "emo batch [--file <path>] [--actor <id>] [--continue-on-error]",
@@ -529,6 +530,7 @@ fn ipc_management_and_stage3_schemas() -> Value {
                 "status": { "type": "string", "enum": ["completed", "failed"], "required": true },
                 "output": { "type": "string", "optional": true },
                 "outbound_text": { "type": "string", "optional": true },
+                "action_params": { "type": "object", "optional": true },
                 "approval_id": { "type": "string", "optional": true },
                 "error_code": { "type": "string", "optional": true }
             }

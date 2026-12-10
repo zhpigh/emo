@@ -26,7 +26,7 @@ pub use ipc::{IpcCommand, IpcRequest, IpcResponse};
 pub use plugin::{
     AuthChallengeKind, AuthFieldSpec, HostToPlugin, PluginActionSpec, PluginContact,
     PluginContactKind, PluginConversation, PluginConversationKind, PluginInfo, PluginManifest,
-    PluginSecretStatus, PluginToHost,
+    PluginSecretStatus, PluginToHost, validate_action_name,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

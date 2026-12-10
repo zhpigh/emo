@@ -22,6 +22,8 @@ pub struct ApprovalMetadata {
     pub reply_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_action: Option<String>,
     pub requested_by: String,
     pub state: ApprovalState,
     pub created_at_ms: i64,

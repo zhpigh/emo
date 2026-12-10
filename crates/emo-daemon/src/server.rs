@@ -85,6 +85,35 @@ fn persist_dispatch_outcome(
             }
         }
     }
+    for step in &outcome.dispatched_steps {
+        // HARD INVARIANT: every Stage 3 step dispatched onto a `(channel, conversation_id)`
+        // MUST immediately surface in the Stage 2 managed roster with its source channel badge
+        // and active AI actor — even when reusing an existing session or retrying.
+        if let (Some(ch), Some(tgt), Some(actor_id)) = (
+            step.selected_channel.as_deref(),
+            step.selected_target.as_deref(),
+            step.assigned_actor_id.as_deref(),
+        ) && !actor_id.eq_ignore_ascii_case("human")
+        {
+            let display_name = channels
+                .iter()
+                .find(|c| c.channel_id == ch)
+                .map(|c| c.display_name.as_str())
+                .unwrap_or(ch);
+            if let Ok(entry) = roster.surface_ai_takeover(
+                ch,
+                display_name,
+                tgt,
+                None,
+                None,
+                None,
+                actor_id,
+                now_ms,
+            ) {
+                let _ = store.upsert_roster_entry(&entry);
+            }
+        }
+    }
     for handoff in &outcome.recorded_handoffs {
         let _ = store.record_handoff(handoff);
     }
@@ -765,6 +794,60 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     Err(err) => return IpcResponse::err(req_id, err.code(), err.to_string()),
                 }
             };
+
+            if let Some(action_name) = consumed.meta.plugin_action.clone() {
+                let params: serde_json::Value =
+                    serde_json::from_str(&consumed.body).unwrap_or_else(|_| json!({}));
+                match rt
+                    .plugins
+                    .invoke_plugin_action(&consumed.meta.channel, &action_name, params, true, true)
+                    .await
+                {
+                    Ok(action_data) => {
+                        let channels = rt.plugins.list_channels().await.unwrap_or_default();
+                        let now_ms = now_unix_ms();
+                        let action_ref = format!("act_{}", generate_hex_token(8));
+                        let mut guard = rt.core.lock().expect("core lock poisoned");
+                        let updated_meta = guard
+                            .approvals
+                            .record_sent_ref(&approval_id, action_ref.clone())
+                            .unwrap_or(consumed.meta);
+                        let _ = guard.store.upsert_approval(&updated_meta);
+                        let goal_closure = {
+                            let CoreState {
+                                dispatch, collab, ..
+                            } = &mut *guard;
+                            dispatch.on_approval_resolved(
+                                &approval_id,
+                                true,
+                                &channels,
+                                collab,
+                                now_ms,
+                            )
+                        };
+                        if let Some(ref outcome) = goal_closure {
+                            let CoreState { store, roster, .. } = &mut *guard;
+                            persist_dispatch_outcome(store, roster, &channels, outcome, now_ms);
+                        }
+                        return IpcResponse::ok(
+                            req_id,
+                            json!({
+                                "sent": false,
+                                "action_executed": true,
+                                "plugin_action": action_name,
+                                "action_ref": action_ref,
+                                "action_data": action_data,
+                                "timestamp_ms": now_ms,
+                                "approval": updated_meta,
+                                "goal_updated": goal_closure.map(|o| o.goal)
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        return IpcResponse::err(req_id, "action_failed", err.to_string());
+                    }
+                }
+            }
 
             let send_res = rt
                 .plugins
@@ -1657,10 +1740,39 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
             status,
             output,
             outbound_text,
+            action_params,
             approval_id,
             error_code,
         } => {
             let channels = rt.plugins.list_channels().await.unwrap_or_default();
+            let step_action_ctx = {
+                let guard = rt.core.lock().expect("core lock poisoned");
+                guard.dispatch.get_step_action_context(&goal_id, &step_id)
+            };
+            let mut action_requires_approval = false;
+            if status == emo_proto::ReceiptStatus::Completed
+                && let Some((sel_ch, Some(action_name))) = step_action_ctx
+            {
+                let ch_name = sel_ch.as_deref().unwrap_or("");
+                let declared = rt
+                    .plugins
+                    .list_plugin_actions(sel_ch.as_deref())
+                    .await
+                    .unwrap_or_default();
+                let Some((_, spec)) = declared
+                    .into_iter()
+                    .find(|(ch, spec)| ch == ch_name && spec.name == action_name)
+                else {
+                    return IpcResponse::err(
+                        req_id,
+                        "not_found",
+                        format!(
+                            "plugin `{ch_name}` does not declare extension action `{action_name}`"
+                        ),
+                    );
+                };
+                action_requires_approval = spec.requires_approval;
+            }
             let now_ms = now_unix_ms();
             let mut guard = rt.core.lock().expect("core lock poisoned");
             let timed_out = guard.dispatch.check_timeouts(now_ms);
@@ -1681,6 +1793,8 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     status,
                     output,
                     outbound_text,
+                    action_params,
+                    action_requires_approval,
                     approval_id,
                     error_code,
                     &channels,

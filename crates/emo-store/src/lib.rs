@@ -47,6 +47,7 @@ pub const APPROVAL_FACT_COLUMNS: &[&str] = &[
     "body_sha256",
     "body_bytes",
     "session_id",
+    "plugin_action",
     "requested_by",
     "state",
     "created_at_ms",
@@ -111,6 +112,7 @@ pub const GOAL_STEP_FACT_COLUMNS: &[&str] = &[
     "required_capabilities",
     "depends_on",
     "outbound_delivery",
+    "plugin_action",
     "assigned_actor_id",
     "selected_channel",
     "selected_target",
@@ -182,6 +184,7 @@ CREATE TABLE IF NOT EXISTS approval_facts (
     body_sha256 TEXT NOT NULL,
     body_bytes INTEGER NOT NULL,
     session_id TEXT,
+    plugin_action TEXT,
     requested_by TEXT NOT NULL,
     state TEXT NOT NULL,
     created_at_ms INTEGER NOT NULL,
@@ -242,6 +245,7 @@ CREATE TABLE IF NOT EXISTS goal_step_facts (
     required_capabilities TEXT NOT NULL,
     depends_on TEXT NOT NULL,
     outbound_delivery INTEGER NOT NULL,
+    plugin_action TEXT,
     assigned_actor_id TEXT,
     selected_channel TEXT,
     selected_target TEXT,
@@ -334,6 +338,15 @@ impl FactStore {
         }
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        // Forward-compatible additive metadata column migrations for pre-existing facts.db files.
+        let _ = conn.execute(
+            "ALTER TABLE approval_facts ADD COLUMN plugin_action TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE goal_step_facts ADD COLUMN plugin_action TEXT",
+            [],
+        );
         Ok(Self { conn })
     }
 
@@ -410,9 +423,9 @@ impl FactStore {
     pub fn upsert_approval(&self, meta: &ApprovalMetadata) -> StoreResult<()> {
         self.conn.execute(
             "INSERT INTO approval_facts
-             (approval_id, channel, target, body_sha256, body_bytes, session_id, requested_by,
-              state, created_at_ms, expires_at_ms, decided_at_ms, decided_by, sent_message_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             (approval_id, channel, target, body_sha256, body_bytes, session_id, plugin_action,
+              requested_by, state, created_at_ms, expires_at_ms, decided_at_ms, decided_by, sent_message_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(approval_id) DO UPDATE SET
               state = excluded.state,
               decided_at_ms = excluded.decided_at_ms,
@@ -425,6 +438,7 @@ impl FactStore {
                 meta.body_sha256,
                 meta.body_bytes as i64,
                 meta.session_id,
+                meta.plugin_action,
                 meta.requested_by,
                 approval_state_str(meta.state),
                 meta.created_at_ms,
@@ -536,12 +550,13 @@ impl FactStore {
         self.conn.execute(
             "INSERT INTO goal_step_facts
              (goal_id, step_id, state, required_capabilities, depends_on, outbound_delivery,
-              assigned_actor_id, selected_channel, selected_target, session_id, handoff_id,
-              approval_id, input_sha256, input_bytes, attempts, max_retries,
+              plugin_action, assigned_actor_id, selected_channel, selected_target, session_id,
+              handoff_id, approval_id, input_sha256, input_bytes, attempts, max_retries,
               dispatched_at_ms, completed_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT(goal_id, step_id) DO UPDATE SET
               state = excluded.state,
+              plugin_action = excluded.plugin_action,
               assigned_actor_id = excluded.assigned_actor_id,
               selected_channel = excluded.selected_channel,
               selected_target = excluded.selected_target,
@@ -558,6 +573,7 @@ impl FactStore {
                 caps_csv,
                 deps_csv,
                 i64::from(step.outbound_delivery),
+                step.plugin_action,
                 step.assigned_actor_id,
                 step.selected_channel,
                 step.selected_target,
