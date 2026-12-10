@@ -1,17 +1,27 @@
-//! Priority 1 zero-relogin local `Slack.app` desktop detection & background adapter seam.
+//! Priority 1 zero-relogin local `Slack.app` desktop detection & zero-focus background reader.
 //!
-//! Strictly in-memory with zero focus stealing and zero disk persistence.
+//! On macOS, uses native CoreGraphics (`CGWindowListCopyWindowInfo` / `CGWindowListCreateImage`)
+//! with ScreenCaptureKit (`SCScreenshotManager`) fallback + on-device Apple Vision OCR
+//! (`VNRecognizeTextRequest`) strictly in memory:
+//! - ZERO foreground focus stealing (NEVER activates or raises Slack.app).
+//! - ZERO message bodies or screenshots written to disk or logged.
+//! - Deterministic opaque `sl_conv_<16hex>` / `sl_contact_<16hex>` identifiers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(target_os = "macos")]
+use std::ffi::{CStr, c_char};
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use emo_proto::{
-    Envelope, MessageKind, MessageView, PluginContact, PluginConversation, PluginConversationKind,
+    Envelope, MessageKind, MessageView, PluginContact, PluginContactKind, PluginConversation,
+    PluginConversationKind,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 #[cfg(target_os = "macos")]
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -19,6 +29,108 @@ use tokio::sync::Mutex;
 use crate::protocol::{CHANNEL_ID, hash_sender, now_unix_ms};
 
 pub const ENV_AUTO_LAUNCH: &str = "EMO_SLACK_AUTO_LAUNCH";
+const ICON_RAIL_MAX_X: f64 = 0.048;
+const DEFAULT_DIVIDER_X: f64 = 0.200;
+const SIDEBAR_MIN_Y: f64 = 0.105;
+const SIDEBAR_MAX_Y: f64 = 0.960;
+const HEADER_MIN_Y: f64 = 0.040;
+const HEADER_MAX_Y: f64 = 0.100;
+const STREAM_MIN_Y: f64 = 0.145;
+const DEFAULT_COMPOSER_TOP_Y: f64 = 0.835;
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+struct EmoSlackReadinessC {
+    accessibility_granted: i32,
+    screen_recording_granted: i32,
+    screen_locked: i32,
+    app_running: i32,
+    app_pid: i32,
+    is_focused: i32,
+    main_window_id: u32,
+    main_w: f64,
+    main_h: f64,
+    looks_like_login_window: i32,
+    window_count: i32,
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn emo_slack_inspect_readiness(out: *mut EmoSlackReadinessC);
+    fn emo_slack_capture_and_ocr(
+        window_id: u32,
+        fast_mode: i32,
+        out_json: *mut *mut c_char,
+        out_capture_ms: *mut f64,
+        out_ocr_ms: *mut f64,
+        out_width: *mut i32,
+        out_height: *mut i32,
+        out_used_sck: *mut i32,
+    ) -> i32;
+    fn emo_slack_free_string(ptr: *mut c_char);
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DesktopReadiness {
+    pub platform: &'static str,
+    pub accessibility_granted: bool,
+    pub screen_recording_granted: bool,
+    pub screen_locked: bool,
+    pub app_running: bool,
+    pub app_pid: Option<i32>,
+    pub is_focused: bool,
+    pub main_window_id: Option<u32>,
+    pub window_width: f64,
+    pub window_height: f64,
+    pub login_required: bool,
+    pub window_count: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OcrBox {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    #[serde(default)]
+    pub confidence: f32,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Default, Deserialize)]
+struct RawOcrPayload {
+    #[serde(default)]
+    boxes: Vec<OcrBox>,
+}
+
+#[derive(Clone, Default)]
+pub struct DesktopSnapshot {
+    pub width: i32,
+    pub height: i32,
+    pub capture_ms: f64,
+    pub ocr_ms: f64,
+    pub used_sck: bool,
+    pub is_focused: bool,
+    pub boxes: Vec<OcrBox>,
+}
+
+#[derive(Clone)]
+pub struct ParsedSlackMessage {
+    pub message_id: String,
+    pub sender: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Default)]
+pub struct ParsedSlackWindow {
+    pub login_screen_detected: bool,
+    pub conversations: Vec<PluginConversation>,
+    pub contacts: Vec<PluginContact>,
+    pub active_header: Option<String>,
+    pub active_messages: Vec<ParsedSlackMessage>,
+}
 
 pub fn silent_launch_args(app_name: &str) -> [&str; 3] {
     ["-g", "-a", app_name]
@@ -85,6 +197,82 @@ async fn silent_background_launch(app_name: &str) -> bool {
     is_macos_process_running(app_name).await
 }
 
+pub fn inspect_desktop_readiness() -> DesktopReadiness {
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = EmoSlackReadinessC::default();
+        unsafe { emo_slack_inspect_readiness(&mut c) };
+        DesktopReadiness {
+            platform: "macos",
+            accessibility_granted: c.accessibility_granted != 0,
+            screen_recording_granted: c.screen_recording_granted != 0,
+            screen_locked: c.screen_locked != 0,
+            app_running: c.app_running != 0,
+            app_pid: (c.app_pid > 0).then_some(c.app_pid),
+            is_focused: c.is_focused != 0,
+            main_window_id: (c.main_window_id > 0).then_some(c.main_window_id),
+            window_width: c.main_w,
+            window_height: c.main_h,
+            login_required: c.looks_like_login_window != 0,
+            window_count: c.window_count,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        DesktopReadiness {
+            platform: std::env::consts::OS,
+            ..DesktopReadiness::default()
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn capture_macos_snapshot() -> Option<DesktopSnapshot> {
+    let r = inspect_desktop_readiness();
+    if r.screen_locked || !r.screen_recording_granted || !r.app_running || r.login_required {
+        return None;
+    }
+    let win_id = r.main_window_id?;
+    let mut json_ptr: *mut c_char = std::ptr::null_mut();
+    let mut cap_ms = 0.0f64;
+    let mut ocr_ms = 0.0f64;
+    let mut width = 0i32;
+    let mut height = 0i32;
+    let mut used_sck = 0i32;
+
+    let rc = unsafe {
+        emo_slack_capture_and_ocr(
+            win_id,
+            0,
+            &mut json_ptr,
+            &mut cap_ms,
+            &mut ocr_ms,
+            &mut width,
+            &mut height,
+            &mut used_sck,
+        )
+    };
+    if rc != 0 || json_ptr.is_null() {
+        if !json_ptr.is_null() {
+            unsafe { emo_slack_free_string(json_ptr) };
+        }
+        return None;
+    }
+    let json_str = unsafe { CStr::from_ptr(json_ptr).to_string_lossy().into_owned() };
+    unsafe { emo_slack_free_string(json_ptr) };
+
+    let payload: RawOcrPayload = serde_json::from_str(&json_str).ok()?;
+    Some(DesktopSnapshot {
+        width,
+        height,
+        capture_ms: cap_ms,
+        ocr_ms,
+        used_sck: used_sck != 0,
+        is_focused: r.is_focused,
+        boxes: payload.boxes,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopDetection {
     pub detected: bool,
@@ -109,10 +297,11 @@ pub async fn detect_local_desktop(probe_override: Option<bool>) -> DesktopDetect
 
     #[cfg(target_os = "macos")]
     {
-        if is_macos_process_running("Slack").await {
+        let r = inspect_desktop_readiness();
+        if r.app_running || is_macos_process_running("Slack").await {
             return DesktopDetection {
                 detected: true,
-                signed_in: true,
+                signed_in: !r.login_required,
                 auto_launched: false,
                 detail: "detected signed-in local Slack.app".to_owned(),
             };
@@ -138,10 +327,429 @@ pub async fn detect_local_desktop(probe_override: Option<bool>) -> DesktopDetect
     }
 }
 
+fn short_hash(tag: &str, input: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(tag.as_bytes());
+    h.update(b":");
+    h.update(input.as_bytes());
+    hex::encode(&h.finalize()[..8])
+}
+
+pub fn conversation_id_for_title(title: &str) -> String {
+    let norm = clean_slack_label(title).to_lowercase();
+    format!("sl_conv_{}", short_hash("sl_conv_v1", &norm))
+}
+
+pub fn contact_id_for_name(name: &str) -> String {
+    let norm = clean_slack_label(name).to_lowercase();
+    format!("sl_contact_{}", short_hash("sl_contact_v1", &norm))
+}
+
+fn clean_slack_label(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(['#', '🔒', '•', '·', '▸', '▾', '>', ' '])
+        .trim();
+    trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn looks_like_slack_time(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 14 {
+        return false;
+    }
+    if s.contains(':') {
+        let digits = s.chars().filter(char::is_ascii_digit).count();
+        let lower = s.to_ascii_lowercase();
+        let has_meridiem = lower.ends_with("am")
+            || lower.ends_with("pm")
+            || s.starts_with("上午")
+            || s.starts_with("下午");
+        if digits >= 3 && (s.len() <= 8 || has_meridiem) {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarSection {
+    TopNav,
+    Starred,
+    Channels,
+    DirectMessages,
+    Apps,
+}
+
+fn classify_section_header(raw: &str) -> Option<SidebarSection> {
+    let lower = clean_slack_label(raw).to_ascii_lowercase();
+    match lower.as_str() {
+        "starred" | "星标" | "已加星标" => Some(SidebarSection::Starred),
+        "channels" | "频道" | "all channels" => Some(SidebarSection::Channels),
+        "direct messages" | "私信" | "直接消息" | "dms" => {
+            Some(SidebarSection::DirectMessages)
+        }
+        "apps" | "应用" => Some(SidebarSection::Apps),
+        _ => None,
+    }
+}
+
+fn is_slack_sidebar_chrome(raw: &str) -> bool {
+    let lower = clean_slack_label(raw).to_ascii_lowercase();
+    if lower.is_empty() || lower.chars().count() <= 1 {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "home"
+            | "dms"
+            | "activity"
+            | "later"
+            | "more"
+            | "threads"
+            | "huddles"
+            | "drafts & sent"
+            | "drafts"
+            | "sent"
+            | "canvases"
+            | "files"
+            | "directories"
+            | "unreads"
+            | "all unreads"
+            | "external connections"
+            | "slack connect"
+            | "add channels"
+            | "add coworkers"
+            | "add teammates"
+            | "add apps"
+            | "invite people"
+            | "create"
+            | "browse slack"
+            | "mentions & reactions"
+            | "主页"
+            | "动态"
+            | "稍后"
+            | "更多"
+            | "消息串"
+            | "抱团"
+            | "草稿和已发送"
+            | "画布"
+            | "文件"
+            | "目录"
+            | "未读"
+            | "添加频道"
+            | "添加同事"
+            | "添加应用"
+            | "邀请人员"
+            | "升级"
+            | "pro"
+    ) || lower.starts_with("add ")
+        || lower.starts_with("invite ")
+        || lower.starts_with("添加")
+}
+
+fn is_slack_pane_chrome(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "messages"
+            | "canvas"
+            | "canvases"
+            | "files"
+            | "pins"
+            | "bookmarks"
+            | "add bookmark"
+            | "add a bookmark"
+            | "huddle"
+            | "details"
+            | "消息"
+            | "画布"
+            | "文件"
+            | "书签"
+            | "今天"
+            | "昨天"
+            | "today"
+            | "yesterday"
+    ) || lower.starts_with("message #")
+        || lower.starts_with("message ")
+        || lower.starts_with("向 ")
+        || lower.starts_with("给 ")
+        || lower.starts_with("search ")
+}
+
+fn infer_divider_x(boxes: &[OcrBox]) -> f64 {
+    let right_header_x = boxes
+        .iter()
+        .filter(|b| b.y >= HEADER_MIN_Y && b.y < HEADER_MAX_Y && b.x >= 0.16 && b.x <= 0.32)
+        .map(|b| b.x)
+        .reduce(f64::min);
+    match right_header_x {
+        Some(hx) => (hx - 0.032).clamp(0.165, 0.205),
+        None => DEFAULT_DIVIDER_X,
+    }
+}
+
+fn infer_composer_top_y(boxes: &[OcrBox], divider_x: f64) -> f64 {
+    let placeholder_y = boxes
+        .iter()
+        .filter(|b| b.x >= divider_x && b.y >= 0.72)
+        .filter(|b| {
+            let l = b.text.trim().to_ascii_lowercase();
+            l.starts_with("message ")
+                || l.starts_with("message #")
+                || l.starts_with("给 ")
+                || l.starts_with("向 ")
+        })
+        .map(|b| b.y)
+        .reduce(f64::min);
+    match placeholder_y {
+        Some(py) => (py - 0.055).clamp(0.70, 0.88),
+        None => DEFAULT_COMPOSER_TOP_Y,
+    }
+}
+
+/// Layout-aware parser for Slack macOS desktop OCR snapshots (100% in memory).
+pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
+    let login_hits = snapshot
+        .boxes
+        .iter()
+        .filter(|b| {
+            let l = b.text.trim().to_ascii_lowercase();
+            l.contains("sign in to")
+                || l.contains("create a new workspace")
+                || l.contains("sign in with")
+        })
+        .count();
+    let has_sidebar = snapshot
+        .boxes
+        .iter()
+        .any(|b| b.x >= ICON_RAIL_MAX_X && b.x < 0.22 && b.y >= 0.30);
+    if login_hits >= 1 && !has_sidebar {
+        return ParsedSlackWindow {
+            login_screen_detected: true,
+            ..ParsedSlackWindow::default()
+        };
+    }
+
+    let divider_x = infer_divider_x(&snapshot.boxes);
+    let composer_top_y = infer_composer_top_y(&snapshot.boxes, divider_x);
+    let now = now_unix_ms();
+
+    // 1. Parse sidebar channels & direct messages
+    let mut sidebar_boxes: Vec<&OcrBox> = snapshot
+        .boxes
+        .iter()
+        .filter(|b| {
+            b.x >= ICON_RAIL_MAX_X
+                && b.x < divider_x
+                && b.y >= SIDEBAR_MIN_Y
+                && b.y < SIDEBAR_MAX_Y
+                && !b.text.trim().is_empty()
+        })
+        .collect();
+    sidebar_boxes.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+
+    let mut section = SidebarSection::TopNav;
+    let mut conversations: Vec<PluginConversation> = Vec::new();
+    let mut contacts_map: BTreeMap<String, PluginContact> = BTreeMap::new();
+    let mut seen_conv_ids: HashSet<String> = HashSet::new();
+
+    for b in sidebar_boxes {
+        let raw = b.text.trim();
+        if let Some(sec) = classify_section_header(raw) {
+            section = sec;
+            continue;
+        }
+        if is_slack_sidebar_chrome(raw) {
+            continue;
+        }
+        if raw.chars().all(|c| c.is_ascii_digit() || c == '+') {
+            continue;
+        }
+        let starts_hash = raw.starts_with('#');
+        let label = clean_slack_label(raw);
+        if label.is_empty() {
+            continue;
+        }
+        // Determine whether this row is a channel or direct message
+        let kind = match section {
+            SidebarSection::Channels => PluginConversationKind::Channel,
+            SidebarSection::DirectMessages => PluginConversationKind::Direct,
+            SidebarSection::Apps => continue,
+            SidebarSection::Starred | SidebarSection::TopNav => {
+                if starts_hash {
+                    PluginConversationKind::Channel
+                } else if b.x >= 0.075 && b.y >= 0.34 {
+                    // Avatar-indented DM rows in Slack sidebar
+                    PluginConversationKind::Direct
+                } else if b.y >= 0.34 {
+                    PluginConversationKind::Channel
+                } else {
+                    continue;
+                }
+            }
+        };
+
+        let conv_id = conversation_id_for_title(&label);
+        if seen_conv_ids.insert(conv_id.clone()) {
+            conversations.push(PluginConversation {
+                conversation_id: conv_id,
+                title: label.clone(),
+                kind,
+                unread_count: 0,
+                last_activity_ms: Some(now),
+            });
+        }
+        if kind == PluginConversationKind::Direct {
+            let cid = contact_id_for_name(&label);
+            contacts_map.entry(cid.clone()).or_insert(PluginContact {
+                contact_id: cid,
+                display_name: label,
+                kind: PluginContactKind::Friend,
+                handle: None,
+            });
+        }
+    }
+
+    // 2. Parse active channel/DM header in right pane
+    let mut header_boxes: Vec<&OcrBox> = snapshot
+        .boxes
+        .iter()
+        .filter(|b| {
+            b.x >= divider_x
+                && b.x < 0.72
+                && b.y >= HEADER_MIN_Y
+                && b.y < HEADER_MAX_Y
+                && !is_slack_pane_chrome(&b.text)
+        })
+        .collect();
+    header_boxes.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let active_header = {
+        let joined = header_boxes
+            .iter()
+            .map(|b| b.text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let clean = clean_slack_label(&joined);
+        (!clean.is_empty()).then_some(clean)
+    };
+
+    // Ensure active header is also indexed as a conversation if not already visible in sidebar
+    if let Some(ref hdr) = active_header {
+        let conv_id = conversation_id_for_title(hdr);
+        if seen_conv_ids.insert(conv_id.clone()) {
+            conversations.insert(
+                0,
+                PluginConversation {
+                    conversation_id: conv_id,
+                    title: hdr.clone(),
+                    kind: PluginConversationKind::Channel,
+                    unread_count: 0,
+                    last_activity_ms: Some(now),
+                },
+            );
+        }
+    }
+
+    // 3. Parse right-pane message stream (0.145 <= y < composer_top_y)
+    let mut pane_boxes: Vec<&OcrBox> = snapshot
+        .boxes
+        .iter()
+        .filter(|b| {
+            b.x >= divider_x
+                && b.y >= STREAM_MIN_Y
+                && b.y < composer_top_y
+                && !b.text.trim().is_empty()
+        })
+        .collect();
+    pane_boxes.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+
+    // Group into horizontal lines
+    let mut lines: Vec<Vec<&OcrBox>> = Vec::new();
+    for b in pane_boxes {
+        if let Some(last_line) = lines.last_mut()
+            && let Some(first) = last_line.first()
+            && (b.y - first.y).abs() < 0.015
+        {
+            last_line.push(b);
+            continue;
+        }
+        lines.push(vec![b]);
+    }
+
+    let mut active_messages: Vec<ParsedSlackMessage> = Vec::new();
+    let mut current_sender: Option<String> = None;
+    let conv_seed = active_header
+        .as_deref()
+        .map(conversation_id_for_title)
+        .unwrap_or_else(|| "channel:C_DESKTOP".to_owned());
+
+    for mut line in lines {
+        line.sort_by(|a, b| a.x.total_cmp(&b.x));
+        // Skip centered date dividers (e.g. "Today", "Thursday, December 10th")
+        if line.len() == 1 && line[0].x >= 0.45 && line[0].w <= 0.25 {
+            continue;
+        }
+        // Detect sender + timestamp header line: [SenderName, "10:42 AM"]
+        if line.len() >= 2 && line.iter().skip(1).any(|b| looks_like_slack_time(&b.text)) {
+            let sender_name = clean_slack_label(&line[0].text);
+            if !sender_name.is_empty()
+                && sender_name.chars().count() <= 40
+                && !is_slack_pane_chrome(&sender_name)
+            {
+                let cid = contact_id_for_name(&sender_name);
+                contacts_map.entry(cid.clone()).or_insert(PluginContact {
+                    contact_id: cid,
+                    display_name: sender_name.clone(),
+                    kind: PluginContactKind::Friend,
+                    handle: None,
+                });
+                current_sender = Some(sender_name);
+                continue;
+            }
+        }
+        let text = line
+            .iter()
+            .map(|b| b.text.trim())
+            .filter(|s| !s.is_empty() && !looks_like_slack_time(s))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let trimmed = text.trim();
+        if trimmed.is_empty() || is_slack_pane_chrome(trimmed) {
+            continue;
+        }
+        let idx = active_messages.len() + 1;
+        let msg_id = format!(
+            "sl_msg_{}_{}",
+            idx,
+            short_hash("sl_msg_v1", &format!("{conv_seed}:{trimmed}"))
+        );
+        active_messages.push(ParsedSlackMessage {
+            message_id: msg_id,
+            sender: current_sender.clone(),
+            text: trimmed.to_owned(),
+        });
+    }
+
+    ParsedSlackWindow {
+        login_screen_detected: false,
+        conversations,
+        contacts: contacts_map.into_values().collect(),
+        active_header,
+        active_messages,
+    }
+}
+
 pub struct DesktopAdapter {
+    offline_mock: bool,
     conversations: Mutex<Vec<PluginConversation>>,
     contacts: Mutex<Vec<PluginContact>>,
     messages: Mutex<HashMap<String, Vec<MessageView>>>,
+    active_conv_id: Mutex<Option<String>>,
     seq: Mutex<u64>,
 }
 
@@ -153,15 +761,88 @@ impl Default for DesktopAdapter {
 
 impl DesktopAdapter {
     pub fn new() -> Self {
+        Self::new_with_mode(false)
+    }
+
+    pub fn new_with_mode(offline_mock: bool) -> Self {
         Self {
+            offline_mock,
             conversations: Mutex::new(Vec::new()),
             contacts: Mutex::new(Vec::new()),
             messages: Mutex::new(HashMap::new()),
+            active_conv_id: Mutex::new(None),
             seq: Mutex::new(1),
         }
     }
 
+    async fn refresh_live_snapshot(&self) {
+        #[cfg(target_os = "macos")]
+        if !self.offline_mock {
+            let snap = tokio::task::spawn_blocking(capture_macos_snapshot)
+                .await
+                .ok()
+                .flatten();
+            let Some(snap) = snap else {
+                return;
+            };
+            let parsed = parse_slack_snapshot(&snap);
+            if parsed.login_screen_detected {
+                return;
+            }
+            let now = now_unix_ms();
+
+            if !parsed.conversations.is_empty() {
+                *self.conversations.lock().await = parsed.conversations;
+            }
+            if !parsed.contacts.is_empty() {
+                *self.contacts.lock().await = parsed.contacts;
+            }
+            if !parsed.active_messages.is_empty() {
+                let conv_id = parsed
+                    .active_header
+                    .as_deref()
+                    .map(conversation_id_for_title)
+                    .unwrap_or_else(|| "channel:C_DESKTOP".to_owned());
+                *self.active_conv_id.lock().await = Some(conv_id.clone());
+
+                let mut views = Vec::with_capacity(parsed.active_messages.len());
+                for (idx, m) in parsed.active_messages.iter().enumerate() {
+                    let sender_key = format!(
+                        "slack:{conv_id}:{}",
+                        m.sender.as_deref().unwrap_or("member")
+                    );
+                    let env = Envelope {
+                        source: CHANNEL_ID.to_owned(),
+                        conversation_id: conv_id.clone(),
+                        message_id: m.message_id.clone(),
+                        timestamp_ms: now,
+                        sender_hash: hash_sender(&sender_key),
+                        kind: MessageKind::Text,
+                        size: m.text.len(),
+                        reply_to: None,
+                        mentions: Vec::new(),
+                    };
+                    if env.validate().is_ok() {
+                        views.push(MessageView {
+                            seq: (idx + 1) as u64,
+                            envelope: env,
+                            text: Some(m.text.clone()),
+                        });
+                    }
+                }
+                if !views.is_empty() {
+                    self.messages.lock().await.insert(conv_id, views);
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = self.offline_mock;
+        }
+    }
+
     pub async fn list_conversations(&self, limit: Option<usize>) -> Vec<PluginConversation> {
+        self.refresh_live_snapshot().await;
         let mut items = self.conversations.lock().await.clone();
         if items.is_empty() {
             items.push(PluginConversation {
@@ -183,6 +864,7 @@ impl DesktopAdapter {
         query: Option<&str>,
         limit: Option<usize>,
     ) -> Vec<PluginContact> {
+        self.refresh_live_snapshot().await;
         let needle = query.map(|q| q.trim().to_ascii_lowercase());
         let mut items: Vec<PluginContact> = self
             .contacts
@@ -206,6 +888,7 @@ impl DesktopAdapter {
         conversation_id: &str,
         limit: Option<usize>,
     ) -> Vec<MessageView> {
+        self.refresh_live_snapshot().await;
         let mut items = self
             .messages
             .lock()
@@ -213,6 +896,20 @@ impl DesktopAdapter {
             .get(conversation_id)
             .cloned()
             .unwrap_or_default();
+
+        if items.is_empty()
+            && conversation_id == "channel:C_DESKTOP"
+            && let Some(active_id) = self.active_conv_id.lock().await.clone()
+        {
+            items = self
+                .messages
+                .lock()
+                .await
+                .get(&active_id)
+                .cloned()
+                .unwrap_or_default();
+        }
+
         if let Some(max) = limit
             && items.len() > max
         {
@@ -314,7 +1011,14 @@ impl DesktopAdapter {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "channel_members requires channel".to_owned())?;
-                Ok(json!({ "mode": "desktop", "channel": channel, "members": [] }))
+                let members: Vec<String> = self
+                    .contacts
+                    .lock()
+                    .await
+                    .iter()
+                    .map(|c| c.contact_id.clone())
+                    .collect();
+                Ok(json!({ "mode": "desktop", "channel": channel, "members": members }))
             }
             other => Err(format!("unknown action `{other}`")),
         }
@@ -330,5 +1034,150 @@ mod tests {
         assert_eq!(silent_launch_args("Slack"), ["-g", "-a", "Slack"]);
         assert!(auto_launch_enabled(Some(true)));
         assert!(!auto_launch_enabled(Some(false)));
+    }
+
+    #[test]
+    fn parses_slack_sidebar_and_active_channel_messages() {
+        let snap = DesktopSnapshot {
+            width: 2880,
+            height: 1800,
+            boxes: vec![
+                // Left icon rail (ignored)
+                OcrBox {
+                    text: "Home".into(),
+                    x: 0.015,
+                    y: 0.16,
+                    w: 0.02,
+                    h: 0.015,
+                    confidence: 0.99,
+                },
+                // Sidebar sections & items
+                OcrBox {
+                    text: "Threads".into(),
+                    x: 0.060,
+                    y: 0.20,
+                    w: 0.05,
+                    h: 0.016,
+                    confidence: 0.99,
+                },
+                OcrBox {
+                    text: "Channels".into(),
+                    x: 0.059,
+                    y: 0.36,
+                    w: 0.06,
+                    h: 0.020,
+                    confidence: 0.99,
+                },
+                OcrBox {
+                    text: "# general".into(),
+                    x: 0.065,
+                    y: 0.42,
+                    w: 0.07,
+                    h: 0.020,
+                    confidence: 0.99,
+                },
+                OcrBox {
+                    text: "# engineering".into(),
+                    x: 0.065,
+                    y: 0.46,
+                    w: 0.09,
+                    h: 0.020,
+                    confidence: 0.99,
+                },
+                OcrBox {
+                    text: "Direct messages".into(),
+                    x: 0.058,
+                    y: 0.68,
+                    w: 0.09,
+                    h: 0.020,
+                    confidence: 0.99,
+                },
+                OcrBox {
+                    text: "Alice".into(),
+                    x: 0.085,
+                    y: 0.75,
+                    w: 0.04,
+                    h: 0.018,
+                    confidence: 0.99,
+                },
+                OcrBox {
+                    text: "Bob".into(),
+                    x: 0.085,
+                    y: 0.79,
+                    w: 0.04,
+                    h: 0.018,
+                    confidence: 0.99,
+                },
+                // Active channel header
+                OcrBox {
+                    text: "# engineering".into(),
+                    x: 0.229,
+                    y: 0.063,
+                    w: 0.11,
+                    h: 0.028,
+                    confidence: 0.99,
+                },
+                // Centered date divider (ignored)
+                OcrBox {
+                    text: "Today".into(),
+                    x: 0.558,
+                    y: 0.50,
+                    w: 0.06,
+                    h: 0.016,
+                    confidence: 0.99,
+                },
+                // Message 1
+                OcrBox {
+                    text: "Alice".into(),
+                    x: 0.238,
+                    y: 0.56,
+                    w: 0.05,
+                    h: 0.019,
+                    confidence: 0.99,
+                },
+                OcrBox {
+                    text: "10:15 AM".into(),
+                    x: 0.305,
+                    y: 0.562,
+                    w: 0.04,
+                    h: 0.015,
+                    confidence: 0.99,
+                },
+                OcrBox {
+                    text: "Release build is green!".into(),
+                    x: 0.238,
+                    y: 0.60,
+                    w: 0.25,
+                    h: 0.022,
+                    confidence: 0.99,
+                },
+                // Composer placeholder (sets composer_top_y)
+                OcrBox {
+                    text: "Message #engineering".into(),
+                    x: 0.215,
+                    y: 0.89,
+                    w: 0.12,
+                    h: 0.020,
+                    confidence: 0.99,
+                },
+            ],
+            ..DesktopSnapshot::default()
+        };
+
+        let parsed = parse_slack_snapshot(&snap);
+        assert!(!parsed.login_screen_detected);
+        assert_eq!(parsed.conversations.len(), 4);
+        assert_eq!(parsed.conversations[0].title, "general");
+        assert_eq!(
+            parsed.conversations[0].kind,
+            PluginConversationKind::Channel
+        );
+        assert_eq!(parsed.conversations[2].title, "Alice");
+        assert_eq!(parsed.conversations[2].kind, PluginConversationKind::Direct);
+        assert_eq!(parsed.contacts.len(), 2);
+        assert_eq!(parsed.active_header.as_deref(), Some("engineering"));
+        assert_eq!(parsed.active_messages.len(), 1);
+        assert_eq!(parsed.active_messages[0].sender.as_deref(), Some("Alice"));
+        assert_eq!(parsed.active_messages[0].text, "Release build is green!");
     }
 }

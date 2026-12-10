@@ -15,7 +15,9 @@ use crate::config::{
     CHANNEL_ID, DISPLAY_NAME, ENV_APP_ID, ENV_APP_SECRET, ENV_MODE, ENV_USER_ACCESS_TOKEN,
     FeishuConfig, FeishuMode, PLUGIN_ID,
 };
-use crate::local::{LocalFeishuAdapter, LocalFeishuKind, detect_local_feishu};
+use crate::local::{
+    DEFAULT_LOCAL_POLL_MS, ENV_POLL_MS, LocalFeishuAdapter, LocalFeishuKind, detect_local_feishu,
+};
 use crate::transport::{FeishuRestClient, parse_feishu_targets};
 use crate::ws::{InboundItem, WsStatusEvent, run_long_connection};
 
@@ -275,11 +277,47 @@ pub async fn run_stdio() {
                     };
                     if let Some(kind) = det.kind {
                         let adapter = Arc::new(LocalFeishuAdapter::new(kind, offline_mock));
+                        let (stop_tx, pump_task) = if adapter.is_live_cli() {
+                            let poll_ms = config
+                                .get("poll_ms")
+                                .and_then(Value::as_u64)
+                                .or_else(|| {
+                                    std::env::var(ENV_POLL_MS)
+                                        .ok()
+                                        .and_then(|v| v.trim().parse::<u64>().ok())
+                                })
+                                .unwrap_or(DEFAULT_LOCAL_POLL_MS)
+                                .max(2_000);
+                            let (tx, mut rx) = watch::channel(false);
+                            let poll_adapter = Arc::clone(&adapter);
+                            let poll_writer = writer.clone();
+                            let task = tokio::spawn(async move {
+                                // Seed baseline on first pass so old history is never re-emitted.
+                                let _ = poll_adapter.poll_new_inbound().await;
+                                loop {
+                                    tokio::select! {
+                                        _ = rx.changed() => break,
+                                        _ = tokio::time::sleep(Duration::from_millis(poll_ms)) => {}
+                                    }
+                                    if *rx.borrow() {
+                                        break;
+                                    }
+                                    for (envelope, text) in poll_adapter.poll_new_inbound().await {
+                                        let _ = poll_writer
+                                            .emit(&PluginToHost::Inbound { envelope, text })
+                                            .await;
+                                    }
+                                }
+                            });
+                            (Some(tx), Some(task))
+                        } else {
+                            (None, None)
+                        };
                         session = Some(RunningSession {
                             backend: ActiveBackend::Local(adapter),
-                            stop_tx: None,
+                            stop_tx,
                             ws_task: None,
-                            pump_task: None,
+                            pump_task,
                         });
                         set_status(
                             &status,
