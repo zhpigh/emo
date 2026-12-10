@@ -1,6 +1,12 @@
-//! Standalone WhatsApp Cloud API Channel Plugin Protocol v1 binary.
-//! Uses official WhatsApp Cloud Graph API outbound with a signed loopback-only
-//! local ingress seam and memory-only opaque per-contact refs.
+//! Standalone personal WhatsApp Channel Plugin Protocol v1 binary.
+//!
+//! Transport selection (`EMO_WHATSAPP_MODE=auto` by default):
+//! 1. Priority 1: Already-logged-in local macOS `WhatsApp.app` (zero re-login,
+//!    background ScreenCaptureKit + Vision OCR reads, Notification Center live push).
+//! 2. Priority 2: Isolated headless Chromium WhatsApp Web engine over loopback CDP
+//!    with `$EMO_HOME/browser-profiles/whatsapp` (`0700`) and Multi-Device QR auth.
+//!
+//! Zero message bodies are ever persisted to emo storage or written to logs.
 
 use tokio::io::{BufReader, stdin, stdout};
 
