@@ -61,6 +61,43 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run completion gate on the exact head
         run: just check
+      # Keep the step in the workflow: an older PR head need not contain a new helper script.
+      - &standalone-channel-tests
+        name: Test checked-in standalone channel plugins (default and all features)
+        shell: python
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          import json, os, re, subprocess, tomllib
+          from pathlib import Path
+
+          # Only direct, tracked plugin packages; never walk build output or external paths.
+          tracked = set(os.fsdecode(subprocess.check_output([
+              'git', 'ls-files', '-z', '--', ':(top,glob)plugins/*/Cargo.toml',
+              ':(top,glob)plugins/*/Cargo.lock', ':(top,glob)plugins/*/plugin.json.in',
+          ])).split('\0'))
+          manifests = sorted(p for p in tracked if p.endswith('/Cargo.toml'))
+          if len(manifests) > 16:
+              raise SystemExit('Standalone plugin discovery exceeds the reviewed limit of 16')
+          count = 0
+          for manifest in manifests:
+              if not re.fullmatch(r'plugins/[a-z0-9][a-z0-9-]*/Cargo\.toml', manifest):
+                  raise SystemExit('Unexpected standalone plugin path')
+              package = Path(manifest).parent
+              descriptor = package / 'plugin.json.in'
+              for path in (Path(manifest), package / 'Cargo.lock', descriptor):
+                  if str(path) not in tracked or not path.is_file() or path.resolve() != Path.cwd() / path:
+                      raise SystemExit(f'Missing or non-regular tracked plugin input: {path}')
+              if json.loads(descriptor.read_text())['plugin_type'] != 'channel':
+                  continue
+              if 'workspace' not in tomllib.loads(Path(manifest).read_text()):
+                  raise SystemExit(f'Expected an independent workspace: {manifest}')
+              count += 1
+              for flags in ([], ['--all-features']):
+                  cmd = ['cargo', 'test', '--locked', '--manifest-path', manifest, *flags]
+                  print(' '.join(cmd), flush=True)
+                  subprocess.run(cmd, check=True)
+          print(f'Standalone channel manifests tested: {count}')
       - name: Test affected crates on all targets
         run: >-
           cargo test --locked --all-targets --all-features
@@ -422,6 +459,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run completion gate on the merge candidate
         run: just check
+      - *standalone-channel-tests
       - name: Build workspace on the merge candidate
         run: cargo build --workspace
       - name: Install Rust 1.89
