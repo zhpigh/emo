@@ -23,7 +23,7 @@ use crate::discovery::{
 use crate::imap::{
     archive_message, fetch_recent_mailbox, list_folders, mark_message_read, wait_idle_or_poll,
 };
-use crate::local_mail::{LocalMailAdapter, LocalMailKind, detect_local_mail};
+use crate::local_mail::{LocalMailAdapter, LocalMailKind, detect_local_mail, locate_mail_target};
 use crate::mime::{
     ParsedEmail, format_rfc5322_message_multi, generate_message_id, parse_raw_email,
 };
@@ -85,6 +85,24 @@ pub fn action_specs() -> Vec<PluginActionSpec> {
                 }
             }),
             requires_approval: true,
+        },
+        PluginActionSpec {
+            name: "locate_target".to_owned(),
+            description:
+                "Bring Mail desktop forward and return screen coordinates for the Mail window"
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "target_kind": {
+                        "type": "string",
+                        "enum": ["conversation", "contact", "group_owner"]
+                    },
+                    "target_id": { "type": "string" },
+                    "display_name": { "type": "string" }
+                }
+            }),
+            requires_approval: false,
         },
     ]
 }
@@ -1383,6 +1401,7 @@ async fn handle_invoke_action(
                 "archived": true
             }))
         }
+        "locate_target" => locate_mail_target(LocalMailKind::AppleMail, params, false).await,
         other => Err(format!("unknown action `{other}`")),
     }
 }

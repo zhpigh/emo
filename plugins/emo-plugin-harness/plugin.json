@@ -65,6 +65,22 @@
         }
       },
       "requires_approval": false
+    },
+    {
+      "name": "locate_target",
+      "description": "Bring the host Orca, IDE, or terminal window for a local AI Harness session forward and return its screen coordinates",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target_kind": {
+            "type": "string",
+            "enum": ["conversation", "contact", "group_owner"]
+          },
+          "target_id": { "type": "string" },
+          "display_name": { "type": "string" }
+        }
+      },
+      "requires_approval": false
     }
   ]
 }

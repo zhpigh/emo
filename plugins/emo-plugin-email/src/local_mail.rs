@@ -15,6 +15,7 @@ use emo_proto::{
     Envelope, MessageKind, MessageView, PluginContact, PluginContactKind, PluginConversation,
     PluginConversationKind,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -127,6 +128,282 @@ pub async fn detect_local_mail(
 }
 
 pub const ENV_AUTO_LAUNCH: &str = "EMO_EMAIL_AUTO_LAUNCH";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocateTargetKind {
+    Conversation,
+    Contact,
+    GroupOwner,
+}
+
+impl LocateTargetKind {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "conversation" => Ok(Self::Conversation),
+            "contact" => Ok(Self::Contact),
+            "group_owner" => Ok(Self::GroupOwner),
+            other => Err(format!(
+                "invalid target_kind `{other}` (expected conversation|contact|group_owner)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocatePrecision {
+    Row,
+    Window,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScreenRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocateTargetOutcome {
+    pub located: bool,
+    pub precision: LocatePrecision,
+    pub app: String,
+    pub rect: ScreenRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+pub fn parse_locate_params(
+    params: &Value,
+) -> Result<(LocateTargetKind, Option<String>, Option<String>), String> {
+    let target_kind = match params.get("target_kind") {
+        None | Some(Value::Null) => LocateTargetKind::Conversation,
+        Some(v) => {
+            let raw = v
+                .as_str()
+                .ok_or_else(|| "`target_kind` must be a string".to_owned())?;
+            LocateTargetKind::parse(raw)?
+        }
+    };
+    let target_id = params
+        .get("target_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let display_name = params
+        .get("display_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if target_id.is_none() && display_name.is_none() {
+        return Err("locate_target requires at least one of `target_id` or `display_name`".into());
+    }
+    Ok((target_kind, target_id, display_name))
+}
+
+/// Parse AppleScript `bounds of window` (`left, top, right, bottom`) into `ScreenRect`.
+pub fn parse_applescript_bounds(raw: &str) -> Option<ScreenRect> {
+    let parts: Vec<f64> = raw
+        .split(',')
+        .map(|s| s.trim().parse::<f64>().ok())
+        .collect::<Option<Vec<f64>>>()?;
+    if parts.len() != 4 {
+        return None;
+    }
+    let (left, top, right, bottom) = (parts[0], parts[1], parts[2], parts[3]);
+    let width = right - left;
+    let height = bottom - top;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some(ScreenRect {
+        x: left.round(),
+        y: top.round(),
+        width: width.round().max(16.0),
+        height: height.round().max(16.0),
+    })
+}
+
+/// Build the strictly NON-ACTIVATING AppleScript used to query `Mail.app` front window bounds.
+#[cfg(any(target_os = "macos", test))]
+pub fn build_apple_mail_window_bounds_script() -> &'static str {
+    r#"tell application "Mail"
+    if (count of windows) = 0 then return ""
+    set b to bounds of front window
+    return ((item 1 of b) as text) & "," & ((item 2 of b) as text) & "," & ((item 3 of b) as text) & "," & ((item 4 of b) as text)
+end tell"#
+}
+
+#[cfg(target_os = "macos")]
+async fn query_mail_app_window_bounds(app_name: &str) -> Option<ScreenRect> {
+    let script = if app_name == "Mail" {
+        build_apple_mail_window_bounds_script().to_owned()
+    } else {
+        format!(
+            r#"tell application "{app_name}"
+    if (count of windows) = 0 then return ""
+    set b to bounds of front window
+    return ((item 1 of b) as text) & "," & ((item 2 of b) as text) & "," & ((item 3 of b) as text) & "," & ((item 4 of b) as text)
+end tell"#
+        )
+    };
+    let out = tokio::time::timeout(
+        CMD_TIMEOUT,
+        Command::new("osascript")
+            .args(["-e", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    parse_applescript_bounds(&raw)
+}
+
+/// Explicitly bring Mail.app (or configured desktop mail app) forward ONLY during
+/// user-initiated `locate_target`, then query its window bounds via the non-activating query.
+#[cfg(target_os = "macos")]
+async fn activate_mail_app_for_locate(app_name: &str) -> Result<ScreenRect, String> {
+    if !is_macos_process_running(app_name).await && !is_macos_app_installed(app_name) {
+        return Err(format!("{app_name}.app is not running or installed"));
+    }
+
+    // Explicitly bring the app forward ONLY on user-initiated `locate_target`.
+    let _ = tokio::time::timeout(
+        CMD_TIMEOUT,
+        Command::new("open")
+            .args(["-a", app_name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status(),
+    )
+    .await;
+
+    let activate_script = format!(r#"tell application "{app_name}" to activate"#);
+    let _ = tokio::time::timeout(
+        CMD_TIMEOUT,
+        Command::new("osascript")
+            .args(["-e", &activate_script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status(),
+    )
+    .await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
+    loop {
+        if let Some(rect) = query_mail_app_window_bounds(app_name).await {
+            return Ok(rect);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("{app_name} main window not found"));
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+}
+
+/// Locate the Mail desktop window, explicitly bringing it forward ONLY on this user-initiated action.
+pub async fn locate_mail_target(
+    kind: LocalMailKind,
+    params: &Value,
+    offline_mock: bool,
+) -> Result<Value, String> {
+    let (target_kind, _target_id, _display_name) = parse_locate_params(params)?;
+    let default_app = match kind {
+        LocalMailKind::AppleMail | LocalMailKind::LarkCliMail => "Mail",
+        LocalMailKind::MicrosoftOutlook => "Microsoft Outlook",
+    };
+
+    if offline_mock || params.get("mock_window").is_some() {
+        let app_name = params
+            .get("mock_app")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_app)
+            .to_owned();
+        let rect = ScreenRect {
+            x: params
+                .pointer("/mock_window/x")
+                .and_then(Value::as_f64)
+                .unwrap_or(140.0)
+                .round(),
+            y: params
+                .pointer("/mock_window/y")
+                .and_then(Value::as_f64)
+                .unwrap_or(72.0)
+                .round(),
+            width: params
+                .pointer("/mock_window/width")
+                .and_then(Value::as_f64)
+                .unwrap_or(1180.0)
+                .round()
+                .max(16.0),
+            height: params
+                .pointer("/mock_window/height")
+                .and_then(Value::as_f64)
+                .unwrap_or(780.0)
+                .round()
+                .max(16.0),
+        };
+        let outcome = LocateTargetOutcome {
+            located: true,
+            precision: LocatePrecision::Window,
+            app: app_name,
+            rect,
+            detail: Some("located Mail desktop main window bounds".into()),
+        };
+        return Ok(json!({
+            "action": "locate_target",
+            "located": outcome.located,
+            "precision": outcome.precision,
+            "app": outcome.app,
+            "target_kind": target_kind,
+            "rect": outcome.rect,
+            "detail": outcome.detail,
+        }));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let rect = activate_mail_app_for_locate(default_app).await?;
+        let outcome = LocateTargetOutcome {
+            located: true,
+            precision: LocatePrecision::Window,
+            app: default_app.to_owned(),
+            rect,
+            detail: Some(format!("located {default_app} desktop main window bounds")),
+        };
+        Ok(json!({
+            "action": "locate_target",
+            "located": outcome.located,
+            "precision": outcome.precision,
+            "app": outcome.app,
+            "target_kind": target_kind,
+            "rect": outcome.rect,
+            "detail": outcome.detail,
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (target_kind, default_app);
+        Err(format!(
+            "locate_target for Mail desktop is not supported on {}",
+            std::env::consts::OS
+        ))
+    }
+}
 
 /// Returns exact macOS `open` arguments for silent background launch (`open -g -a`).
 pub fn silent_launch_args(app_name: &str) -> [&str; 3] {
@@ -1392,6 +1669,7 @@ impl LocalMailAdapter {
                     "archived": true
                 }))
             }
+            "locate_target" => locate_mail_target(self.kind, params, self.offline_mock).await,
             other => Err(format!("unknown action `{other}`")),
         }
     }
@@ -1482,12 +1760,64 @@ mod tests {
             build_apple_mail_inbox_script(),
             build_apple_mail_fetch_body_script(),
             build_apple_mail_send_script(),
+            build_apple_mail_window_bounds_script(),
         ] {
             assert!(
                 !script.to_ascii_lowercase().contains("activate"),
-                "Mail.app script must NEVER steal focus via activate"
+                "Mail.app read/send/bounds script must NEVER steal focus via activate"
             );
         }
+    }
+
+    #[test]
+    fn parses_applescript_window_bounds_to_screen_rect() {
+        let rect = parse_applescript_bounds("120, 64, 1320, 864").expect("valid bounds");
+        assert_eq!(
+            rect,
+            ScreenRect {
+                x: 120.0,
+                y: 64.0,
+                width: 1200.0,
+                height: 800.0,
+            }
+        );
+        assert!(parse_applescript_bounds("").is_none());
+        assert!(parse_applescript_bounds("500, 200, 100, 100").is_none());
+    }
+
+    #[tokio::test]
+    async fn locate_target_mock_returns_window_rect_and_validates_params() {
+        let adapter = LocalMailAdapter::new_with_options(LocalMailKind::AppleMail, true, vec![]);
+        let res = adapter
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "target_id": "mail:abc123",
+                    "display_name": "Weekly Sync",
+                    "mock_window": { "x": 160.0, "y": 80.0, "width": 1100.0, "height": 740.0 }
+                }),
+            )
+            .await
+            .expect("mock mail locate must succeed");
+        assert_eq!(res["located"], json!(true));
+        assert_eq!(res["precision"], json!("window"));
+        assert_eq!(res["app"], json!("Mail"));
+        assert_eq!(res["rect"]["x"], json!(160.0));
+        assert_eq!(res["rect"]["width"], json!(1100.0));
+
+        assert!(
+            adapter
+                .invoke_action("locate_target", &json!({ "target_kind": "bad" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            adapter
+                .invoke_action("locate_target", &json!({}))
+                .await
+                .is_err()
+        );
     }
 
     #[test]

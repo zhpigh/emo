@@ -17,6 +17,7 @@ use crate::config::{
 };
 use crate::local::{
     DEFAULT_LOCAL_POLL_MS, ENV_POLL_MS, LocalFeishuAdapter, LocalFeishuKind, detect_local_feishu,
+    locate_feishu_target,
 };
 use crate::transport::{FeishuRestClient, parse_feishu_targets};
 use crate::ws::{InboundItem, WsStatusEvent, run_long_connection};
@@ -69,6 +70,22 @@ pub fn action_specs() -> Vec<PluginActionSpec> {
                 "properties": {
                     "calendar_id": { "type": "string" },
                     "limit": { "type": "integer" }
+                }
+            }),
+            requires_approval: false,
+        },
+        PluginActionSpec {
+            name: "locate_target".into(),
+            description: "Bring Feishu/Lark desktop forward and return screen coordinates for a target conversation, contact, or group row".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "target_kind": {
+                        "type": "string",
+                        "enum": ["conversation", "contact", "group_owner"]
+                    },
+                    "target_id": { "type": "string" },
+                    "display_name": { "type": "string" }
                 }
             }),
             requires_approval: false,
@@ -728,7 +745,14 @@ pub async fn run_stdio() {
                     ActiveBackend::Rest(rest) => {
                         let rest = Arc::clone(rest);
                         tokio::spawn(async move {
-                            let frame = match rest.invoke_action(&normalized, &params).await {
+                            let res = if normalized == "locate_target" {
+                                locate_feishu_target(&params, Vec::new(), false).await
+                            } else {
+                                rest.invoke_action(&normalized, &params)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            };
+                            let frame = match res {
                                 Ok(data) => PluginToHost::ActionResult {
                                     request_id,
                                     ok: true,
@@ -739,7 +763,7 @@ pub async fn run_stdio() {
                                     request_id,
                                     ok: false,
                                     data: None,
-                                    error: Some(err.to_string()),
+                                    error: Some(err),
                                 },
                             };
                             let _ = writer.emit(&frame).await;

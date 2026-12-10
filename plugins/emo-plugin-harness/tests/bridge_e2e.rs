@@ -138,7 +138,12 @@ fn bidirectional_bridge_over_unix_socket_end_to_end() {
         } => {
             assert_eq!(plugin_id, "codex");
             assert_eq!(channel_id, "codex");
-            assert_eq!(actions.len(), 3);
+            assert_eq!(actions.len(), 4);
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| a.name == "locate_target" && !a.requires_approval)
+            );
         }
         other => panic!("expected Hello, got {other:?}"),
     }
@@ -253,6 +258,32 @@ fn bidirectional_bridge_over_unix_socket_end_to_end() {
         other => panic!("expected ActionResult, got {other:?}"),
     }
 
+    send_host(
+        &mut stdin,
+        &HostToPlugin::InvokeAction {
+            request_id: "r_loc".into(),
+            action: "locate_target".into(),
+            params: json!({
+                "target_kind": "conversation",
+                "target_id": "sess_codex_42",
+                "display_name": "Codex · PR #42",
+                "mock_app": "Orca",
+                "mock_window": { "x": 80.0, "y": 40.0, "width": 1400.0, "height": 900.0 }
+            }),
+        },
+    );
+    match read_plugin(&mut stdout) {
+        PluginToHost::ActionResult { ok, data, .. } => {
+            assert!(ok);
+            let payload = data.unwrap();
+            assert_eq!(payload["located"], json!(true));
+            assert_eq!(payload["precision"], json!("window"));
+            assert_eq!(payload["app"], json!("Orca"));
+            assert_eq!(payload["rect"]["width"], json!(1400.0));
+        }
+        other => panic!("expected ActionResult for locate_target, got {other:?}"),
+    }
+
     send_host(&mut stdin, &HostToPlugin::Shutdown { reason: None });
     let _ = read_plugin(&mut stdout);
     drop(stdin);
@@ -266,4 +297,259 @@ fn bidirectional_bridge_over_unix_socket_end_to_end() {
             && f["conversation_id"] == json!("sess_codex_42")
             && f["text"] == json!("HUMAN_REPLY_CANARY_99")
     }));
+}
+
+#[cfg(unix)]
+#[test]
+fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    use emo_proto::{HostToPlugin, PluginToHost};
+    use serde_json::json;
+
+    const PROMPT_CANARY: &str = "PRIVATE_CLI_PROMPT_CANARY_88412";
+    const BODY_CANARY: &str = "HARNESS_LOCAL_BODY_CANARY_55129";
+
+    let emo_home = tempfile::tempdir().unwrap();
+    let sock_dir = emo_home.path().join("run/harness");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    // Place an inactive bridge socket file under $EMO_HOME/run/harness/*.sock to verify metadata discovery.
+    let sock_file = sock_dir.join("gemini-live.sock");
+    std::fs::write(&sock_file, b"").unwrap();
+
+    let mock_ps = format!(
+        "\
+100 1 /Applications/Orca.app/Contents/MacOS/Orca /Applications/Orca.app/Contents/MacOS/Orca
+201 100 zsh -zsh
+301 201 codex /opt/homebrew/bin/codex --model gpt-5.4 -p {PROMPT_CANARY}
+302 201 node node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --model claude-sonnet-4-5
+303 201 language_server_macos /Applications/Orca.app/Contents/Resources/agy-sessions/language_server_macos
+"
+    );
+
+    let bin = env!("CARGO_BIN_EXE_emo-plugin-harness");
+    let mut child = Command::new(bin)
+        .env("EMO_HARNESS_MODE", "auto")
+        .env("EMO_HARNESS_CHANNEL", "harness")
+        .env("EMO_HOME", emo_home.path())
+        .env("EMO_HARNESS_DISCOVERY_DIRS", &sock_dir)
+        .env("EMO_HARNESS_MOCK_PS", &mock_ps)
+        .env("EMO_HARNESS_MOCK_LOCATE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let send_host = |w: &mut std::process::ChildStdin, frame: &HostToPlugin| {
+        let line = serde_json::to_string(frame).unwrap();
+        writeln!(w, "{line}").unwrap();
+        w.flush().unwrap();
+    };
+    let read_plugin = |r: &mut BufReader<std::process::ChildStdout>| -> PluginToHost {
+        loop {
+            let mut s = String::new();
+            r.read_line(&mut s).unwrap();
+            let frame: PluginToHost = serde_json::from_str(s.trim()).unwrap();
+            if matches!(
+                frame,
+                PluginToHost::Status {
+                    request_id: None,
+                    ..
+                }
+            ) {
+                continue;
+            }
+            return frame;
+        }
+    };
+
+    send_host(
+        &mut stdin,
+        &HostToPlugin::Hello {
+            protocol_version: 1,
+            host_version: "0.2.0".into(),
+        },
+    );
+    match read_plugin(&mut stdout) {
+        PluginToHost::Hello {
+            channel_id,
+            actions,
+            ..
+        } => {
+            assert_eq!(channel_id, "harness");
+            assert_eq!(actions.len(), 4);
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| a.name == "locate_target" && !a.requires_approval)
+            );
+        }
+        other => panic!("expected Hello, got {other:?}"),
+    }
+
+    send_host(
+        &mut stdin,
+        &HostToPlugin::Connect {
+            channel_id: "harness".into(),
+            config: json!({}),
+        },
+    );
+
+    send_host(
+        &mut stdin,
+        &HostToPlugin::ListConversations {
+            request_id: "c1".into(),
+            limit: Some(20),
+        },
+    );
+    match read_plugin(&mut stdout) {
+        PluginToHost::Conversations { conversations, .. } => {
+            let ids: Vec<&str> = conversations
+                .iter()
+                .map(|c| c.conversation_id.as_str())
+                .collect();
+            assert!(
+                ids.contains(&"local:codex:pid-301"),
+                "missing codex: {ids:?}"
+            );
+            assert!(
+                ids.contains(&"local:claude-code:pid-302"),
+                "missing claude-code: {ids:?}"
+            );
+            assert!(
+                ids.contains(&"local:antigravity:pid-303"),
+                "missing antigravity: {ids:?}"
+            );
+            assert!(
+                ids.contains(&"bridge:gemini:gemini-live"),
+                "missing gemini bridge sock: {ids:?}"
+            );
+            for conv in &conversations {
+                assert!(
+                    !conv.title.contains(PROMPT_CANARY),
+                    "prompt args must never appear in discovered conversation title"
+                );
+            }
+        }
+        other => panic!("expected Conversations, got {other:?}"),
+    }
+
+    send_host(
+        &mut stdin,
+        &HostToPlugin::ListContacts {
+            request_id: "ct1".into(),
+            query: None,
+            limit: Some(20),
+        },
+    );
+    match read_plugin(&mut stdout) {
+        PluginToHost::Contacts { contacts, .. } => {
+            let handles: Vec<&str> = contacts
+                .iter()
+                .filter_map(|c| c.handle.as_deref())
+                .collect();
+            assert!(handles.iter().any(|h| h.starts_with("codex")));
+            assert!(handles.iter().any(|h| h.starts_with("claude-code")));
+            assert!(handles.iter().any(|h| h.starts_with("antigravity")));
+            assert!(handles.iter().any(|h| h.starts_with("gemini")));
+            for ct in &contacts {
+                assert!(!ct.display_name.contains(PROMPT_CANARY));
+            }
+        }
+        other => panic!("expected Contacts, got {other:?}"),
+    }
+
+    // Send & fetch local RAM-only message
+    send_host(
+        &mut stdin,
+        &HostToPlugin::Send {
+            request_id: "s1".into(),
+            conversation_id: "local:codex:pid-301".into(),
+            text: BODY_CANARY.into(),
+            reply_to: None,
+        },
+    );
+    match read_plugin(&mut stdout) {
+        PluginToHost::SendResult { ok, .. } => assert!(ok),
+        other => panic!("expected SendResult, got {other:?}"),
+    }
+
+    send_host(
+        &mut stdin,
+        &HostToPlugin::FetchMessages {
+            request_id: "f1".into(),
+            conversation_id: "local:codex:pid-301".into(),
+            limit: Some(10),
+        },
+    );
+    match read_plugin(&mut stdout) {
+        PluginToHost::Messages { messages, .. } => {
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].text.as_deref(), Some(BODY_CANARY));
+        }
+        other => panic!("expected Messages, got {other:?}"),
+    }
+
+    // Invoke locate_target on discovered Orca-hosted Codex session
+    send_host(
+        &mut stdin,
+        &HostToPlugin::InvokeAction {
+            request_id: "loc1".into(),
+            action: "locate_target".into(),
+            params: json!({
+                "target_kind": "conversation",
+                "target_id": "local:codex:pid-301"
+            }),
+        },
+    );
+    match read_plugin(&mut stdout) {
+        PluginToHost::ActionResult { ok, data, .. } => {
+            assert!(ok);
+            let payload = data.unwrap();
+            assert_eq!(payload["located"], json!(true));
+            assert_eq!(payload["precision"], json!("window"));
+            assert_eq!(payload["app"], json!("Orca"));
+            assert!(payload["rect"]["width"].as_f64().unwrap() >= 16.0);
+        }
+        other => panic!("expected ActionResult for locate_target, got {other:?}"),
+    }
+
+    send_host(&mut stdin, &HostToPlugin::Shutdown { reason: None });
+    let _ = read_plugin(&mut stdout);
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains(BODY_CANARY));
+    assert!(!stderr.contains(PROMPT_CANARY));
+
+    // Confirm ZERO message bodies or extra files written anywhere under $EMO_HOME
+    fn walk_files(dir: &std::path::Path, acc: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk_files(&p, acc);
+            } else {
+                acc.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk_files(emo_home.path(), &mut files);
+    assert_eq!(
+        files,
+        vec![sock_file],
+        "emo-plugin-harness must not create any files under EMO_HOME"
+    );
+    for f in files {
+        let bytes = std::fs::read(&f).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(BODY_CANARY));
+        assert!(!text.contains(PROMPT_CANARY));
+    }
 }

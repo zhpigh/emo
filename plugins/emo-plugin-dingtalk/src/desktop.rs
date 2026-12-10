@@ -13,13 +13,13 @@ use std::ffi::{CStr, c_char};
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 #[cfg(target_os = "macos")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use emo_proto::{
     Envelope, MessageKind, MessageView, PluginContact, PluginContactKind, PluginConversation,
     PluginConversationKind,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 #[cfg(target_os = "macos")]
@@ -47,6 +47,8 @@ struct EmoDtReadinessC {
     app_pid: i32,
     is_focused: i32,
     main_window_id: u32,
+    main_x: f64,
+    main_y: f64,
     main_w: f64,
     main_h: f64,
     looks_like_login_window: i32,
@@ -67,6 +69,7 @@ unsafe extern "C" {
         out_used_sck: *mut i32,
     ) -> i32;
     fn emo_dt_free_string(ptr: *mut c_char);
+    fn emo_dt_activate_app(pid: i32) -> i32;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,10 +82,58 @@ pub struct DesktopReadiness {
     pub app_pid: Option<i32>,
     pub is_focused: bool,
     pub main_window_id: Option<u32>,
+    pub window_x: f64,
+    pub window_y: f64,
     pub window_width: f64,
     pub window_height: f64,
     pub login_required: bool,
     pub window_count: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocateTargetKind {
+    Conversation,
+    Contact,
+    GroupOwner,
+}
+
+impl LocateTargetKind {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "conversation" => Ok(Self::Conversation),
+            "contact" => Ok(Self::Contact),
+            "group_owner" => Ok(Self::GroupOwner),
+            other => Err(format!(
+                "invalid target_kind `{other}` (expected conversation|contact|group_owner)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocatePrecision {
+    Row,
+    Window,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScreenRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocateTargetOutcome {
+    pub located: bool,
+    pub precision: LocatePrecision,
+    pub app: String,
+    pub rect: ScreenRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -127,6 +178,7 @@ pub struct ParsedConversation {
     pub unread_count: u32,
     pub preview: Option<String>,
     pub time_label: Option<String>,
+    pub row_y: f64,
 }
 
 #[derive(Clone)]
@@ -225,6 +277,8 @@ pub fn inspect_desktop_readiness() -> DesktopReadiness {
             app_pid: (c.app_pid > 0).then_some(c.app_pid),
             is_focused: c.is_focused != 0,
             main_window_id: (c.main_window_id > 0).then_some(c.main_window_id),
+            window_x: c.main_x,
+            window_y: c.main_y,
             window_width: c.main_w,
             window_height: c.main_h,
             login_required: c.looks_like_login_window != 0,
@@ -693,6 +747,7 @@ pub fn parse_dingtalk_snapshot(snapshot: &DesktopSnapshot) -> ParsedDingTalkWind
             unread_count: row.unread,
             preview: row.preview,
             time_label: row.time_label,
+            row_y: row.title_y,
         });
     }
 
@@ -757,6 +812,341 @@ pub fn parse_dingtalk_snapshot(snapshot: &DesktopSnapshot) -> ParsedDingTalkWind
         contacts: contacts_map.into_values().collect(),
         active_header,
         active_messages,
+    }
+}
+
+pub fn parse_locate_params(
+    params: &Value,
+) -> Result<(LocateTargetKind, Option<String>, Option<String>), String> {
+    let target_kind = match params.get("target_kind") {
+        None | Some(Value::Null) => LocateTargetKind::Conversation,
+        Some(v) => {
+            let raw = v
+                .as_str()
+                .ok_or_else(|| "`target_kind` must be a string".to_owned())?;
+            LocateTargetKind::parse(raw)?
+        }
+    };
+    let target_id = params
+        .get("target_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let display_name = params
+        .get("display_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if target_id.is_none() && display_name.is_none() {
+        return Err("locate_target requires at least one of `target_id` or `display_name`".into());
+    }
+    Ok((target_kind, target_id, display_name))
+}
+
+fn title_matches_candidate(observed: &str, candidate: &str) -> bool {
+    let obs = normalize_title(observed).to_lowercase();
+    let cand = normalize_title(candidate).to_lowercase();
+    if obs.is_empty() || cand.is_empty() {
+        return false;
+    }
+    obs == cand || (cand.chars().count() >= 2 && (obs.contains(&cand) || cand.contains(&obs)))
+}
+
+fn estimate_row_pitch(conversations: &[ParsedConversation]) -> f64 {
+    if conversations.len() < 2 {
+        return 0.072;
+    }
+    let mut diffs: Vec<f64> = conversations
+        .windows(2)
+        .map(|w| (w[1].row_y - w[0].row_y).abs())
+        .filter(|&d| (0.040..=0.140).contains(&d))
+        .collect();
+    if diffs.is_empty() {
+        return 0.072;
+    }
+    diffs.sort_by(f64::total_cmp);
+    diffs[diffs.len() / 2].clamp(0.055, 0.105)
+}
+
+/// Isolate a target conversation, contact, or group row inside a captured DingTalk
+/// desktop sidebar snapshot and convert normalized coordinates to screen bounds.
+pub fn locate_sidebar_row_rect(
+    snapshot: &DesktopSnapshot,
+    parsed: &ParsedDingTalkWindow,
+    readiness: &DesktopReadiness,
+    target_id: Option<&str>,
+    candidate_titles: &[String],
+) -> Option<ScreenRect> {
+    if parsed.login_screen_detected
+        || readiness.window_width <= 0.0
+        || readiness.window_height <= 0.0
+    {
+        return None;
+    }
+
+    let divider_x = infer_divider_x(&snapshot.boxes);
+    let col_x = DEFAULT_NAV_MAX_X;
+    let col_w = (divider_x - col_x).clamp(0.14, 0.34);
+    let row_step = estimate_row_pitch(&parsed.conversations);
+
+    let matched_conv = parsed.conversations.iter().find(|conv| {
+        if let Some(tid) = target_id
+            && conv.conversation_id == tid
+        {
+            return true;
+        }
+        candidate_titles
+            .iter()
+            .any(|cand| title_matches_candidate(&conv.title, cand))
+    });
+
+    if let Some(conv) = matched_conv {
+        let top = (conv.row_y - row_step * 0.16).clamp(LIST_MIN_Y, 0.94);
+        let height = (row_step * 0.92).clamp(0.050, (0.985 - top).max(0.050));
+        return Some(ScreenRect {
+            x: (readiness.window_x + col_x * readiness.window_width).round(),
+            y: (readiness.window_y + top * readiness.window_height).round(),
+            width: (col_w * readiness.window_width).round().max(16.0),
+            height: (height * readiness.window_height).round().max(16.0),
+        });
+    }
+
+    if !candidate_titles.is_empty() {
+        let matched_box = snapshot.boxes.iter().find(|b| {
+            b.x >= DEFAULT_NAV_MAX_X
+                && b.x < divider_x
+                && b.y >= LIST_MIN_Y
+                && b.y < 0.985
+                && !is_chrome_noise(&b.text)
+                && candidate_titles
+                    .iter()
+                    .any(|cand| title_matches_candidate(&b.text, cand))
+        });
+
+        if let Some(b) = matched_box {
+            let row_h = (b.h * 2.5).clamp(0.050, 0.095);
+            let top = (b.y - row_h * 0.20).clamp(LIST_MIN_Y, 0.94);
+            let height = row_h.min((0.985 - top).max(0.045));
+            return Some(ScreenRect {
+                x: (readiness.window_x + col_x * readiness.window_width).round(),
+                y: (readiness.window_y + top * readiness.window_height).round(),
+                width: (col_w * readiness.window_width).round().max(16.0),
+                height: (height * readiness.window_height).round().max(16.0),
+            });
+        }
+    }
+
+    None
+}
+
+/// Explicitly bring DingTalk.app forward ONLY during user-initiated `locate_target`.
+#[cfg(target_os = "macos")]
+fn activate_dingtalk_for_locate() -> Result<DesktopReadiness, String> {
+    let initial = inspect_desktop_readiness();
+    if initial.screen_locked {
+        return Err("macOS screen is locked; unlock the host before locating DingTalk".into());
+    }
+    if !initial.app_running && !is_macos_app_installed("DingTalk") {
+        return Err("DingTalk desktop app is not running or installed".into());
+    }
+
+    let _ = std::process::Command::new("open")
+        .args(["-a", "DingTalk"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let pid = initial.app_pid.unwrap_or(0);
+    let _ = unsafe { emo_dt_activate_app(pid) };
+
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    loop {
+        let cur = inspect_desktop_readiness();
+        if cur.app_running
+            && cur.main_window_id.is_some()
+            && cur.window_width > 0.0
+            && cur.window_height > 0.0
+        {
+            return Ok(cur);
+        }
+        if Instant::now() >= deadline {
+            if !cur.app_running {
+                return Err("DingTalk desktop app is not running".into());
+            }
+            return Err("DingTalk main window not found".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Locate a target in DingTalk desktop, matching sidebar OCR rows with main-window fallback.
+pub async fn locate_dingtalk_target(
+    params: &Value,
+    mut candidate_titles: Vec<String>,
+    offline_mock: bool,
+) -> Result<Value, String> {
+    let (target_kind, target_id, display_name) = parse_locate_params(params)?;
+    if let Some(ref name) = display_name {
+        candidate_titles.push(name.clone());
+    }
+    if let Some(ref tid) = target_id
+        && !tid.starts_with("dt_conv_")
+        && !tid.starts_with("dt_contact_")
+        && !tid.starts_with("user:")
+        && !tid.starts_with("group:")
+    {
+        candidate_titles.push(tid.clone());
+    }
+
+    if offline_mock || params.get("mock_window").is_some() {
+        let readiness = DesktopReadiness {
+            platform: "mock",
+            accessibility_granted: true,
+            screen_recording_granted: true,
+            screen_locked: false,
+            app_running: true,
+            app_pid: Some(4343),
+            is_focused: true,
+            main_window_id: Some(9002),
+            window_x: params
+                .pointer("/mock_window/x")
+                .and_then(Value::as_f64)
+                .unwrap_or(140.0),
+            window_y: params
+                .pointer("/mock_window/y")
+                .and_then(Value::as_f64)
+                .unwrap_or(90.0),
+            window_width: params
+                .pointer("/mock_window/width")
+                .and_then(Value::as_f64)
+                .unwrap_or(1240.0),
+            window_height: params
+                .pointer("/mock_window/height")
+                .and_then(Value::as_f64)
+                .unwrap_or(820.0),
+            login_required: false,
+            window_count: 1,
+        };
+        let window_rect = ScreenRect {
+            x: readiness.window_x.round(),
+            y: readiness.window_y.round(),
+            width: readiness.window_width.round().max(16.0),
+            height: readiness.window_height.round().max(16.0),
+        };
+        let mock_boxes: Vec<OcrBox> = params
+            .get("mock_boxes")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let snap = DesktopSnapshot {
+            width: readiness.window_width as i32,
+            height: readiness.window_height as i32,
+            boxes: mock_boxes,
+            ..DesktopSnapshot::default()
+        };
+        let parsed = parse_dingtalk_snapshot(&snap);
+        let outcome = if let Some(row_rect) = locate_sidebar_row_rect(
+            &snap,
+            &parsed,
+            &readiness,
+            target_id.as_deref(),
+            &candidate_titles,
+        ) {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::Row,
+                app: "DingTalk".into(),
+                rect: row_rect,
+                detail: Some("matched target row in DingTalk sidebar".into()),
+            }
+        } else {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::Window,
+                app: "DingTalk".into(),
+                rect: window_rect,
+                detail: Some(
+                    "exact sidebar row not visible; fell back to DingTalk main window bounds"
+                        .into(),
+                ),
+            }
+        };
+        return Ok(json!({
+            "action": "locate_target",
+            "located": outcome.located,
+            "precision": outcome.precision,
+            "app": outcome.app,
+            "target_kind": target_kind,
+            "rect": outcome.rect,
+            "detail": outcome.detail,
+        }));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let outcome =
+            tokio::task::spawn_blocking(move || -> Result<LocateTargetOutcome, String> {
+                let readiness = activate_dingtalk_for_locate()?;
+                let window_rect = ScreenRect {
+                    x: readiness.window_x.round(),
+                    y: readiness.window_y.round(),
+                    width: readiness.window_width.round().max(16.0),
+                    height: readiness.window_height.round().max(16.0),
+                };
+                if readiness.screen_recording_granted
+                    && !readiness.login_required
+                    && let Some(snap) = capture_macos_snapshot()
+                {
+                    let parsed = parse_dingtalk_snapshot(&snap);
+                    if let Some(row_rect) = locate_sidebar_row_rect(
+                        &snap,
+                        &parsed,
+                        &readiness,
+                        target_id.as_deref(),
+                        &candidate_titles,
+                    ) {
+                        return Ok(LocateTargetOutcome {
+                            located: true,
+                            precision: LocatePrecision::Row,
+                            app: "DingTalk".into(),
+                            rect: row_rect,
+                            detail: Some("matched target row in DingTalk sidebar".into()),
+                        });
+                    }
+                }
+                Ok(LocateTargetOutcome {
+                    located: true,
+                    precision: LocatePrecision::Window,
+                    app: "DingTalk".into(),
+                    rect: window_rect,
+                    detail: Some(
+                        "exact sidebar row not visible; fell back to DingTalk main window bounds"
+                            .into(),
+                    ),
+                })
+            })
+            .await
+            .map_err(|e| format!("dingtalk locate task failed: {e}"))??;
+
+        Ok(json!({
+            "action": "locate_target",
+            "located": outcome.located,
+            "precision": outcome.precision,
+            "app": outcome.app,
+            "target_kind": target_kind,
+            "rect": outcome.rect,
+            "detail": outcome.detail,
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (target_kind, target_id, candidate_titles);
+        Err(format!(
+            "locate_target for DingTalk desktop is not supported on {}",
+            std::env::consts::OS
+        ))
     }
 }
 
@@ -1022,6 +1412,35 @@ impl DesktopAdapter {
                 "mode": "desktop",
                 "approvals": []
             })),
+            "locate_target" => {
+                let mut candidates = Vec::new();
+                if let Some(tid) = params
+                    .get("target_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Some(conv) = self
+                        .conversations
+                        .lock()
+                        .await
+                        .iter()
+                        .find(|c| c.conversation_id == tid)
+                    {
+                        candidates.push(conv.title.clone());
+                    }
+                    if let Some(ct) = self
+                        .contacts
+                        .lock()
+                        .await
+                        .iter()
+                        .find(|c| c.contact_id == tid)
+                    {
+                        candidates.push(ct.display_name.clone());
+                    }
+                }
+                locate_dingtalk_target(params, candidates, self.offline_mock).await
+            }
             other => Err(format!("unknown action `{other}`")),
         }
     }
@@ -1156,5 +1575,96 @@ mod tests {
         assert_eq!(parsed.active_messages.len(), 2);
         assert!(!parsed.active_messages[0].outgoing);
         assert!(parsed.active_messages[1].outgoing);
+
+        let readiness = DesktopReadiness {
+            platform: "mock",
+            accessibility_granted: true,
+            screen_recording_granted: true,
+            screen_locked: false,
+            app_running: true,
+            app_pid: Some(777),
+            is_focused: true,
+            main_window_id: Some(88),
+            window_x: 100.0,
+            window_y: 60.0,
+            window_width: 1200.0,
+            window_height: 800.0,
+            login_required: false,
+            window_count: 1,
+        };
+        let row = locate_sidebar_row_rect(
+            &snap,
+            &parsed,
+            &readiness,
+            Some(&parsed.conversations[1].conversation_id),
+            &["研发项目群".to_owned()],
+        )
+        .expect("should match DingTalk sidebar group row");
+        assert!(row.x >= readiness.window_x);
+        assert!(row.y >= readiness.window_y);
+        assert!(row.width < readiness.window_width * 0.45);
+        assert!(row.height < readiness.window_height * 0.15);
+
+        assert!(
+            locate_sidebar_row_rect(
+                &snap,
+                &parsed,
+                &readiness,
+                None,
+                &["Missing Chat".to_owned()]
+            )
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn locate_target_mock_returns_row_and_window_fallback_and_validates_params() {
+        let adapter = DesktopAdapter::new_with_mode(true);
+        let row_res = adapter
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "display_name": "Alice Chen",
+                    "mock_window": { "x": 100.0, "y": 60.0, "width": 1200.0, "height": 800.0 },
+                    "mock_boxes": [
+                        { "text": "Alice Chen", "x": 0.177, "y": 0.214, "w": 0.06, "h": 0.02 }
+                    ]
+                }),
+            )
+            .await
+            .expect("row locate must succeed");
+        assert_eq!(row_res["located"], json!(true));
+        assert_eq!(row_res["precision"], json!("row"));
+        assert_eq!(row_res["app"], json!("DingTalk"));
+        assert!(row_res["rect"]["width"].as_f64().unwrap() < 450.0);
+
+        let win_res = adapter
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "group_owner",
+                    "display_name": "Offscreen Group"
+                }),
+            )
+            .await
+            .expect("window fallback must succeed");
+        assert_eq!(win_res["located"], json!(true));
+        assert_eq!(win_res["precision"], json!("window"));
+        assert_eq!(win_res["app"], json!("DingTalk"));
+        assert_eq!(win_res["rect"]["width"], json!(1240.0));
+
+        assert!(
+            adapter
+                .invoke_action("locate_target", &json!({ "target_kind": "bad" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            adapter
+                .invoke_action("locate_target", &json!({}))
+                .await
+                .is_err()
+        );
     }
 }

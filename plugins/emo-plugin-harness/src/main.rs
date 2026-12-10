@@ -8,13 +8,19 @@
 //! - Loopback-only / local Unix-domain socket bridge connections; never listens publicly or connects off-host.
 //! - Speaks frozen Channel Plugin Protocol v1 NDJSON over stdin/stdout.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+#[cfg(target_os = "macos")]
+use std::ffi::CString;
+#[cfg(target_os = "macos")]
+use std::ffi::c_char;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use emo_proto::{
     Envelope, HostToPlugin, MessageKind, MessageView, PROTOCOL_VERSION, PluginActionSpec,
@@ -28,6 +34,79 @@ use zeroize::Zeroizing;
 const MAX_HISTORY_PER_CONV: usize = 200;
 const MAX_TOTAL_HISTORY: usize = 1000;
 const BRIDGE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
+const DISCOVERY_TTL: Duration = Duration::from_millis(1500);
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+struct EmoHarnessWindowC {
+    found: i32,
+    screen_locked: i32,
+    app_pid: i32,
+    window_id: u32,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn emo_harness_find_window(app_name: *const c_char, pid: i32, out: *mut EmoHarnessWindowC);
+    fn emo_harness_activate_app(app_name: *const c_char, pid: i32) -> i32;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LocateTargetKind {
+    Conversation,
+    Contact,
+    GroupOwner,
+}
+
+impl LocateTargetKind {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "conversation" => Ok(Self::Conversation),
+            "contact" => Ok(Self::Contact),
+            "group_owner" => Ok(Self::GroupOwner),
+            other => Err(format!(
+                "invalid target_kind `{other}` (expected conversation|contact|group_owner)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LocatePrecision {
+    Window,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct ScreenRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionOrigin {
+    Manual,
+    Bridge,
+    DiscoveredLocal,
+}
+
+#[derive(Debug, Clone)]
+struct DiscoveredSession {
+    session_id: String,
+    title: String,
+    harness: String,
+    model: String,
+    pid: Option<i32>,
+    host_app: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HarnessMode {
@@ -85,6 +164,9 @@ struct SessionRecord {
     unread_count: u32,
     last_activity_ms: i64,
     interrupted_count: u32,
+    origin: SessionOrigin,
+    pid: Option<i32>,
+    host_app: Option<String>,
 }
 
 #[derive(Default)]
@@ -108,6 +190,32 @@ impl HarnessState {
         kind: Option<PluginConversationKind>,
         now_ms: i64,
     ) -> SessionRecord {
+        self.upsert_session_with_meta(
+            session_id,
+            title,
+            harness,
+            model,
+            kind,
+            now_ms,
+            SessionOrigin::Manual,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upsert_session_with_meta(
+        &mut self,
+        session_id: String,
+        title: Option<String>,
+        harness: Option<String>,
+        model: Option<String>,
+        kind: Option<PluginConversationKind>,
+        now_ms: i64,
+        origin: SessionOrigin,
+        pid: Option<i32>,
+        host_app: Option<String>,
+    ) -> SessionRecord {
         let entry = self
             .sessions
             .entry(session_id.clone())
@@ -120,6 +228,9 @@ impl HarnessState {
                 unread_count: 0,
                 last_activity_ms: now_ms,
                 interrupted_count: 0,
+                origin,
+                pid,
+                host_app: host_app.clone(),
             });
         if let Some(t) = title
             && !t.trim().is_empty()
@@ -138,6 +249,15 @@ impl HarnessState {
         }
         if let Some(k) = kind {
             entry.kind = k;
+        }
+        if pid.is_some() {
+            entry.pid = pid;
+        }
+        if host_app.is_some() {
+            entry.host_app = host_app;
+        }
+        if origin == SessionOrigin::Bridge {
+            entry.origin = SessionOrigin::Bridge;
         }
         entry.last_activity_ms = entry.last_activity_ms.max(now_ms);
         let rec = entry.clone();
@@ -169,6 +289,74 @@ impl HarnessState {
             });
 
         rec
+    }
+
+    fn sync_discovered_local(&mut self, discovered: Vec<DiscoveredSession>, now_ms: i64) {
+        let fresh_ids: HashSet<String> = discovered.iter().map(|d| d.session_id.clone()).collect();
+        let stale_ids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(id, rec)| {
+                rec.origin == SessionOrigin::DiscoveredLocal && !fresh_ids.contains(*id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale_ids {
+            self.sessions.remove(&id);
+            self.contacts.remove(&id);
+        }
+        for d in discovered {
+            // Never overwrite an active bridged or manually spawned session with the same id.
+            if self
+                .sessions
+                .get(&d.session_id)
+                .is_some_and(|existing| existing.origin != SessionOrigin::DiscoveredLocal)
+            {
+                continue;
+            }
+            self.upsert_session_with_meta(
+                d.session_id,
+                Some(d.title),
+                Some(d.harness),
+                (!d.model.is_empty()).then_some(d.model),
+                Some(PluginConversationKind::Direct),
+                now_ms,
+                SessionOrigin::DiscoveredLocal,
+                d.pid,
+                d.host_app,
+            );
+        }
+    }
+
+    fn find_session_for_locate(
+        &self,
+        target_id: Option<&str>,
+        display_name: Option<&str>,
+    ) -> Option<SessionRecord> {
+        if let Some(tid) = target_id
+            && let Some(rec) = self.sessions.get(tid)
+        {
+            return Some(rec.clone());
+        }
+        if let Some(name) = display_name {
+            let needle = name.trim().to_ascii_lowercase();
+            if !needle.is_empty() {
+                if let Some(rec) = self
+                    .sessions
+                    .values()
+                    .find(|s| s.title.to_ascii_lowercase() == needle)
+                {
+                    return Some(rec.clone());
+                }
+                if let Some(rec) = self.sessions.values().find(|s| {
+                    s.title.to_ascii_lowercase().contains(&needle)
+                        || s.harness.to_ascii_lowercase() == needle
+                }) {
+                    return Some(rec.clone());
+                }
+            }
+        }
+        None
     }
 
     fn upsert_contact(&mut self, contact: PluginContact) {
@@ -587,7 +775,10 @@ fn parse_loopback_bridge_addr(raw: &str) -> Result<SocketAddr, String> {
     Ok(addrs[0])
 }
 
-fn discover_bridge_endpoint(mode: HarnessMode) -> Result<Option<BridgeEndpoint>, String> {
+fn discover_bridge_endpoint(
+    mode: HarnessMode,
+    channel_id: &str,
+) -> Result<Option<BridgeEndpoint>, String> {
     #[cfg(unix)]
     if let Ok(sock) = std::env::var("EMO_HARNESS_BRIDGE_SOCK")
         && !sock.trim().is_empty()
@@ -609,21 +800,35 @@ fn discover_bridge_endpoint(mode: HarnessMode) -> Result<Option<BridgeEndpoint>,
         );
     }
 
-    // Auto / Local mode: scan local discovery directories for live `*.sock` NDJSON bridges.
+    if mode == HarnessMode::Local {
+        return Ok(None);
+    }
+
+    // Auto mode: scan local discovery directories for a live, connectable `*.sock` NDJSON bridge.
+    #[cfg(not(unix))]
+    let _ = channel_id;
     #[cfg(unix)]
     {
-        let dirs = discovery_dirs();
-        for dir in dirs {
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                let mut socks: Vec<PathBuf> = entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sock"))
-                    .collect();
-                socks.sort();
-                if let Some(first) = socks.into_iter().next() {
-                    return Ok(Some(BridgeEndpoint::Unix(first)));
+        use std::os::unix::net::UnixStream;
+        let mut candidates = discover_socket_paths();
+        // Prefer a socket whose filename matches the configured channel slug when scoped.
+        if channel_id != "harness" {
+            candidates.sort_by_key(|p| {
+                let stem = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if classify_harness_from_socket_stem(&stem) == channel_id {
+                    0u8
+                } else {
+                    1u8
                 }
+            });
+        }
+        for sock in candidates {
+            if UnixStream::connect(&sock).is_ok() {
+                return Ok(Some(BridgeEndpoint::Unix(sock)));
             }
         }
     }
@@ -644,12 +849,597 @@ fn discovery_dirs() -> Vec<PathBuf> {
             .collect();
     }
     let mut dirs = Vec::new();
+    if let Ok(emo_home) = std::env::var("EMO_HOME")
+        && !emo_home.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(emo_home.trim()).join("run/harness"));
+    }
     if let Ok(home) = std::env::var("HOME")
         && !home.trim().is_empty()
     {
-        dirs.push(PathBuf::from(home).join(".emo/harness-bridges"));
+        let h = PathBuf::from(home.trim());
+        let run_harness = h.join(".emo/run/harness");
+        if !dirs.contains(&run_harness) {
+            dirs.push(run_harness);
+        }
+        let legacy = h.join(".emo/harness-bridges");
+        if !dirs.contains(&legacy) {
+            dirs.push(legacy);
+        }
     }
     dirs
+}
+
+#[cfg(unix)]
+fn discover_socket_paths() -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut socks = Vec::new();
+    for dir in discovery_dirs() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut dir_socks: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("sock"))
+            .collect();
+        dir_socks.sort();
+        for p in dir_socks {
+            if seen.insert(p.clone()) {
+                socks.push(p);
+            }
+        }
+    }
+    socks
+}
+
+#[derive(Debug, Clone)]
+struct PsProcess {
+    pid: i32,
+    ppid: i32,
+    comm: String,
+    args: String,
+}
+
+fn parse_ps_output(raw: &str) -> Vec<PsProcess> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(pid_s) = parts.next() else {
+            continue;
+        };
+        let Some(ppid_s) = parts.next() else {
+            continue;
+        };
+        let Ok(pid) = pid_s.parse::<i32>() else {
+            continue;
+        };
+        let Ok(ppid) = ppid_s.parse::<i32>() else {
+            continue;
+        };
+        let Some(comm) = parts.next() else {
+            continue;
+        };
+        let rest: Vec<&str> = parts.collect();
+        let args = if rest.is_empty() {
+            comm.to_owned()
+        } else {
+            rest.join(" ")
+        };
+        out.push(PsProcess {
+            pid,
+            ppid,
+            comm: comm.to_owned(),
+            args,
+        });
+    }
+    out
+}
+
+fn basename_lower(path_like: &str) -> String {
+    let cleaned = path_like.trim_matches(['"', '\'']);
+    Path::new(cleaned)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(cleaned)
+        .to_ascii_lowercase()
+}
+
+fn classify_harness_process(comm: &str, args: &str) -> Option<&'static str> {
+    let comm_base = basename_lower(comm);
+    let args_low = args.to_ascii_lowercase();
+
+    // Never classify emo itself, build tools, shells, or inspectors as AI Harness sessions.
+    if comm_base.starts_with("emo-")
+        || matches!(
+            comm_base.as_str(),
+            "emo" | "ps" | "pgrep" | "grep" | "rg" | "cargo" | "rustc" | "sh" | "zsh" | "bash"
+        )
+        || args_low.contains("emo-plugin-harness")
+        || args_low.contains("emo-daemon")
+    {
+        return None;
+    }
+
+    let first_tok = args.split_whitespace().next().map(basename_lower);
+    let second_tok = args.split_whitespace().nth(1).map(basename_lower);
+
+    // 1. Codex
+    if matches!(comm_base.as_str(), "codex" | "codex-cli")
+        || matches!(first_tok.as_deref(), Some("codex" | "codex-cli"))
+        || (matches!(comm_base.as_str(), "node" | "bun" | "deno")
+            && (matches!(second_tok.as_deref(), Some("codex" | "codex-cli"))
+                || args_low.contains("@openai/codex")
+                || args_low.contains("/bin/codex")))
+    {
+        return Some("codex");
+    }
+
+    // 2. Claude Code
+    if matches!(comm_base.as_str(), "claude" | "claude-code")
+        || matches!(first_tok.as_deref(), Some("claude" | "claude-code"))
+        || (matches!(comm_base.as_str(), "node" | "bun" | "deno")
+            && (matches!(second_tok.as_deref(), Some("claude" | "claude-code"))
+                || args_low.contains("@anthropic-ai/claude-code")
+                || args_low.contains("/claude-code")
+                || args_low.contains("/bin/claude")))
+    {
+        return Some("claude-code");
+    }
+
+    // 3. Gemini CLI
+    if matches!(comm_base.as_str(), "gemini" | "gemini-cli")
+        || matches!(first_tok.as_deref(), Some("gemini" | "gemini-cli"))
+        || (matches!(comm_base.as_str(), "node" | "bun" | "deno")
+            && (matches!(second_tok.as_deref(), Some("gemini" | "gemini-cli"))
+                || args_low.contains("@google/gemini-cli")
+                || args_low.contains("/gemini-cli")
+                || args_low.contains("/bin/gemini")))
+    {
+        return Some("gemini");
+    }
+
+    // 4. Antigravity / Orca agy runtime
+    if matches!(comm_base.as_str(), "antigravity" | "agy")
+        || matches!(first_tok.as_deref(), Some("antigravity" | "agy"))
+        || (comm_base.starts_with("language_server")
+            && (args_low.contains("antigravity") || args_low.contains("agy-sessions")))
+        || (matches!(comm_base.as_str(), "node" | "bun" | "deno")
+            && (args_low.contains("antigravity") || args_low.contains("agy-sessions")))
+    {
+        return Some("antigravity");
+    }
+
+    None
+}
+
+/// Extract ONLY a safe model slug from `--model <slug>` or `-m <slug>`.
+/// Never extracts prompts, file paths, or arbitrary CLI arguments.
+fn extract_safe_model_arg(args: &str) -> Option<String> {
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let candidate = if let Some(val) = tok.strip_prefix("--model=") {
+            Some(val)
+        } else if matches!(*tok, "--model" | "-m") {
+            tokens.get(idx + 1).copied()
+        } else {
+            None
+        };
+        if let Some(raw) = candidate {
+            if raw.contains('"') || raw.contains('\'') {
+                continue;
+            }
+            if (2..=64).contains(&raw.len())
+                && !raw.starts_with('-')
+                && raw.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/')
+                })
+            {
+                return Some(raw.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn match_known_host_app(text: &str) -> Option<&'static str> {
+    let low = text.to_ascii_lowercase();
+    if low.contains("orca.app") || basename_lower(text) == "orca" {
+        return Some("Orca");
+    }
+    if low.contains("antigravity.app") || basename_lower(text) == "antigravity" {
+        return Some("Antigravity");
+    }
+    if low.contains("cursor.app") || basename_lower(text) == "cursor" {
+        return Some("Cursor");
+    }
+    if low.contains("visual studio code.app")
+        || low.contains("code helper")
+        || basename_lower(text) == "code"
+    {
+        return Some("Visual Studio Code");
+    }
+    if low.contains("iterm2.app") || low.contains("iterm.app") || basename_lower(text) == "iterm2" {
+        return Some("iTerm2");
+    }
+    if low.contains("ghostty.app") || basename_lower(text) == "ghostty" {
+        return Some("Ghostty");
+    }
+    if low.contains("wezterm.app") || basename_lower(text) == "wezterm-gui" {
+        return Some("WezTerm");
+    }
+    if low.contains("warp.app") || basename_lower(text) == "warp" {
+        return Some("Warp");
+    }
+    if low.contains("alacritty.app") || basename_lower(text) == "alacritty" {
+        return Some("Alacritty");
+    }
+    if low.contains("kitty.app") || basename_lower(text) == "kitty" {
+        return Some("kitty");
+    }
+    if low.contains("terminal.app") || basename_lower(text) == "terminal" {
+        return Some("Terminal");
+    }
+    None
+}
+
+fn infer_host_app(pid: i32, by_pid: &HashMap<i32, &PsProcess>) -> Option<String> {
+    let mut cur = pid;
+    for _ in 0..16 {
+        let proc_entry = by_pid.get(&cur)?;
+        if let Some(app) = match_known_host_app(&proc_entry.args)
+            .or_else(|| match_known_host_app(&proc_entry.comm))
+        {
+            return Some(app.to_owned());
+        }
+        if proc_entry.ppid <= 1 || proc_entry.ppid == cur {
+            break;
+        }
+        cur = proc_entry.ppid;
+    }
+    None
+}
+
+#[cfg(any(unix, test))]
+fn classify_harness_from_socket_stem(stem: &str) -> &'static str {
+    let low = stem.to_ascii_lowercase();
+    if low.contains("codex") {
+        "codex"
+    } else if low.contains("claude") {
+        "claude-code"
+    } else if low.contains("gemini") {
+        "gemini"
+    } else if low.contains("antigravity") || low.contains("agy") {
+        "antigravity"
+    } else {
+        "harness"
+    }
+}
+
+#[cfg(any(unix, test))]
+fn sanitize_slug(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    let trimmed = clean.trim_matches('-');
+    if trimmed.is_empty() {
+        "session".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Strictly read-only local AI Harness discovery (running processes + local bridge sockets).
+/// Never reads conversation transcripts or prompt bodies, and never writes to disk.
+fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<DiscoveredSession> {
+    let mut out = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    // 1. Discover local bridge sockets under `$EMO_HOME/run/harness/*.sock` & discovery dirs.
+    #[cfg(unix)]
+    for sock in discover_socket_paths() {
+        let Some(stem) = sock.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let harness = classify_harness_from_socket_stem(stem);
+        if channel_filter != "harness" && harness != channel_filter {
+            continue;
+        }
+        let slug = sanitize_slug(stem);
+        let session_id = format!("bridge:{harness}:{slug}");
+        if !seen_ids.insert(session_id.clone()) {
+            continue;
+        }
+        out.push(DiscoveredSession {
+            session_id,
+            title: format!("{} · {}", default_display_name(harness), slug),
+            harness: harness.to_owned(),
+            model: "bridge".to_owned(),
+            pid: None,
+            host_app: Some("Orca".to_owned()),
+        });
+    }
+
+    // 2. Discover running local Harness processes (pure metadata from `ps` or test mock).
+    let proc_disabled = std::env::var("EMO_HARNESS_DISABLE_PROC_DISCOVERY")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+    if !proc_disabled {
+        let raw_ps = if let Ok(mock) = std::env::var("EMO_HARNESS_MOCK_PS") {
+            Some(mock)
+        } else {
+            #[cfg(unix)]
+            {
+                Command::new("ps")
+                    .args(["-eo", "pid=,ppid=,comm=,args="])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        };
+
+        if let Some(raw) = raw_ps {
+            let self_pid = std::process::id() as i32;
+            let procs = parse_ps_output(&raw);
+            let by_pid: HashMap<i32, &PsProcess> = procs.iter().map(|p| (p.pid, p)).collect();
+            for p in &procs {
+                if p.pid == self_pid || p.pid <= 0 {
+                    continue;
+                }
+                let Some(harness) = classify_harness_process(&p.comm, &p.args) else {
+                    continue;
+                };
+                if channel_filter != "harness" && harness != channel_filter {
+                    continue;
+                }
+                let session_id = format!("local:{harness}:pid-{}", p.pid);
+                if !seen_ids.insert(session_id.clone()) {
+                    continue;
+                }
+                let model =
+                    extract_safe_model_arg(&p.args).unwrap_or_else(|| default_model.to_owned());
+                let host_app = infer_host_app(p.pid, &by_pid);
+                let title = match &host_app {
+                    Some(app) => format!(
+                        "{} · {} (pid {})",
+                        default_display_name(harness),
+                        app,
+                        p.pid
+                    ),
+                    None => format!("{} · pid {}", default_display_name(harness), p.pid),
+                };
+                out.push(DiscoveredSession {
+                    session_id,
+                    title,
+                    harness: harness.to_owned(),
+                    model,
+                    pid: Some(p.pid),
+                    host_app,
+                });
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    out
+}
+
+fn parse_locate_params(
+    params: &Value,
+) -> Result<(LocateTargetKind, Option<String>, Option<String>), String> {
+    let target_kind = match params.get("target_kind") {
+        None | Some(Value::Null) => LocateTargetKind::Conversation,
+        Some(v) => {
+            let raw = v
+                .as_str()
+                .ok_or_else(|| "`target_kind` must be a string".to_owned())?;
+            LocateTargetKind::parse(raw)?
+        }
+    };
+    let target_id = params
+        .get("target_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let display_name = params
+        .get("display_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if target_id.is_none() && display_name.is_none() {
+        return Err("locate_target requires at least one of `target_id` or `display_name`".into());
+    }
+    Ok((target_kind, target_id, display_name))
+}
+
+#[cfg(target_os = "macos")]
+fn locate_macos_host_window(
+    preferred_app: Option<&str>,
+    session_pid: Option<i32>,
+) -> Result<(String, ScreenRect), String> {
+    let mut candidates: Vec<&str> = Vec::new();
+    if let Some(app) = preferred_app
+        && !app.trim().is_empty()
+    {
+        candidates.push(app.trim());
+    }
+    for fallback in [
+        "Orca",
+        "Antigravity",
+        "Cursor",
+        "Visual Studio Code",
+        "Terminal",
+        "iTerm2",
+        "Ghostty",
+        "WezTerm",
+    ] {
+        if !candidates.contains(&fallback) {
+            candidates.push(fallback);
+        }
+    }
+
+    let mut chosen_app: Option<(String, EmoHarnessWindowC)> = None;
+    for app in &candidates {
+        let Ok(c_app) = CString::new(*app) else {
+            continue;
+        };
+        let mut info = EmoHarnessWindowC::default();
+        unsafe { emo_harness_find_window(c_app.as_ptr(), session_pid.unwrap_or(0), &mut info) };
+        if info.screen_locked != 0 {
+            return Err(
+                "macOS screen is locked; unlock the host before locating Harness window".into(),
+            );
+        }
+        if info.found != 0 && info.width > 0.0 && info.height > 0.0 {
+            chosen_app = Some(((*app).to_owned(), info));
+            break;
+        }
+    }
+
+    let (app_name, initial_info) = chosen_app
+        .ok_or_else(|| "no running host terminal, IDE, or Orca window found".to_owned())?;
+
+    // Explicitly bring the resolved host app forward ONLY on user-initiated `locate_target`.
+    let _ = Command::new("open")
+        .args(["-a", &app_name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Ok(c_app) = CString::new(app_name.as_str()) {
+        let _ = unsafe { emo_harness_activate_app(c_app.as_ptr(), initial_info.app_pid) };
+    }
+
+    // Re-query window bounds cleanly after activation.
+    let mut final_info = initial_info;
+    if let Ok(c_app) = CString::new(app_name.as_str()) {
+        let mut refreshed = EmoHarnessWindowC::default();
+        unsafe { emo_harness_find_window(c_app.as_ptr(), initial_info.app_pid, &mut refreshed) };
+        if refreshed.found != 0 && refreshed.width > 0.0 && refreshed.height > 0.0 {
+            final_info = refreshed;
+        }
+    }
+
+    Ok((
+        app_name,
+        ScreenRect {
+            x: final_info.x.round(),
+            y: final_info.y.round(),
+            width: final_info.width.round().max(16.0),
+            height: final_info.height.round().max(16.0),
+        },
+    ))
+}
+
+fn handle_locate_target(params: &Value, state: &Arc<Mutex<HarnessState>>) -> Result<Value, String> {
+    let (target_kind, target_id, display_name) = parse_locate_params(params)?;
+    let matched = state
+        .lock()
+        .expect("state lock poisoned")
+        .find_session_for_locate(target_id.as_deref(), display_name.as_deref());
+    let preferred_app = matched
+        .as_ref()
+        .and_then(|s| s.host_app.clone())
+        .or_else(|| {
+            matched.as_ref().map(|s| {
+                if s.harness == "antigravity" {
+                    "Orca".to_owned()
+                } else {
+                    "Terminal".to_owned()
+                }
+            })
+        });
+    let session_pid = matched.as_ref().and_then(|s| s.pid);
+
+    let mock_env = std::env::var("EMO_HARNESS_MOCK_LOCATE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+    if mock_env || params.get("mock_window").is_some() {
+        let app_name = params
+            .get("mock_app")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or(preferred_app)
+            .unwrap_or_else(|| "Orca".to_owned());
+        let rect = ScreenRect {
+            x: params
+                .pointer("/mock_window/x")
+                .and_then(Value::as_f64)
+                .unwrap_or(100.0)
+                .round(),
+            y: params
+                .pointer("/mock_window/y")
+                .and_then(Value::as_f64)
+                .unwrap_or(60.0)
+                .round(),
+            width: params
+                .pointer("/mock_window/width")
+                .and_then(Value::as_f64)
+                .unwrap_or(1360.0)
+                .round()
+                .max(16.0),
+            height: params
+                .pointer("/mock_window/height")
+                .and_then(Value::as_f64)
+                .unwrap_or(860.0)
+                .round()
+                .max(16.0),
+        };
+        return Ok(json!({
+            "action": "locate_target",
+            "located": true,
+            "precision": LocatePrecision::Window,
+            "app": app_name,
+            "target_kind": target_kind,
+            "rect": rect,
+            "detail": format!("located local AI Harness host window ({app_name})"),
+        }));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let (app_name, rect) = locate_macos_host_window(preferred_app.as_deref(), session_pid)?;
+        Ok(json!({
+            "action": "locate_target",
+            "located": true,
+            "precision": LocatePrecision::Window,
+            "app": app_name,
+            "target_kind": target_kind,
+            "rect": rect,
+            "detail": format!("located local AI Harness host window ({app_name})"),
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (target_kind, preferred_app, session_pid);
+        Err(format!(
+            "locate_target for Harness host window is not supported on {}",
+            std::env::consts::OS
+        ))
+    }
 }
 
 fn declared_actions() -> Vec<PluginActionSpec> {
@@ -692,6 +1482,22 @@ fn declared_actions() -> Vec<PluginActionSpec> {
                 "properties": {
                     "conversation_id": { "type": "string" },
                     "model": { "type": "string" }
+                }
+            }),
+            requires_approval: false,
+        },
+        PluginActionSpec {
+            name: "locate_target".into(),
+            description: "Bring the host Orca, IDE, or terminal window for a local AI Harness session forward and return its screen coordinates".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "target_kind": {
+                        "type": "string",
+                        "enum": ["conversation", "contact", "group_owner"]
+                    },
+                    "target_id": { "type": "string" },
+                    "display_name": { "type": "string" }
                 }
             }),
             requires_approval: false,
@@ -882,13 +1688,16 @@ fn handle_bridge_frame(
         } => {
             let mut st = state.lock().expect("state lock poisoned");
             for s in sessions {
-                st.upsert_session(
+                st.upsert_session_with_meta(
                     s.session_id,
                     s.title,
                     s.harness.or_else(|| harness.clone()),
                     s.model.or_else(|| model.clone()),
                     s.kind,
                     ts_now,
+                    SessionOrigin::Bridge,
+                    None,
+                    None,
                 );
             }
             for c in contacts {
@@ -903,7 +1712,17 @@ fn handle_bridge_frame(
             kind,
         } => {
             let mut st = state.lock().expect("state lock poisoned");
-            st.upsert_session(session_id, title, harness, model, kind, ts_now);
+            st.upsert_session_with_meta(
+                session_id,
+                title,
+                harness,
+                model,
+                kind,
+                ts_now,
+                SessionOrigin::Bridge,
+                None,
+                None,
+            );
         }
         BridgeToPlugin::ContactUpsert {
             contact_id,
@@ -1132,6 +1951,23 @@ fn main() {
     let mut connected = false;
     let mut has_bridge_endpoint = false;
     let mut bridge_started = false;
+    let mut last_discovery: Option<Instant> = None;
+
+    let refresh_local =
+        |force: bool, last_discovery: &mut Option<Instant>, state: &Arc<Mutex<HarnessState>>| {
+            if mode == HarnessMode::Bridge {
+                return;
+            }
+            if !force && last_discovery.is_some_and(|prev| prev.elapsed() < DISCOVERY_TTL) {
+                return;
+            }
+            let discovered = discover_local_sessions(&channel_id, &default_model);
+            state
+                .lock()
+                .expect("state lock poisoned")
+                .sync_discovered_local(discovered, now_ms());
+            *last_discovery = Some(Instant::now());
+        };
 
     let stdin = io::stdin();
     let mut reader = BufReader::new(stdin.lock());
@@ -1171,69 +2007,72 @@ fn main() {
                     },
                 );
             }
-            HostToPlugin::Connect { .. } => match discover_bridge_endpoint(mode) {
-                Ok(Some(endpoint)) => {
-                    has_bridge_endpoint = true;
-                    if !bridge_started {
-                        spawn_bridge_worker(
-                            endpoint,
-                            plugin_id.clone(),
-                            channel_id.clone(),
-                            Arc::clone(&state),
-                            Arc::clone(&bridge),
-                            Arc::clone(&stdout),
-                            Arc::clone(&seq),
-                            Arc::clone(&shutdown),
-                        );
-                        bridge_started = true;
-                    }
-                    // Wait briefly so fast local bridges report `connected: true` immediately.
-                    for _ in 0..20 {
-                        if bridge.is_connected() {
-                            break;
+            HostToPlugin::Connect { .. } => {
+                refresh_local(true, &mut last_discovery, &state);
+                match discover_bridge_endpoint(mode, &channel_id) {
+                    Ok(Some(endpoint)) => {
+                        has_bridge_endpoint = true;
+                        if !bridge_started {
+                            spawn_bridge_worker(
+                                endpoint,
+                                plugin_id.clone(),
+                                channel_id.clone(),
+                                Arc::clone(&state),
+                                Arc::clone(&bridge),
+                                Arc::clone(&stdout),
+                                Arc::clone(&seq),
+                                Arc::clone(&shutdown),
+                            );
+                            bridge_started = true;
                         }
-                        std::thread::sleep(Duration::from_millis(20));
+                        // Wait briefly so fast local bridges report `connected: true` immediately.
+                        for _ in 0..20 {
+                            if bridge.is_connected() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        connected = bridge.is_connected() || mode != HarnessMode::Bridge;
+                        let _ = emit_frame(
+                            &stdout,
+                            &PluginToHost::Status {
+                                request_id: None,
+                                connected,
+                                detail: Some(
+                                    if bridge.is_connected() {
+                                        "bridge_connected"
+                                    } else {
+                                        "bridge_connecting"
+                                    }
+                                    .into(),
+                                ),
+                            },
+                        );
                     }
-                    connected = bridge.is_connected() || mode != HarnessMode::Bridge;
-                    let _ = emit_frame(
-                        &stdout,
-                        &PluginToHost::Status {
-                            request_id: None,
-                            connected,
-                            detail: Some(
-                                if bridge.is_connected() {
-                                    "bridge_connected"
-                                } else {
-                                    "bridge_connecting"
-                                }
-                                .into(),
-                            ),
-                        },
-                    );
+                    Ok(None) => {
+                        connected = true;
+                        let _ = emit_frame(
+                            &stdout,
+                            &PluginToHost::Status {
+                                request_id: None,
+                                connected: true,
+                                detail: Some("local_ready".into()),
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        connected = false;
+                        let _ = emit_frame(
+                            &stdout,
+                            &PluginToHost::Status {
+                                request_id: None,
+                                connected: false,
+                                detail: Some(err),
+                            },
+                        );
+                    }
                 }
-                Ok(None) => {
-                    connected = true;
-                    let _ = emit_frame(
-                        &stdout,
-                        &PluginToHost::Status {
-                            request_id: None,
-                            connected: true,
-                            detail: Some("local_ready".into()),
-                        },
-                    );
-                }
-                Err(err) => {
-                    connected = false;
-                    let _ = emit_frame(
-                        &stdout,
-                        &PluginToHost::Status {
-                            request_id: None,
-                            connected: false,
-                            detail: Some(err),
-                        },
-                    );
-                }
-            },
+            }
             HostToPlugin::Send {
                 request_id,
                 conversation_id,
@@ -1372,6 +2211,7 @@ fn main() {
                 );
             }
             HostToPlugin::ListConversations { request_id, limit } => {
+                refresh_local(false, &mut last_discovery, &state);
                 let conversations = state
                     .lock()
                     .expect("state lock poisoned")
@@ -1390,6 +2230,7 @@ fn main() {
                 query,
                 limit,
             } => {
+                refresh_local(false, &mut last_discovery, &state);
                 let contacts = state
                     .lock()
                     .expect("state lock poisoned")
@@ -1427,6 +2268,35 @@ fn main() {
                 action,
                 params,
             } => {
+                let norm = action.trim();
+                if matches!(norm, "locate_target" | "locate.target") {
+                    refresh_local(false, &mut last_discovery, &state);
+                    match handle_locate_target(&params, &state) {
+                        Ok(data) => {
+                            let _ = emit_frame(
+                                &stdout,
+                                &PluginToHost::ActionResult {
+                                    request_id,
+                                    ok: true,
+                                    data: Some(data),
+                                    error: None,
+                                },
+                            );
+                        }
+                        Err(err) => {
+                            let _ = emit_frame(
+                                &stdout,
+                                &PluginToHost::ActionResult {
+                                    request_id,
+                                    ok: false,
+                                    data: None,
+                                    error: Some(err),
+                                },
+                            );
+                        }
+                    }
+                    continue;
+                }
                 if has_bridge_endpoint && bridge.is_connected() {
                     match bridge.invoke_action(&request_id, &action, params.clone()) {
                         Ok(rep) => {
@@ -1529,7 +2399,149 @@ mod tests {
         manifest.validate().expect("plugin.json must validate");
         assert_eq!(manifest.id, "harness");
         assert_eq!(manifest.channel_id, "harness");
-        assert_eq!(manifest.actions.len(), 3);
+        assert_eq!(manifest.actions.len(), 4);
+        assert!(
+            manifest
+                .actions
+                .iter()
+                .any(|a| a.name == "locate_target" && !a.requires_approval)
+        );
+    }
+
+    #[test]
+    fn process_classifier_identifies_all_four_harnesses_without_leaking_prompts() {
+        assert_eq!(
+            classify_harness_process("codex", "/opt/homebrew/bin/codex --model gpt-5.4 -p secret"),
+            Some("codex")
+        );
+        assert_eq!(
+            classify_harness_process(
+                "node",
+                "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --model claude-sonnet-4-5"
+            ),
+            Some("claude-code")
+        );
+        assert_eq!(
+            classify_harness_process("gemini", "gemini --model gemini-2.5-pro"),
+            Some("gemini")
+        );
+        assert_eq!(
+            classify_harness_process(
+                "language_server_macos",
+                "/Applications/Orca.app/Contents/Resources/agy-sessions/language_server_macos"
+            ),
+            Some("antigravity")
+        );
+        assert_eq!(
+            classify_harness_process("emo-plugin-harness", "emo-plugin-harness"),
+            None
+        );
+        assert_eq!(
+            extract_safe_model_arg("codex --model gpt-5.4 -p \"private user prompt\""),
+            Some("gpt-5.4".to_owned())
+        );
+        assert_eq!(
+            extract_safe_model_arg("codex --model \"bad prompt with spaces\""),
+            None
+        );
+
+        let ps = "\
+100 1 /Applications/Orca.app/Contents/MacOS/Orca /Applications/Orca.app/Contents/MacOS/Orca
+200 100 zsh -zsh
+300 200 codex codex --model gpt-5.4
+";
+        let parsed = parse_ps_output(ps);
+        let by_pid: HashMap<i32, &PsProcess> = parsed.iter().map(|p| (p.pid, p)).collect();
+        assert_eq!(infer_host_app(300, &by_pid).as_deref(), Some("Orca"));
+    }
+
+    #[test]
+    fn sync_discovered_local_replaces_stale_entries_and_preserves_manual_and_bridge() {
+        let mut st = HarnessState::default();
+        st.upsert_session_with_meta(
+            "manual_1".into(),
+            Some("Manual".into()),
+            Some("codex".into()),
+            Some("gpt-5.4".into()),
+            None,
+            100,
+            SessionOrigin::Manual,
+            None,
+            None,
+        );
+        st.sync_discovered_local(
+            vec![
+                DiscoveredSession {
+                    session_id: "local:codex:pid-111".into(),
+                    title: "Codex · Orca (pid 111)".into(),
+                    harness: "codex".into(),
+                    model: "gpt-5.4".into(),
+                    pid: Some(111),
+                    host_app: Some("Orca".into()),
+                },
+                DiscoveredSession {
+                    session_id: "local:gemini:pid-222".into(),
+                    title: "Gemini · Terminal (pid 222)".into(),
+                    harness: "gemini".into(),
+                    model: String::new(),
+                    pid: Some(222),
+                    host_app: Some("Terminal".into()),
+                },
+            ],
+            200,
+        );
+        assert_eq!(st.sessions.len(), 3);
+        assert_eq!(st.contacts.len(), 3);
+
+        // Next refresh removes vanished pid-222 while keeping manual_1 and pid-111.
+        st.sync_discovered_local(
+            vec![DiscoveredSession {
+                session_id: "local:codex:pid-111".into(),
+                title: "Codex · Orca (pid 111)".into(),
+                harness: "codex".into(),
+                model: "gpt-5.4".into(),
+                pid: Some(111),
+                host_app: Some("Orca".into()),
+            }],
+            300,
+        );
+        assert_eq!(st.sessions.len(), 2);
+        assert!(st.sessions.contains_key("manual_1"));
+        assert!(st.sessions.contains_key("local:codex:pid-111"));
+        assert!(!st.sessions.contains_key("local:gemini:pid-222"));
+    }
+
+    #[test]
+    fn locate_target_mock_resolves_session_host_app_and_validates_params() {
+        let state = Arc::new(Mutex::new(HarnessState::default()));
+        state.lock().unwrap().sync_discovered_local(
+            vec![DiscoveredSession {
+                session_id: "local:claude-code:pid-555".into(),
+                title: "Claude Code · Orca (pid 555)".into(),
+                harness: "claude-code".into(),
+                model: "claude-sonnet-4-5".into(),
+                pid: Some(555),
+                host_app: Some("Orca".into()),
+            }],
+            1000,
+        );
+
+        let res = handle_locate_target(
+            &json!({
+                "target_kind": "conversation",
+                "target_id": "local:claude-code:pid-555",
+                "mock_window": { "x": 40.0, "y": 50.0, "width": 1440.0, "height": 900.0 }
+            }),
+            &state,
+        )
+        .expect("locate_target mock must succeed");
+        assert_eq!(res["located"], json!(true));
+        assert_eq!(res["precision"], json!("window"));
+        assert_eq!(res["app"], json!("Orca"));
+        assert_eq!(res["rect"]["width"], json!(1440.0));
+
+        assert!(handle_locate_target(&json!({ "target_kind": "invalid" }), &state).is_err());
+        assert!(handle_locate_target(&json!({}), &state).is_err());
     }
 
     #[test]

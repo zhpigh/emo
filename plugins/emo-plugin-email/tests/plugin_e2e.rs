@@ -92,11 +92,17 @@ fn manifest_validates_against_plugin_contract() {
     let actions: Vec<&str> = manifest.actions.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(
         actions,
-        vec!["folder_list", "message_mark_read", "message_archive"]
+        vec![
+            "folder_list",
+            "message_mark_read",
+            "message_archive",
+            "locate_target"
+        ]
     );
     assert!(!manifest.actions[0].requires_approval);
     assert!(manifest.actions[1].requires_approval);
     assert!(manifest.actions[2].requires_approval);
+    assert!(!manifest.actions[3].requires_approval);
 }
 
 #[tokio::test]
@@ -1117,6 +1123,31 @@ async fn imap_idle_push_pull_capabilities_multi_cc_send_and_actions() {
         PluginToHost::ActionResult { ok: true, .. }
     ));
     assert_eq!(archived.load(Ordering::SeqCst), 1);
+
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::InvokeAction {
+            request_id: "a4".into(),
+            action: "locate_target".into(),
+            params: json!({
+                "target_kind": "conversation",
+                "display_name": "Weekly Sync",
+                "mock_window": { "x": 140.0, "y": 72.0, "width": 1180.0, "height": 780.0 }
+            }),
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::ActionResult { ok, data, .. } => {
+            assert!(ok);
+            let payload = data.expect("expected locate_target payload");
+            assert_eq!(payload["located"], json!(true));
+            assert_eq!(payload["precision"], json!("window"));
+            assert_eq!(payload["app"], json!("Mail"));
+            assert_eq!(payload["rect"]["width"], json!(1180.0));
+        }
+        other => panic!("expected ActionResult for locate_target, got {other:?}"),
+    }
 
     send_frame(&mut stdin, &HostToPlugin::Shutdown { reason: None }).await;
     let _ = recv_frame(&mut stdout).await;

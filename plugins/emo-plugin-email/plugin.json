@@ -68,6 +68,22 @@
         }
       },
       "requires_approval": true
+    },
+    {
+      "name": "locate_target",
+      "description": "Bring Mail desktop forward and return screen coordinates for the Mail window",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target_kind": {
+            "type": "string",
+            "enum": ["conversation", "contact", "group_owner"]
+          },
+          "target_id": { "type": "string" },
+          "display_name": { "type": "string" }
+        }
+      },
+      "requires_approval": false
     }
   ]
 }
