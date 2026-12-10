@@ -17,6 +17,7 @@ pub mod crypto;
 pub mod ffi;
 pub mod pairing;
 pub mod state;
+pub mod transport;
 
 pub use bridge::{MobileEngine, handle_bridge_request};
 pub use crypto::{
@@ -33,3 +34,4 @@ pub use state::{
     RosterEntry, RosterFilter, RosterSource, StateError, StateLimits, StateSnapshot,
     canonical_channel_badge, read_metadata_only_file, sha256_hex, write_metadata_only_file,
 };
+pub use transport::{MOBILE_TRANSPORT_AAD, MobileTransportClient, TransportError};

@@ -195,16 +195,22 @@ pub async fn run_stdio() {
                     continue;
                 }
                 match WeChatConfig::from_env_and_json(&config) {
-                    Ok(cfg) => match start_session(cfg, writer.clone(), Arc::clone(&status)) {
-                        Ok(running) => {
-                            session = Some(running);
-                            set_status(&status, &writer, false, Some("connecting".into())).await;
-                        }
-                        Err(err) => {
-                            set_status(&status, &writer, false, Some(format!("init_error: {err}")))
+                    Ok(cfg) => {
+                        match start_session(cfg, writer.clone(), Arc::clone(&status)).await {
+                            Ok(running) => {
+                                session = Some(running);
+                            }
+                            Err(err) => {
+                                set_status(
+                                    &status,
+                                    &writer,
+                                    false,
+                                    Some(format!("init_error: {err}")),
+                                )
                                 .await;
+                            }
                         }
-                    },
+                    }
                     Err(err) => {
                         set_status(
                             &status,
@@ -878,7 +884,7 @@ fn new_auth_session_id() -> String {
     format!("wx_auth_{}", hex::encode(bytes))
 }
 
-fn start_session(
+async fn start_session(
     cfg: WeChatConfig,
     writer: FrameWriter,
     status: Arc<Mutex<LiveStatus>>,
@@ -891,6 +897,9 @@ fn start_session(
             let backend = create_native_desktop_backend(&desktop_cfg);
             let service = Arc::new(DesktopWeChatService::new(backend, desktop_cfg));
             let active = Arc::new(ActiveTransport::Desktop(Arc::clone(&service)));
+            // Commit "connecting" BEFORE spawning the poll loop so a fast initial poll
+            // can never have its `connected: true` status clobbered back to `false`.
+            set_status(&status, &writer, false, Some("connecting".into())).await;
             let task = tokio::spawn(run_desktop_poll_loop(service, writer, status, stop_rx));
             Ok(RunningSession {
                 transport: active,
@@ -903,6 +912,7 @@ fn start_session(
                 Arc::new(MockWeChatBackend::from_config_json(&mock_json));
             let service = Arc::new(DesktopWeChatService::new(backend, desktop_cfg));
             let active = Arc::new(ActiveTransport::Desktop(Arc::clone(&service)));
+            set_status(&status, &writer, false, Some("connecting".into())).await;
             let task = tokio::spawn(run_desktop_poll_loop(service, writer, status, stop_rx));
             Ok(RunningSession {
                 transport: active,
@@ -913,6 +923,7 @@ fn start_session(
         WeChatTransportConfig::Default(default_cfg) => {
             let transport = Arc::new(DefaultWeChatTransport::new(default_cfg)?);
             let active = Arc::new(ActiveTransport::Default(Arc::clone(&transport)));
+            set_status(&status, &writer, false, Some("connecting".into())).await;
             let task = tokio::spawn(run_default_poll_loop(
                 transport, reconnect, writer, status, stop_rx,
             ));
@@ -925,6 +936,7 @@ fn start_session(
         WeChatTransportConfig::Kf(kf_cfg) => {
             let transport = Arc::new(KfWeChatTransport::new(kf_cfg)?);
             let active = Arc::new(ActiveTransport::Kf(Arc::clone(&transport)));
+            set_status(&status, &writer, false, Some("connecting".into())).await;
             let task = tokio::spawn(run_kf_poll_loop(
                 transport, reconnect, writer, status, stop_rx,
             ));
