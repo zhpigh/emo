@@ -1,140 +1,141 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>emo — Local AI Messaging Plane</title>
 <style>
   :root {
-    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", system-ui, sans-serif;
     --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
 
-    /* Adaptive macOS Light Palette (Telegram Desktop + WhatsApp macOS native feel) */
-    --bg-app: #eef1f5;
-    --bg-rail: rgba(242, 244, 247, 0.86);
-    --bg-sidebar: rgba(255, 255, 255, 0.84);
+    /* Default: Apple macOS + WhatsApp Native Light Palette (清亮、轻盈、接近系统原生) */
+    --bg-app: #f6f6f8;
+    --bg-rail: rgba(246, 246, 248, 0.92);
+    --bg-sidebar: #ffffff;
     --bg-main: #ffffff;
+    --bg-workspace: #f8f9fa;
     --bg-canvas: #efeae2;
-    --bg-canvas-tint: rgba(235, 241, 247, 0.72);
-    --bg-surface: rgba(255, 255, 255, 0.92);
+    --bg-canvas-top: #f4f1ea;
+    --canvas-dot: rgba(128, 114, 96, 0.11);
+    --bg-header: rgba(255, 255, 255, 0.90);
+    --bg-surface: #ffffff;
     --bg-elevated: #ffffff;
-    --bg-hover: rgba(0, 0, 0, 0.045);
-    --bg-active: rgba(0, 122, 255, 0.11);
-    --bg-input: rgba(118, 118, 128, 0.10);
-    --bg-pill: rgba(118, 118, 128, 0.09);
+    --bg-composer-bar: #f0f2f5;
+    --bg-composer-input: #ffffff;
+    --bg-notice: rgba(255, 255, 255, 0.92);
+
+    --bg-hover: #f5f6f6;
+    --bg-active: #edf7f3;
+    --bg-input: #f0f2f5;
+    --bg-pill: #f0f2f5;
+    --bg-pill-hover: #e6eaee;
+    --bg-pill-active: #e2f7f0;
+    --pill-active-text: #007a5e;
+    --pill-active-border: rgba(0, 168, 132, 0.24);
 
     --bubble-in: #ffffff;
-    --bubble-out: #d9f2e6;
+    --bubble-in-text: #111b21;
+    --bubble-out: #d9fdd3;
     --bubble-out-text: #111b21;
-    --bubble-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.06);
+    --bubble-shadow: 0 1px 1px rgba(11, 20, 26, 0.08);
+    --bubble-meta-in: #667781;
+    --bubble-meta-out: #536b59;
 
-    --hairline: rgba(0, 0, 0, 0.085);
-    --hairline-strong: rgba(0, 0, 0, 0.14);
+    --hairline: rgba(0, 0, 0, 0.08);
+    --hairline-strong: rgba(0, 0, 0, 0.13);
 
-    --text: #1c1c1e;
-    --text-secondary: #636366;
-    --text-tertiary: #8e8e93;
+    --text: #111b21;
+    --text-secondary: #54656f;
+    --text-tertiary: #8696a0;
 
-    --accent: #007aff;
-    --accent-soft: rgba(0, 122, 255, 0.12);
-    --ok: #1f9d55;
-    --ok-soft: rgba(31, 157, 85, 0.13);
-    --warn: #b7791f;
-    --warn-soft: rgba(214, 158, 46, 0.16);
+    --accent: #00a884;
+    --accent-hover: #009172;
+    --accent-soft: rgba(0, 168, 132, 0.12);
+    --ok: #00a884;
+    --ok-hover: #008f70;
+    --ok-soft: rgba(0, 168, 132, 0.12);
+    --warn: #9a6700;
+    --warn-bg: #fff9eb;
+    --warn-border: rgba(217, 155, 38, 0.30);
     --ai: #6d28d9;
-    --ai-soft: rgba(109, 40, 217, 0.11);
-    --ai-auto: #c2410c;
-    --ai-auto-soft: rgba(234, 88, 12, 0.13);
+    --ai-soft: rgba(109, 40, 217, 0.085);
+    --ai-border: rgba(109, 40, 217, 0.18);
+    --ai-auto: #b45309;
+    --ai-auto-soft: #fff4e5;
+    --ai-auto-border: rgba(217, 119, 6, 0.24);
     --err: #d93025;
-    --err-soft: rgba(217, 48, 37, 0.12);
+    --err-soft: #fef2f2;
+    --err-border: rgba(217, 48, 37, 0.22);
 
-    --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+    --shadow-pop: 0 10px 30px rgba(11, 20, 26, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.06);
+    --shadow-card: 0 1px 2px rgba(11, 20, 26, 0.04);
+    --scroll-thumb: rgba(11, 20, 26, 0.16);
   }
 
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --bg-app: #0f1419;
-      --bg-rail: rgba(22, 27, 34, 0.88);
-      --bg-sidebar: rgba(26, 33, 43, 0.84);
-      --bg-main: #111921;
-      --bg-canvas: #0e1621;
-      --bg-canvas-tint: rgba(14, 22, 33, 0.96);
-      --bg-surface: rgba(24, 34, 45, 0.90);
-      --bg-elevated: #1c2733;
-      --bg-hover: rgba(255, 255, 255, 0.055);
-      --bg-active: rgba(78, 164, 246, 0.16);
-      --bg-input: rgba(255, 255, 255, 0.075);
-      --bg-pill: rgba(255, 255, 255, 0.07);
-
-      --bubble-in: #182533;
-      --bubble-out: #1d4d42;
-      --bubble-out-text: #eaf6f2;
-      --bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
-
-      --hairline: rgba(255, 255, 255, 0.085);
-      --hairline-strong: rgba(255, 255, 255, 0.16);
-
-      --text: #f2f4f8;
-      --text-secondary: #9ba7b4;
-      --text-tertiary: #6d7b8a;
-
-      --accent: #4ea4f6;
-      --accent-soft: rgba(78, 164, 246, 0.17);
-      --ok: #34d399;
-      --ok-soft: rgba(52, 211, 153, 0.16);
-      --warn: #fbbf24;
-      --warn-soft: rgba(251, 191, 36, 0.16);
-      --ai: #a78bfa;
-      --ai-soft: rgba(167, 139, 250, 0.17);
-      --ai-auto: #fb923c;
-      --ai-auto-soft: rgba(251, 146, 60, 0.18);
-      --err: #f87171;
-      --err-soft: rgba(248, 113, 113, 0.16);
-
-      --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
-    }
-  }
-
+  /* Clean WhatsApp macOS Dark Mode (Zero Heavy Telegram Navy) */
   :root[data-theme="dark"] {
-    --bg-app: #0f1419;
-    --bg-rail: rgba(22, 27, 34, 0.88);
-    --bg-sidebar: rgba(26, 33, 43, 0.84);
-    --bg-main: #111921;
-    --bg-canvas: #0e1621;
-    --bg-canvas-tint: rgba(14, 22, 33, 0.96);
-    --bg-surface: rgba(24, 34, 45, 0.90);
-    --bg-elevated: #1c2733;
-    --bg-hover: rgba(255, 255, 255, 0.055);
-    --bg-active: rgba(78, 164, 246, 0.16);
-    --bg-input: rgba(255, 255, 255, 0.075);
-    --bg-pill: rgba(255, 255, 255, 0.07);
+    --bg-app: #111b21;
+    --bg-rail: rgba(32, 44, 51, 0.94);
+    --bg-sidebar: #111b21;
+    --bg-main: #111b21;
+    --bg-workspace: #111b21;
+    --bg-canvas: #0b141a;
+    --bg-canvas-top: #0f1920;
+    --canvas-dot: rgba(233, 237, 239, 0.045);
+    --bg-header: rgba(32, 44, 51, 0.92);
+    --bg-surface: #202c33;
+    --bg-elevated: #233138;
+    --bg-composer-bar: #202c33;
+    --bg-composer-input: #2a3942;
+    --bg-notice: rgba(32, 44, 51, 0.92);
 
-    --bubble-in: #182533;
-    --bubble-out: #1d4d42;
-    --bubble-out-text: #eaf6f2;
-    --bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+    --bg-hover: rgba(255, 255, 255, 0.05);
+    --bg-active: #2a3942;
+    --bg-input: #202c33;
+    --bg-pill: #202c33;
+    --bg-pill-hover: #2a3942;
+    --bg-pill-active: rgba(0, 168, 132, 0.20);
+    --pill-active-text: #25d366;
+    --pill-active-border: rgba(0, 168, 132, 0.34);
 
-    --hairline: rgba(255, 255, 255, 0.085);
-    --hairline-strong: rgba(255, 255, 255, 0.16);
+    --bubble-in: #202c33;
+    --bubble-in-text: #e9edef;
+    --bubble-out: #005c4b;
+    --bubble-out-text: #e9edef;
+    --bubble-shadow: 0 1px 1px rgba(0, 0, 0, 0.28);
+    --bubble-meta-in: #8696a0;
+    --bubble-meta-out: #a2cfc2;
 
-    --text: #f2f4f8;
-    --text-secondary: #9ba7b4;
-    --text-tertiary: #6d7b8a;
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.14);
 
-    --accent: #4ea4f6;
-    --accent-soft: rgba(78, 164, 246, 0.17);
-    --ok: #34d399;
-    --ok-soft: rgba(52, 211, 153, 0.16);
-    --warn: #fbbf24;
-    --warn-soft: rgba(251, 191, 36, 0.16);
-    --ai: #a78bfa;
-    --ai-soft: rgba(167, 139, 250, 0.17);
-    --ai-auto: #fb923c;
-    --ai-auto-soft: rgba(251, 146, 60, 0.18);
+    --text: #e9edef;
+    --text-secondary: #aebac1;
+    --text-tertiary: #8696a0;
+
+    --accent: #00a884;
+    --accent-hover: #06cf9c;
+    --accent-soft: rgba(0, 168, 132, 0.18);
+    --ok: #00a884;
+    --ok-hover: #06cf9c;
+    --ok-soft: rgba(0, 168, 132, 0.18);
+    --warn: #f5b841;
+    --warn-bg: rgba(245, 184, 65, 0.11);
+    --warn-border: rgba(245, 184, 65, 0.28);
+    --ai: #c4b5fd;
+    --ai-soft: rgba(167, 139, 250, 0.15);
+    --ai-border: rgba(167, 139, 250, 0.28);
+    --ai-auto: #fdba74;
+    --ai-auto-soft: rgba(251, 146, 60, 0.14);
+    --ai-auto-border: rgba(251, 146, 60, 0.28);
     --err: #f87171;
-    --err-soft: rgba(248, 113, 113, 0.16);
+    --err-soft: rgba(248, 113, 113, 0.14);
+    --err-border: rgba(248, 113, 113, 0.28);
 
-    --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+    --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22);
+    --scroll-thumb: rgba(255, 255, 255, 0.14);
   }
 
   * { box-sizing: border-box; }
@@ -146,41 +147,47 @@
     overflow: hidden;
     font-family: var(--font-sans);
     font-size: 13.5px;
-    line-height: 1.4;
+    line-height: 1.42;
     background: var(--bg-app);
     color: var(--text);
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
 
-  /* 3-Zone Telegram + WhatsApp macOS Shell */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); }
+
+  /* 3-Zone WhatsApp macOS Native Shell */
   .shell {
     display: grid;
-    grid-template-columns: 64px 320px 1fr;
+    grid-template-columns: 64px 332px 1fr;
     height: 100vh;
     width: 100vw;
     overflow: hidden;
     background: var(--bg-app);
   }
   .shell.with-inspector {
-    grid-template-columns: 64px 320px 1fr 312px;
+    grid-template-columns: 64px 332px 1fr 316px;
   }
-  @media (max-width: 1040px) {
-    .shell.with-inspector { grid-template-columns: 64px 280px 1fr 276px; }
+  @media (max-width: 1080px) {
+    .shell.with-inspector { grid-template-columns: 64px 290px 1fr 284px; }
   }
   @media (max-width: 820px) {
-    .shell, .shell.with-inspector { grid-template-columns: 56px 260px 1fr; }
-    .inspector { position: fixed; right: 0; top: 0; bottom: 0; width: 310px; z-index: 40; box-shadow: var(--shadow-pop); }
+    .shell, .shell.with-inspector { grid-template-columns: 58px 264px 1fr; }
+    .inspector { position: fixed; right: 0; top: 0; bottom: 0; width: 316px; z-index: 40; box-shadow: var(--shadow-pop); }
   }
 
-  /* Zone 1: Slim Native macOS Left Rail */
+  /* Zone 1: Slim Frosted macOS Left Icon Rail */
   .rail {
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 12px 0 14px;
+    padding: 14px 0 14px;
     background: var(--bg-rail);
-    backdrop-filter: blur(22px) saturate(180%);
-    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
     border-right: 1px solid var(--hairline);
     user-select: none;
     z-index: 10;
@@ -188,30 +195,31 @@
   .brand {
     width: 36px;
     height: 36px;
-    border-radius: 10px;
-    background: var(--accent-soft);
-    color: var(--accent);
+    border-radius: 11px;
+    background: linear-gradient(145deg, #00b890 0%, #009877 100%);
+    color: #ffffff;
     display: flex;
     align-items: center;
     justify-content: center;
     font-weight: 700;
-    font-size: 13px;
+    font-size: 12.5px;
     letter-spacing: -0.02em;
-    margin-bottom: 16px;
+    margin-bottom: 18px;
+    box-shadow: 0 2px 6px rgba(0, 168, 132, 0.26);
   }
   .rail-nav {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
     flex: 1;
     width: 100%;
     align-items: center;
   }
   .rail-btn {
     position: relative;
-    width: 44px;
+    width: 46px;
     height: 44px;
-    border-radius: 12px;
+    border-radius: 11px;
     border: none;
     background: transparent;
     color: var(--text-secondary);
@@ -225,24 +233,38 @@
     transition: background 0.14s ease, color 0.14s ease;
   }
   .rail-btn:hover { background: var(--bg-hover); color: var(--text); }
-  .rail-btn.active { background: var(--accent-soft); color: var(--accent); }
-  .rail-btn svg { width: 20px; height: 20px; stroke-width: 1.75; }
-  .rail-btn .rail-lbl { font-size: 9.5px; font-weight: 500; letter-spacing: -0.01em; }
+  .rail-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .rail-btn.active::before {
+    content: "";
+    position: absolute;
+    left: -9px;
+    top: 11px;
+    bottom: 11px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+  }
+  .rail-btn svg { width: 19px; height: 19px; stroke-width: 1.75; }
+  .rail-btn .rail-lbl { font-size: 9.5px; font-weight: 550; letter-spacing: -0.01em; }
   .rail-badge {
     position: absolute;
     top: 3px;
     right: 4px;
     min-width: 16px;
     height: 16px;
-    padding: 0 4px;
+    padding: 0 4.5px;
     border-radius: 999px;
     font-size: 10px;
-    font-weight: 600;
+    font-weight: 650;
     display: none;
     align-items: center;
     justify-content: center;
     background: var(--accent);
     color: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
   }
   .rail-badge.show { display: inline-flex; }
   .rail-badge.alert { background: var(--err); }
@@ -250,68 +272,101 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
+    padding-top: 8px;
+    border-top: 1px solid var(--hairline);
+    width: 40px;
   }
+  .rail-util {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+  }
+  .rail-util.active::before { display: none; }
   .dot-status {
-    width: 9px;
-    height: 9px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     background: var(--text-tertiary);
-    transition: background 0.2s;
+    transition: background 0.2s, box-shadow 0.2s;
+    margin-bottom: 2px;
   }
-  .dot-status.ok { background: var(--ok); }
-  .dot-status.err { background: var(--err); }
+  .dot-status.ok {
+    background: var(--ok);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .dot-status.err {
+    background: var(--err);
+    box-shadow: 0 0 0 3px var(--err-soft);
+  }
 
-  /* Zone 2: Translucent Vibrancy Sidebar */
+  /* Zone 2: Clean White WhatsApp macOS Sidebar */
   .sidebar {
     display: flex;
     flex-direction: column;
     background: var(--bg-sidebar);
-    backdrop-filter: blur(22px) saturate(180%);
-    -webkit-backdrop-filter: blur(22px) saturate(180%);
     border-right: 1px solid var(--hairline);
     min-width: 0;
     overflow: hidden;
   }
   .sb-head {
-    padding: 12px 14px 8px;
+    padding: 14px 16px 8px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
   }
   .sb-title {
-    font-size: 16px;
-    font-weight: 650;
-    letter-spacing: -0.015em;
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
     margin: 0;
   }
   .sb-search-wrap {
-    padding: 0 12px 8px;
+    padding: 2px 14px 9px;
     display: flex;
     gap: 6px;
     align-items: center;
   }
-  .search-pill {
+  .search-box {
+    position: relative;
     flex: 1;
-    height: 32px;
+    display: flex;
+    align-items: center;
+  }
+  .search-icon {
+    position: absolute;
+    left: 11px;
+    width: 14px;
+    height: 14px;
+    color: var(--text-tertiary);
+    pointer-events: none;
+  }
+  .search-pill {
+    width: 100%;
+    height: 34px;
     border-radius: 999px;
-    border: none;
+    border: 1px solid transparent;
     background: var(--bg-input);
     color: var(--text);
-    padding: 0 13px;
+    padding: 0 13px 0 33px;
     font-size: 13px;
     font-family: inherit;
     outline: none;
-    transition: box-shadow 0.15s ease;
+    transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
   }
-  .search-pill:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
+  .search-pill:focus {
+    background: var(--bg-elevated);
+    border-color: rgba(0, 168, 132, 0.42);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
   .search-pill::placeholder { color: var(--text-tertiary); }
 
   .pill-strip {
     display: flex;
     gap: 5px;
-    padding: 0 12px 9px;
+    padding: 0 14px 10px;
     overflow-x: auto;
     scrollbar-width: none;
     border-bottom: 1px solid var(--hairline);
@@ -319,20 +374,30 @@
   .pill-strip::-webkit-scrollbar { display: none; }
   .fpill {
     flex-shrink: 0;
-    border: none;
+    border: 1px solid transparent;
     background: var(--bg-pill);
     color: var(--text-secondary);
     border-radius: 999px;
-    padding: 4px 10px;
-    font-size: 11.5px;
-    font-weight: 500;
+    padding: 3.5px 9.5px;
+    font-size: 11px;
+    font-weight: 520;
     cursor: pointer;
     font-family: inherit;
-    transition: background 0.12s, color 0.12s;
+    transition: background 0.12s, color 0.12s, border-color 0.12s;
   }
-  .fpill:hover { background: var(--bg-hover); color: var(--text); }
-  .fpill.active { background: var(--accent); color: #fff; }
-  .fpill.ai-pill.active { background: var(--ai); color: #fff; }
+  .fpill:hover { background: var(--bg-pill-hover); color: var(--text); }
+  .fpill.active {
+    background: var(--bg-pill-active);
+    color: var(--pill-active-text);
+    border-color: var(--pill-active-border);
+    font-weight: 600;
+  }
+  .fpill.ai-pill.active {
+    background: var(--ai-soft);
+    color: var(--ai);
+    border-color: var(--ai-border);
+    font-weight: 600;
+  }
 
   .sb-list {
     flex: 1;
@@ -347,13 +412,14 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    background: var(--bg-sidebar);
   }
 
   /* Chat & Directory Rows */
   .chat-row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 11px;
     padding: 9px 10px;
     border-radius: 10px;
     cursor: pointer;
@@ -364,19 +430,20 @@
   .chat-row:hover { background: var(--bg-hover); }
   .chat-row.selected { background: var(--bg-active); }
   .avatar {
-    width: 40px;
-    height: 40px;
+    width: 42px;
+    height: 42px;
     border-radius: 50%;
     flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-weight: 600;
-    font-size: 15px;
-    color: #fff;
+    font-weight: 620;
+    font-size: 15.5px;
+    color: #ffffff;
     user-select: none;
+    letter-spacing: -0.01em;
   }
-  .avatar.sm { width: 34px; height: 34px; font-size: 13px; }
+  .avatar.sm { width: 36px; height: 36px; font-size: 13.5px; }
   .chat-body { flex: 1; min-width: 0; }
   .chat-top {
     display: flex;
@@ -386,8 +453,9 @@
     margin-bottom: 3px;
   }
   .chat-name {
-    font-weight: 560;
+    font-weight: 600;
     font-size: 13.5px;
+    color: var(--text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -409,49 +477,81 @@
     text-overflow: ellipsis;
   }
 
-  /* Crisp Native Source-Channel & AI Badges */
+  /* Refined Source-Channel, Group & AI Badges */
   .ch-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1.5px 7.5px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.005em;
+    flex-shrink: 0;
+    line-height: 1.4;
+    border: 1px solid transparent;
+  }
+  .ch-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.85;
+    flex-shrink: 0;
+  }
+  .tag-pill {
     display: inline-flex;
     align-items: center;
     padding: 1.5px 6.5px;
     border-radius: 6px;
     font-size: 10.5px;
-    font-weight: 600;
-    letter-spacing: 0.01em;
-    flex-shrink: 0;
-    line-height: 1.35;
-  }
-  .tag-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 6px;
-    border-radius: 5px;
-    font-size: 10.5px;
-    font-weight: 500;
+    font-weight: 520;
     background: var(--bg-pill);
     color: var(--text-secondary);
+  }
+  .apr-mini-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 620;
+    background: var(--warn-bg);
+    color: var(--warn);
+    border: 1px solid var(--warn-border);
   }
   .ai-tag {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    padding: 1.5px 6.5px;
+    gap: 4px;
+    padding: 1.5px 7px;
     border-radius: 999px;
     font-size: 10.5px;
     font-weight: 600;
     background: var(--ai-soft);
     color: var(--ai);
+    border: 1px solid var(--ai-border);
+    line-height: 1.35;
   }
   .ai-tag.auto {
     background: var(--ai-auto-soft);
     color: var(--ai-auto);
+    border-color: var(--ai-auto-border);
+  }
+  .ai-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    flex-shrink: 0;
   }
   .owner-tag {
-    font-size: 10.5px;
-    color: var(--text-tertiary);
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-weight: 480;
   }
 
-  /* Zone 3: Main Workspace / Telegram-WhatsApp Conversation Canvas */
+  /* Zone 3: Main Conversation Pane */
   .main {
     display: flex;
     flex-direction: column;
@@ -461,16 +561,16 @@
     position: relative;
   }
   .pane-header {
-    height: 56px;
+    height: 58px;
     padding: 0 18px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     border-bottom: 1px solid var(--hairline);
-    background: var(--bg-surface);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: var(--bg-header);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
     flex-shrink: 0;
     z-index: 5;
   }
@@ -481,7 +581,8 @@
     align-items: center;
     gap: 7px;
     font-size: 14.5px;
-    font-weight: 620;
+    font-weight: 640;
+    color: var(--text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -495,6 +596,7 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    margin-top: 1px;
   }
   .hdr-actions {
     display: flex;
@@ -503,35 +605,35 @@
     flex-shrink: 0;
   }
 
-  /* Native Minimal Buttons & Inputs */
+  /* Clean macOS Native Buttons & Inputs */
   .btn {
     border: 1px solid var(--hairline);
     background: var(--bg-elevated);
     color: var(--text);
     border-radius: 8px;
-    padding: 5px 11px;
+    padding: 5.5px 11.5px;
     font-size: 12px;
-    font-weight: 520;
+    font-weight: 540;
     font-family: inherit;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+    transition: background 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
   }
   .btn:hover { background: var(--bg-hover); border-color: var(--hairline-strong); }
   .btn.ghost { border-color: transparent; background: transparent; color: var(--text-secondary); }
   .btn.ghost:hover { background: var(--bg-hover); color: var(--text); }
-  .btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
-  .btn.primary:hover { opacity: 0.9; background: var(--accent); }
-  .btn.ok { background: var(--ok); border-color: transparent; color: #fff; }
-  .btn.ok:hover { opacity: 0.9; background: var(--ok); }
-  .btn.danger { background: var(--err-soft); border-color: transparent; color: var(--err); }
-  .btn.danger:hover { background: var(--err); color: #fff; }
-  .btn.ai-btn { background: var(--ai-soft); border-color: transparent; color: var(--ai); }
+  .btn.primary { background: var(--accent); border-color: transparent; color: #ffffff; }
+  .btn.primary:hover { background: var(--accent-hover); }
+  .btn.ok { background: var(--ok); border-color: transparent; color: #ffffff; }
+  .btn.ok:hover { background: var(--ok-hover); }
+  .btn.danger { background: var(--err-soft); border-color: var(--err-border); color: var(--err); }
+  .btn.danger:hover { background: var(--err); border-color: transparent; color: #ffffff; }
+  .btn.ai-btn { background: var(--ai-soft); border-color: var(--ai-border); color: var(--ai); }
   .btn.ai-btn:hover { opacity: 0.88; }
-  .btn.sm { padding: 3.5px 9px; font-size: 11.5px; border-radius: 7px; }
-  .btn.icon-only { width: 30px; height: 30px; padding: 0; justify-content: center; border-radius: 8px; }
+  .btn.sm { padding: 4px 9.5px; font-size: 11.5px; border-radius: 7.5px; }
+  .btn.icon-only { width: 30px; height: 30px; padding: 0; justify-content: center; border-radius: 999px; font-size: 16px; }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
   .inp, .sel, .txt {
@@ -540,78 +642,109 @@
     color: var(--text);
     border: 1px solid transparent;
     border-radius: 8px;
-    padding: 7px 10px;
+    padding: 7.5px 10.5px;
     font-size: 12.5px;
     font-family: inherit;
     outline: none;
-    transition: border-color 0.12s, background 0.12s;
+    transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
   }
   .inp:focus, .sel:focus, .txt:focus {
     border-color: var(--accent);
     background: var(--bg-elevated);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .txt { min-height: 68px; resize: vertical; }
   .mono { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-secondary); word-break: break-all; }
 
-  /* Chat Canvas & Native Bubbles */
+  /* WhatsApp macOS Bright Warm-Ivory Canvas & Crisp Bubbles */
   .chat-canvas {
     flex: 1;
     overflow-y: auto;
-    padding: 18px 24px 20px;
-    background: var(--bg-canvas-tint);
+    padding: 16px 28px 20px;
+    background-color: var(--bg-canvas);
+    background-image:
+      radial-gradient(var(--canvas-dot) 1px, transparent 1px),
+      linear-gradient(180deg, var(--bg-canvas-top) 0%, var(--bg-canvas) 100%);
+    background-size: 24px 24px, 100% 100%;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 7px;
   }
   .canvas-notice {
     align-self: center;
     font-size: 11px;
+    font-weight: 500;
     color: var(--text-secondary);
-    background: var(--bg-surface);
+    background: var(--bg-notice);
     border: 1px solid var(--hairline);
     border-radius: 999px;
-    padding: 3px 12px;
+    padding: 3.5px 12px;
     margin-bottom: 8px;
+    box-shadow: 0 1px 2px rgba(11, 20, 26, 0.06);
   }
   .bubble-wrap {
     display: flex;
     flex-direction: column;
-    max-width: 72%;
+    max-width: 70%;
     align-self: flex-start;
   }
   .bubble-wrap.out { align-self: flex-end; align-items: flex-end; }
   .bubble {
     background: var(--bubble-in);
-    color: var(--text);
-    padding: 9px 13px;
-    border-radius: 16px 16px 16px 5px;
+    color: var(--bubble-in-text);
+    padding: 8px 12px 7px;
+    border-radius: 12px 12px 12px 3px;
     box-shadow: var(--bubble-shadow);
-    border: 1px solid var(--hairline);
     font-size: 13.5px;
-    line-height: 1.45;
+    line-height: 1.46;
     white-space: pre-wrap;
     word-break: break-word;
+    min-width: 92px;
   }
   .bubble-wrap.out .bubble {
     background: var(--bubble-out);
     color: var(--bubble-out-text);
-    border-radius: 16px 16px 5px 16px;
-    border-color: transparent;
+    border-radius: 12px 12px 3px 12px;
   }
-  .bubble-meta {
-    font-size: 10.5px;
-    color: var(--text-tertiary);
-    margin-top: 3px;
-    padding: 0 4px;
+  .bubble-sender {
+    font-size: 11px;
+    font-weight: 620;
+    color: var(--accent);
+    margin-bottom: 2px;
+    line-height: 1.25;
+  }
+  .bubble-wrap.out .bubble-sender {
+    color: var(--pill-active-text);
+  }
+  .bubble-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .bubble-foot {
     display: flex;
-    gap: 6px;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    margin-top: 3px;
+    font-size: 10.5px;
+    color: var(--bubble-meta-in);
+    line-height: 1.1;
+  }
+  .bubble-wrap.out .bubble-foot {
+    color: var(--bubble-meta-out);
+  }
+  .check-icon {
+    width: 14px;
+    height: 14px;
+    color: #53bdeb;
+    flex-shrink: 0;
   }
 
-  /* Inline Pending Approval Bar above Composer */
+  /* Inline Pending Approval Confirmation Bar (Warm Cream Banner) */
   .inline-approvals {
     border-top: 1px solid var(--hairline);
-    background: var(--bg-surface);
-    padding: 10px 18px;
+    background: var(--bg-header);
+    padding: 9px 18px;
     display: none;
     flex-direction: column;
     gap: 8px;
@@ -623,43 +756,56 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: var(--warn-soft);
-    border: 1px solid rgba(214, 158, 46, 0.28);
+    gap: 14px;
+    padding: 9px 13px;
+    border-radius: 11px;
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
   }
   .apr-inline-info { min-width: 0; flex: 1; }
+  .apr-inline-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--warn);
+  }
   .apr-inline-preview {
     font-size: 13px;
     color: var(--text);
-    margin-top: 2px;
+    margin-top: 3px;
     white-space: pre-wrap;
     word-break: break-word;
+    line-height: 1.4;
   }
 
-  /* Pill-Shaped Bottom Composer (Telegram + WhatsApp macOS style) */
+  /* Clean Bottom Composer Bar (#f0f2f5 surface, #ffffff pill input, #00a884 circular send) */
   .composer-bar {
-    padding: 10px 18px 14px;
+    padding: 10px 18px 11px;
     border-top: 1px solid var(--hairline);
-    background: var(--bg-surface);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: var(--bg-composer-bar);
     flex-shrink: 0;
   }
-  .composer-pill {
+  .composer-row {
     display: flex;
     align-items: flex-end;
-    gap: 8px;
-    background: var(--bg-input);
+    gap: 9px;
+  }
+  .composer-pill {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    background: var(--bg-composer-input);
     border: 1px solid var(--hairline);
     border-radius: 22px;
-    padding: 6px 8px 6px 16px;
-    transition: border-color 0.14s, background 0.14s;
+    padding: 7px 16px;
+    box-shadow: 0 1px 2px rgba(11, 20, 26, 0.04);
+    transition: border-color 0.14s, box-shadow 0.14s;
   }
   .composer-pill:focus-within {
-    border-color: var(--accent);
-    background: var(--bg-elevated);
+    border-color: rgba(0, 168, 132, 0.50);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .composer-pill textarea {
     flex: 1;
@@ -671,32 +817,33 @@
     line-height: 1.4;
     resize: none;
     outline: none;
-    min-height: 22px;
+    min-height: 20px;
     max-height: 110px;
-    padding: 4px 0;
+    padding: 1px 0;
   }
   .composer-pill textarea::placeholder { color: var(--text-tertiary); }
   .send-circle {
-    width: 32px;
-    height: 32px;
+    width: 36px;
+    height: 36px;
     border-radius: 50%;
     border: none;
     background: var(--accent);
-    color: #fff;
+    color: #ffffff;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     flex-shrink: 0;
-    transition: opacity 0.12s, transform 0.1s;
+    box-shadow: 0 1px 3px rgba(0, 168, 132, 0.30);
+    transition: background 0.12s, transform 0.1s;
   }
-  .send-circle:hover { opacity: 0.9; }
+  .send-circle:hover { background: var(--accent-hover); }
   .send-circle:active { transform: scale(0.95); }
   .composer-hint {
     font-size: 10.5px;
     color: var(--text-tertiary);
-    margin-top: 5px;
-    padding: 0 8px;
+    margin-top: 6px;
+    padding: 0 10px;
     display: flex;
     justify-content: space-between;
   }
@@ -706,32 +853,30 @@
     display: none;
     flex-direction: column;
     background: var(--bg-sidebar);
-    backdrop-filter: blur(22px) saturate(180%);
-    -webkit-backdrop-filter: blur(22px) saturate(180%);
     border-left: 1px solid var(--hairline);
     overflow-y: auto;
     min-width: 0;
   }
   .shell.with-inspector .inspector { display: flex; }
   .insp-section {
-    padding: 14px 16px;
+    padding: 15px 16px;
     border-bottom: 1px solid var(--hairline);
   }
   .insp-title {
     font-size: 11px;
-    font-weight: 650;
+    font-weight: 660;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--text-tertiary);
     margin: 0 0 10px;
   }
 
-  /* Non-Chat Clean Workspace Views (Approvals, Goals, Channels) */
+  /* Clean Secondary Workspace Views (Contacts, Approvals, Goals, Channels/Setup) */
   .workspace-scroll {
     flex: 1;
     overflow-y: auto;
     padding: 20px 26px 40px;
-    background: var(--bg-main);
+    background: var(--bg-workspace);
   }
   .ws-inner { max-width: 920px; margin: 0 auto; }
   .ws-block {
@@ -740,24 +885,25 @@
   }
   .ws-block:last-child { border-bottom: none; }
   .ws-row-item {
-    padding: 12px 14px;
-    border-radius: 11px;
+    padding: 13px 15px;
+    border-radius: 12px;
     border: 1px solid var(--hairline);
     background: var(--bg-surface);
-    margin-bottom: 8px;
+    box-shadow: var(--shadow-card);
+    margin-bottom: 9px;
   }
   .ws-row-item.pending {
-    border-color: rgba(214, 158, 46, 0.35);
-    background: var(--warn-soft);
+    border-color: var(--warn-border);
+    background: var(--warn-bg);
   }
   .form-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-    gap: 8px;
-    margin-bottom: 8px;
+    gap: 9px;
+    margin-bottom: 10px;
   }
-  label.fld { display: block; font-size: 11.5px; color: var(--text-secondary); margin-bottom: 6px; }
-  label.fld > span { display: block; margin-bottom: 4px; font-weight: 500; }
+  label.fld { display: block; font-size: 11.5px; color: var(--text-secondary); margin-bottom: 7px; }
+  label.fld > span { display: block; margin-bottom: 4px; font-weight: 540; }
 
   .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .row-inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -772,29 +918,31 @@
     color: var(--text-secondary);
     gap: 8px;
   }
-  .empty-state h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
-  .empty-state p { margin: 0; font-size: 12.5px; max-width: 360px; }
+  .empty-state h3 { margin: 0; font-size: 15px; font-weight: 620; color: var(--text); }
+  .empty-state p { margin: 0; font-size: 12.5px; max-width: 360px; line-height: 1.5; }
 
   /* Popover / Modal Sheet */
   .popover {
     position: absolute;
-    top: 52px;
-    right: 16px;
-    width: 320px;
+    top: 56px;
+    right: 18px;
+    width: 326px;
     background: var(--bg-elevated);
-    border-radius: 12px;
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
     box-shadow: var(--shadow-pop);
-    padding: 14px;
+    padding: 15px;
     z-index: 30;
     display: none;
   }
   .popover.show { display: block; }
 
   .qr-panel {
-    padding: 16px;
-    border-radius: 12px;
+    padding: 18px;
+    border-radius: 14px;
     border: 1px solid var(--hairline-strong);
     background: var(--bg-surface);
+    box-shadow: var(--shadow-card);
     margin-bottom: 14px;
     display: flex;
     flex-direction: column;
@@ -802,20 +950,20 @@
     gap: 10px;
   }
   .qr-frame {
-    background: #fff;
+    background: #ffffff;
     padding: 10px;
-    border-radius: 10px;
-    width: 200px;
-    height: 200px;
+    border-radius: 12px;
+    width: 204px;
+    height: 204px;
     border: 1px solid rgba(0, 0, 0, 0.08);
   }
   .qr-frame svg { width: 100%; height: 100%; display: block; }
 
   .step-line {
-    border-left: 2px solid var(--hairline-strong);
+    border-left: 2.5px solid var(--hairline-strong);
     padding: 5px 10px;
     margin-top: 6px;
-    border-radius: 0 6px 6px 0;
+    border-radius: 0 7px 7px 0;
     background: var(--bg-hover);
     font-size: 12px;
   }
@@ -832,20 +980,21 @@
     padding: 9px 14px;
     border-radius: 10px;
     background: var(--bg-elevated);
+    border: 1px solid var(--hairline);
     color: var(--text);
     box-shadow: var(--shadow-pop);
     font-size: 12.5px;
     display: none;
     z-index: 60;
   }
-  .toast.err { color: var(--err); }
+  .toast.err { color: var(--err); border-color: var(--err-border); }
   details { margin-top: 8px; }
-  details summary { cursor: pointer; font-size: 12px; color: var(--accent); font-weight: 500; user-select: none; }
+  details summary { cursor: pointer; font-size: 12px; color: var(--accent); font-weight: 550; user-select: none; }
 </style>
 </head>
 <body>
 <div id="appShell" class="shell">
-  <!-- ZONE 1: SLIM LEFT RAIL -->
+  <!-- ZONE 1: SLIM FROSTED MACOS LEFT RAIL -->
   <aside class="rail">
     <div class="brand" title="emo v2 · Local Zero-Storage Control Plane">emo</div>
     <nav class="rail-nav" id="railNav">
@@ -854,7 +1003,7 @@
         <span class="rail-lbl">Chats</span>
         <span id="badgeChats" class="rail-badge">0</span>
       </button>
-      <button class="rail-btn" data-view="directory" title="All Contacts & Groups · Multi-Channel Directory">
+      <button class="rail-btn" data-view="directory" title="All Contacts &amp; Groups · Multi-Channel Directory">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span class="rail-lbl">Contacts</span>
       </button>
@@ -868,30 +1017,31 @@
         <span class="rail-lbl">Goals</span>
         <span id="badgeGoals" class="rail-badge">0</span>
       </button>
-      <button class="rail-btn" data-view="channels" title="Channels & Setup">
+      <button class="rail-btn" data-view="channels" title="Channels &amp; Setup">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span class="rail-lbl">Setup</span>
       </button>
     </nav>
     <div class="rail-bottom">
       <div id="daemonDot" class="dot-status" title="Daemon status"></div>
-      <button id="themeBtn" class="rail-btn" style="height:34px;width:34px;" title="Toggle Light / Dark Theme">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-      </button>
-      <button id="refreshBtn" class="rail-btn" style="height:34px;width:34px;" title="Sync State">
+      <button id="themeBtn" class="rail-btn rail-util" title="Switch to Dark Theme"></button>
+      <button id="refreshBtn" class="rail-btn rail-util" title="Sync State">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
       </button>
     </div>
   </aside>
 
-  <!-- ZONE 2: TRANSLUCENT SIDEBAR -->
+  <!-- ZONE 2: CLEAN WHITE ROSTER / CHATS SIDEBAR -->
   <section class="sidebar">
     <div class="sb-head">
       <h1 id="sbTitle" class="sb-title">Chats</h1>
       <div id="sbHeadActions" class="row-inline"></div>
     </div>
     <div id="sbSearchWrap" class="sb-search-wrap">
-      <input id="sbSearch" class="search-pill" placeholder="Search roster, tags, AI...">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="sbSearch" class="search-pill" placeholder="Search roster, tags, AI...">
+      </div>
     </div>
     <div id="sbFilters" class="pill-strip"></div>
     <div id="sbList" class="sb-list"></div>
@@ -917,10 +1067,21 @@
 const params = new URLSearchParams(window.location.search);
 const TOKEN = params.get("token") || "";
 
+// Default to crisp Apple macOS Light theme on first load; respect explicit user toggle.
+(function initTheme() {
+  let saved = "light";
+  try {
+    const v = window.localStorage.getItem("emo-ui-theme");
+    if (v === "dark" || v === "light") saved = v;
+  } catch (_) {}
+  document.documentElement.setAttribute("data-theme", saved);
+})();
+
 let currentView = "chats"; // chats | directory | approvals | goals | channels
 let latestState = null;
 let selectedChat = null; // { channel_id, conversation_id }
 let historyCache = {};   // key -> MessageView[]
+let draftCache = {};     // key -> unsent composer text (ephemeral browser RAM only)
 let inspectorOpen = false;
 let searchText = "";
 let rosterFilter = { aiOnly: false, channel: "", groupTag: "" };
@@ -957,7 +1118,6 @@ function el(tag, cls, text) {
   return n;
 }
 
-// Deterministic muted native color for channel badges & avatars (channel-agnostic).
 function hashCode(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
@@ -966,22 +1126,76 @@ function hashCode(str) {
   }
   return Math.abs(h);
 }
-const AVATAR_PALETTE = ["#2f80ed","#27ae60","#8e44ad","#d97706","#0891b2","#e11d48","#4f46e5","#059669"];
-const BADGE_PALETTE = [
-  { bg: "rgba(34,197,94,0.14)", fg: "#15803d", dfg: "#4ade80" },
-  { bg: "rgba(14,165,233,0.14)", fg: "#0369a1", dfg: "#38bdf8" },
-  { bg: "rgba(99,102,241,0.14)", fg: "#4338ca", dfg: "#818cf8" },
-  { bg: "rgba(245,158,11,0.16)", fg: "#b45309", dfg: "#fbbf24" },
-  { bg: "rgba(236,72,153,0.14)", fg: "#be185d", dfg: "#f472b6" },
-  { bg: "rgba(20,184,166,0.15)", fg: "#0f766e", dfg: "#2dd4bf" },
-  { bg: "rgba(139,92,246,0.15)", fg: "#6d28d9", dfg: "#a78bfa" },
+
+// Refined, airy macOS / WhatsApp avatar palette
+const AVATAR_PALETTE = [
+  "#00a884", "#2589bd", "#5c6bc0", "#e07a5f",
+  "#0d9488", "#d97706", "#7c6ae6", "#3b82f6"
 ];
+
+// Clean, recognizable tints for common source channels + deterministic fallback
+const KNOWN_CHANNEL_STYLES = {
+  wechat:   { bg: "rgba(7, 193, 96, 0.11)",   fg: "#068a44", bd: "rgba(7, 193, 96, 0.24)",   dbg: "rgba(7, 193, 96, 0.16)",   dfg: "#4ade80", dbd: "rgba(74, 222, 128, 0.28)" },
+  whatsapp: { bg: "rgba(0, 168, 132, 0.12)",  fg: "#007a5e", bd: "rgba(0, 168, 132, 0.26)",  dbg: "rgba(0, 168, 132, 0.18)",  dfg: "#25d366", dbd: "rgba(37, 211, 102, 0.30)" },
+  telegram: { bg: "rgba(34, 158, 217, 0.11)", fg: "#0b74a8", bd: "rgba(34, 158, 217, 0.24)", dbg: "rgba(56, 189, 248, 0.16)", dfg: "#38bdf8", dbd: "rgba(56, 189, 248, 0.28)" },
+  feishu:   { bg: "rgba(51, 112, 255, 0.10)", fg: "#2455cc", bd: "rgba(51, 112, 255, 0.22)", dbg: "rgba(96, 165, 250, 0.16)", dfg: "#60a5fa", dbd: "rgba(96, 165, 250, 0.28)" },
+  lark:     { bg: "rgba(51, 112, 255, 0.10)", fg: "#2455cc", bd: "rgba(51, 112, 255, 0.22)", dbg: "rgba(96, 165, 250, 0.16)", dfg: "#60a5fa", dbd: "rgba(96, 165, 250, 0.28)" },
+  dingtalk: { bg: "rgba(0, 137, 255, 0.10)",  fg: "#0068c9", bd: "rgba(0, 137, 255, 0.22)",  dbg: "rgba(56, 189, 248, 0.16)", dfg: "#38bdf8", dbd: "rgba(56, 189, 248, 0.28)" },
+  slack:    { bg: "rgba(124, 58, 237, 0.10)", fg: "#6d28d9", bd: "rgba(124, 58, 237, 0.22)", dbg: "rgba(196, 181, 253, 0.15)",dfg: "#c4b5fd", dbd: "rgba(196, 181, 253, 0.28)" },
+  email:    { bg: "rgba(234, 88, 12, 0.10)",  fg: "#c2410c", bd: "rgba(234, 88, 12, 0.22)",  dbg: "rgba(251, 146, 60, 0.15)", dfg: "#fb923c", dbd: "rgba(251, 146, 60, 0.28)" },
+  mail:     { bg: "rgba(234, 88, 12, 0.10)",  fg: "#c2410c", bd: "rgba(234, 88, 12, 0.22)",  dbg: "rgba(251, 146, 60, 0.15)", dfg: "#fb923c", dbd: "rgba(251, 146, 60, 0.28)" },
+  wecom:    { bg: "rgba(37, 99, 235, 0.10)",  fg: "#1d4ed8", bd: "rgba(37, 99, 235, 0.22)",  dbg: "rgba(96, 165, 250, 0.16)", dfg: "#60a5fa", dbd: "rgba(96, 165, 250, 0.28)" },
+  qq:       { bg: "rgba(18, 183, 245, 0.11)", fg: "#0284c7", bd: "rgba(18, 183, 245, 0.24)", dbg: "rgba(56, 189, 248, 0.16)", dfg: "#38bdf8", dbd: "rgba(56, 189, 248, 0.28)" }
+};
+
+const BADGE_PALETTE = [
+  { bg: "rgba(0, 168, 132, 0.11)",  fg: "#007a5e", bd: "rgba(0, 168, 132, 0.24)",  dbg: "rgba(0, 168, 132, 0.18)",  dfg: "#2dd4bf", dbd: "rgba(45, 212, 191, 0.28)" },
+  { bg: "rgba(14, 165, 233, 0.11)", fg: "#0369a1", bd: "rgba(14, 165, 233, 0.24)", dbg: "rgba(56, 189, 248, 0.16)", dfg: "#38bdf8", dbd: "rgba(56, 189, 248, 0.28)" },
+  { bg: "rgba(99, 102, 241, 0.10)", fg: "#4338ca", bd: "rgba(99, 102, 241, 0.22)", dbg: "rgba(129, 140, 248, 0.16)",dfg: "#818cf8", dbd: "rgba(129, 140, 248, 0.28)" },
+  { bg: "rgba(245, 158, 11, 0.12)", fg: "#b45309", bd: "rgba(245, 158, 11, 0.26)", dbg: "rgba(251, 191, 36, 0.15)", dfg: "#fbbf24", dbd: "rgba(251, 191, 36, 0.28)" },
+  { bg: "rgba(236, 72, 153, 0.10)", fg: "#be185d", bd: "rgba(236, 72, 153, 0.22)", dbg: "rgba(244, 114, 182, 0.15)",dfg: "#f472b6", dbd: "rgba(244, 114, 182, 0.28)" },
+  { bg: "rgba(20, 184, 166, 0.11)", fg: "#0f766e", bd: "rgba(20, 184, 166, 0.24)", dbg: "rgba(45, 212, 191, 0.15)", dfg: "#2dd4bf", dbd: "rgba(45, 212, 191, 0.28)" },
+  { bg: "rgba(139, 92, 246, 0.10)", fg: "#6d28d9", bd: "rgba(139, 92, 246, 0.22)", dbg: "rgba(167, 139, 250, 0.15)",dfg: "#a78bfa", dbd: "rgba(167, 139, 250, 0.28)" }
+];
+
 function isDarkMode() {
-  const t = document.documentElement.getAttribute("data-theme");
-  if (t === "dark") return true;
-  if (t === "light") return false;
-  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  return document.documentElement.getAttribute("data-theme") === "dark";
 }
+
+function updateThemeButton() {
+  const btn = document.getElementById("themeBtn");
+  if (!btn) return;
+  if (isDarkMode()) {
+    btn.title = "Switch to Light Theme";
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+  } else {
+    btn.title = "Switch to Dark Theme";
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+  }
+}
+
+function resolveChannelPalette(channelId, displayName) {
+  const idLow = (channelId || "").toLowerCase();
+  const dnLow = (displayName || "").toLowerCase();
+  if (KNOWN_CHANNEL_STYLES[idLow]) return KNOWN_CHANNEL_STYLES[idLow];
+  if (dnLow.includes("微信") && !dnLow.includes("企业")) return KNOWN_CHANNEL_STYLES.wechat;
+  if (dnLow.includes("企业微信")) return KNOWN_CHANNEL_STYLES.wecom;
+  if (dnLow.includes("whatsapp")) return KNOWN_CHANNEL_STYLES.whatsapp;
+  if (dnLow.includes("telegram")) return KNOWN_CHANNEL_STYLES.telegram;
+  if (dnLow.includes("飞书") || dnLow.includes("lark")) return KNOWN_CHANNEL_STYLES.feishu;
+  if (dnLow.includes("钉钉") || dnLow.includes("dingtalk")) return KNOWN_CHANNEL_STYLES.dingtalk;
+  if (dnLow.includes("slack")) return KNOWN_CHANNEL_STYLES.slack;
+  if (dnLow.includes("邮件") || dnLow.includes("mail")) return KNOWN_CHANNEL_STYLES.email;
+  if (idLow.includes("wechat") && !idLow.includes("wecom")) return KNOWN_CHANNEL_STYLES.wechat;
+  if (idLow.includes("whatsapp")) return KNOWN_CHANNEL_STYLES.whatsapp;
+  if (idLow.includes("telegram")) return KNOWN_CHANNEL_STYLES.telegram;
+  if (idLow.includes("feishu") || idLow.includes("lark")) return KNOWN_CHANNEL_STYLES.feishu;
+  if (idLow.includes("dingtalk")) return KNOWN_CHANNEL_STYLES.dingtalk;
+  if (idLow.includes("slack")) return KNOWN_CHANNEL_STYLES.slack;
+  if (idLow.includes("mail")) return KNOWN_CHANNEL_STYLES.email;
+  return BADGE_PALETTE[hashCode(channelId || displayName || "") % BADGE_PALETTE.length];
+}
+
 function makeAvatar(label, seed, small = false) {
   const av = el("div", "avatar" + (small ? " sm" : ""));
   const clean = (label || "?").trim();
@@ -989,12 +1203,24 @@ function makeAvatar(label, seed, small = false) {
   av.style.background = AVATAR_PALETTE[hashCode(seed || clean) % AVATAR_PALETTE.length];
   return av;
 }
+
 function makeChannelBadge(channelId, displayName) {
-  const b = el("span", "ch-badge", displayName || channelId || "channel");
-  const p = BADGE_PALETTE[hashCode(channelId || "") % BADGE_PALETTE.length];
-  b.style.background = p.bg;
-  b.style.color = isDarkMode() ? p.dfg : p.fg;
+  const b = el("span", "ch-badge");
+  const p = resolveChannelPalette(channelId, displayName);
+  const dark = isDarkMode();
+  b.style.background = dark ? p.dbg : p.bg;
+  b.style.color = dark ? p.dfg : p.fg;
+  b.style.borderColor = dark ? p.dbd : p.bd;
+  b.appendChild(el("span", "ch-dot"));
+  b.appendChild(document.createTextNode(displayName || channelId || "channel"));
   return b;
+}
+
+function makeAiBadge(text, isAuto = false) {
+  const tag = el("span", "ai-tag" + (isAuto ? " auto" : ""));
+  tag.appendChild(el("span", "ai-dot"));
+  tag.appendChild(document.createTextNode(text));
+  return tag;
 }
 
 function channelDisplayName(channelId) {
@@ -1018,6 +1244,13 @@ function rosterEntryFor(channelId, convId) {
   return (latestState.roster || []).find(r =>
     r.channel_id === channelId && r.conversation_id === convId
   ) || null;
+}
+
+function pendingApprovalsCountFor(channelId, convId) {
+  if (!latestState) return 0;
+  return (latestState.approvals || []).filter(a =>
+    a.meta.state === "pending" && a.meta.channel === channelId && a.meta.target === convId
+  ).length;
 }
 
 function closePopover() {
@@ -1056,14 +1289,22 @@ for (const btn of document.querySelectorAll("#railNav .rail-btn")) {
 document.getElementById("themeBtn").onclick = () => {
   const next = isDarkMode() ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", next);
+  try { window.localStorage.setItem("emo-ui-theme", next); } catch (_) {}
+  updateThemeButton();
   renderAll();
 };
+updateThemeButton();
 
 document.getElementById("refreshBtn").onclick = () => refresh();
 document.getElementById("sbSearch").oninput = (e) => {
   searchText = e.target.value || "";
   renderSidebar();
 };
+
+// Close open popover when pressing Escape
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closePopover();
+});
 
 // ---- Generic Plugin Auth (QR / Fields / OAuth) ----
 function buildQrSvg(qr) {
@@ -1266,7 +1507,11 @@ function renderSidebar() {
       const sub = el("div", "chat-sub");
       if (entry.active_actor_id) {
         const isAuto = entry.source === "ai_takeover";
-        sub.appendChild(el("span", "ai-tag" + (isAuto ? " auto" : ""), (isAuto ? "AI 自动纳入 · " : "AI 接管中 · ") + entry.active_actor_id));
+        sub.appendChild(makeAiBadge((isAuto ? "AI 自动纳入 · " : "AI 接管中 · ") + entry.active_actor_id, isAuto));
+      }
+      const pendCount = pendingApprovalsCountFor(entry.channel_id, entry.conversation_id);
+      if (pendCount > 0) {
+        sub.appendChild(el("span", "apr-mini-pill", pendCount + " 待审批"));
       }
       if (entry.owner_name) {
         sub.appendChild(el("span", "owner-tag", "群主: " + entry.owner_name));
@@ -1274,7 +1519,7 @@ function renderSidebar() {
       if (entry.group_tag) {
         sub.appendChild(el("span", "tag-pill", "#" + entry.group_tag));
       }
-      if (!entry.active_actor_id && !entry.owner_name && !entry.group_tag) {
+      if (!entry.active_actor_id && !entry.owner_name && !entry.group_tag && pendCount === 0) {
         sub.appendChild(el("span", "chat-id-sub", entry.kind + " · " + entry.conversation_id));
       }
       body.appendChild(sub);
@@ -1294,7 +1539,7 @@ function renderSidebar() {
   }
 
   if (currentView === "directory") {
-    titleNode.textContent = "All Contacts & Groups";
+    titleNode.textContent = "Contacts";
     searchWrap.style.display = "flex";
     searchInp.placeholder = "Filter friends, groups, channels...";
 
@@ -1321,7 +1566,6 @@ function renderSidebar() {
       filters.appendChild(p);
     }
 
-    // Merge contacts + live conversations into a unified multi-channel directory.
     const merged = new Map();
     for (const ct of (latestState.contacts || [])) {
       const k = chatKey(ct.channel, ct.contact_id);
@@ -1439,7 +1683,7 @@ function renderSidebar() {
     }
     if (goals.length === 0) list.appendChild(el("div", "empty-state", "No Stage 3 goals yet."));
   } else if (currentView === "channels") {
-    titleNode.textContent = "Channels & Setup";
+    titleNode.textContent = "Channels";
     const plugins = latestState.plugins || [];
     filters.appendChild(el("span", "tag-pill", plugins.filter(p => p.connected).length + " / " + plugins.length + " connected"));
     for (const p of plugins) {
@@ -1459,12 +1703,17 @@ function renderSidebar() {
 
 // ---- Render Main Pane (Zone 3) ----
 function renderMain() {
+  const prevTa = document.getElementById("chatComposerInput");
+  const hadComposerFocus = prevTa && document.activeElement === prevTa;
+  const prevSelStart = hadComposerFocus ? prevTa.selectionStart : null;
+  const prevSelEnd = hadComposerFocus ? prevTa.selectionEnd : null;
+
   const root = document.getElementById("mainContent");
   root.replaceChildren();
   if (!latestState) return;
 
   if (currentView === "chats") {
-    renderChatPane(root);
+    renderChatPane(root, hadComposerFocus, prevSelStart, prevSelEnd);
   } else if (currentView === "directory") {
     renderDirectoryWorkspace(root);
   } else if (currentView === "approvals") {
@@ -1476,9 +1725,10 @@ function renderMain() {
   }
 }
 
-function renderChatPane(root) {
+function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = null) {
   if (!selectedChat) {
     const emp = el("div", "empty-state");
+    emp.style.background = "var(--bg-canvas)";
     emp.appendChild(el("h3", "", "Select a conversation"));
     emp.appendChild(el("p", "", "Choose any curated chat or auto-surfaced AI takeover from the sidebar. Every AI-managed conversation is surfaced here automatically with its source-channel badge."));
     root.appendChild(emp);
@@ -1487,13 +1737,14 @@ function renderChatPane(root) {
 
   const chId = selectedChat.channel_id;
   const convId = selectedChat.conversation_id;
+  const ck = chatKey(chId, convId);
   const entry = rosterEntryFor(chId, convId);
   const sess = activeSessionFor(chId, convId);
   const title = (entry && entry.title) || convId;
   const chName = (entry && entry.channel_display_name) || channelDisplayName(chId);
   const activeActor = (entry && entry.active_actor_id) || (sess && sess.assigned_actor_id) || null;
 
-  // Header
+  // Translucent Frosted Top Header
   const hdr = el("div", "pane-header");
   const left = el("div", "hdr-left");
   left.appendChild(makeAvatar(title, chId + ":" + convId, true));
@@ -1503,7 +1754,7 @@ function renderChatPane(root) {
   tRow.appendChild(makeChannelBadge(chId, chName));
   if (activeActor) {
     const isAuto = entry && entry.source === "ai_takeover";
-    tRow.appendChild(el("span", "ai-tag" + (isAuto ? " auto" : ""), (isAuto ? "AI 自动纳入 · " : "AI · ") + activeActor));
+    tRow.appendChild(makeAiBadge((isAuto ? "AI 自动纳入 · " : "AI 接管中 · ") + activeActor, isAuto));
   }
   tw.appendChild(tRow);
 
@@ -1541,7 +1792,7 @@ function renderChatPane(root) {
   histBtn.onclick = async () => {
     try {
       const res = await api("/api/history?channel=" + encodeURIComponent(chId) + "&conversation=" + encodeURIComponent(convId) + "&limit=50");
-      historyCache[chatKey(chId, convId)] = res.messages || [];
+      historyCache[ck] = res.messages || [];
       showToast("Pulled " + (res.messages || []).length + " messages (" + (res.source || "memory") + ")");
       renderMain();
     } catch (e) { showToast(e.message, true); }
@@ -1555,11 +1806,11 @@ function renderChatPane(root) {
   hdr.appendChild(acts);
   root.appendChild(hdr);
 
-  // Message Stream (Airy Telegram/WhatsApp Bubbles — strictly in-memory)
+  // WhatsApp macOS Warm-Ivory Canvas & Crisp Bubbles (strictly in-memory)
   const canvas = el("div", "chat-canvas");
   canvas.appendChild(el("div", "canvas-notice", "In-memory stream · Zero disk body persistence"));
 
-  const cached = historyCache[chatKey(chId, convId)];
+  const cached = historyCache[ck];
   const ringMsgs = (latestState.messages || []).filter(m =>
     m.envelope.source === chId && m.envelope.conversation_id === convId
   );
@@ -1576,15 +1827,29 @@ function renderChatPane(root) {
   } else {
     for (const msg of msgs) {
       const env = msg.envelope;
-      const isOut = env.sender_hash === "human" || env.sender_hash === "self";
+      const isOut = env.sender_hash === "human" || env.sender_hash === "self" || env.sender_hash === "me" || (activeActor && env.sender_hash === activeActor);
       const wrap = el("div", "bubble-wrap" + (isOut ? " out" : ""));
-      wrap.appendChild(el("div", "bubble", msg.text === null ? "[redacted: metadata only]" : msg.text));
+      const bub = el("div", "bubble");
+      if (env.sender_hash) {
+        bub.appendChild(el("div", "bubble-sender", env.sender_hash));
+      }
+      bub.appendChild(el("div", "bubble-text", msg.text === null ? "[redacted: metadata only]" : msg.text));
       const ts = env.timestamp_ms ? new Date(env.timestamp_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-      wrap.appendChild(el("div", "bubble-meta", "#" + msg.seq + " · " + env.sender_hash + (ts ? " · " + ts : "")));
+      const foot = el("div", "bubble-foot");
+      foot.appendChild(el("span", "", "#" + msg.seq + (ts ? " · " + ts : "")));
+      if (isOut) {
+        const chk = document.createElement("span");
+        chk.style.display = "inline-flex";
+        chk.innerHTML = '<svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 12 6 17 15 7"/><polyline points="9 12 14 17 23 7"/></svg>';
+        foot.appendChild(chk);
+      }
+      bub.appendChild(foot);
+      wrap.appendChild(bub);
       canvas.appendChild(wrap);
     }
   }
   root.appendChild(canvas);
+  canvas.scrollTop = canvas.scrollHeight;
 
   // Inline Pending Approval Confirmation Bar (for this conversation)
   const pendingHere = (latestState.approvals || []).filter(a =>
@@ -1595,9 +1860,10 @@ function renderChatPane(root) {
     const m = item.meta;
     const row = el("div", "apr-inline-row");
     const info = el("div", "apr-inline-info");
-    info.appendChild(el("div", "mono", "Pending Approval · by " + m.requested_by + " · sha256:" + m.body_sha256.slice(0, 10)));
+    info.appendChild(el("div", "apr-inline-head", "Pending Approval · by " + m.requested_by + " · sha256:" + m.body_sha256.slice(0, 10)));
     info.appendChild(el("div", "apr-inline-preview", item.preview || "(preview hidden)"));
     row.appendChild(info);
+
     const btns = el("div", "row-inline");
     const okBtn = el("button", "btn sm ok", "Approve & Send");
     okBtn.onclick = async () => {
@@ -1624,12 +1890,21 @@ function renderChatPane(root) {
   }
   root.appendChild(aprBar);
 
-  // Pill-Shaped Bottom Composer
+  // Clean WhatsApp Bottom Composer Bar
   const compBar = el("div", "composer-bar");
+  const compRow = el("div", "composer-row");
   const pill = el("div", "composer-pill");
   const ta = document.createElement("textarea");
+  ta.id = "chatComposerInput";
   ta.rows = 1;
+  ta.value = draftCache[ck] || "";
   ta.placeholder = "Write a message to " + title + " (stages human approval)...";
+  ta.oninput = () => {
+    draftCache[ck] = ta.value;
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight, 110) + "px";
+  };
+
   const sendBtn = el("button", "send-circle");
   sendBtn.title = "Stage for Approval";
   sendBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
@@ -1645,6 +1920,7 @@ function renderChatPane(root) {
         session_id: sess ? sess.session_id : undefined
       });
       ta.value = "";
+      delete draftCache[ck];
       showToast("Staged draft — confirm in approval bar above to send");
       await refresh();
     } catch (e) { showToast("Stage failed: " + e.message, true); }
@@ -1657,13 +1933,22 @@ function renderChatPane(root) {
     }
   };
   pill.appendChild(ta);
-  pill.appendChild(sendBtn);
-  compBar.appendChild(pill);
+  compRow.appendChild(pill);
+  compRow.appendChild(sendBtn);
+  compBar.appendChild(compRow);
+
   const hint = el("div", "composer-hint");
   hint.appendChild(el("span", "", "Enter to stage · Shift+Enter for newline"));
   hint.appendChild(el("span", "", "Explicit human approval required before send"));
   compBar.appendChild(hint);
   root.appendChild(compBar);
+
+  if (restoreFocus) {
+    ta.focus();
+    if (selStart !== null && selEnd !== null) {
+      try { ta.setSelectionRange(selStart, selEnd); } catch (_) {}
+    }
+  }
 }
 
 // ---- Collapsible Right Inspector Drawer (Roster Meta, Extension Actions, Stage 3 Goals) ----
@@ -1832,7 +2117,7 @@ function openManualPinPopover() {
     h.appendChild(x);
     pop.appendChild(h);
 
-    const chInp = el("input", "inp"); chInp.placeholder = "e.g. loopback, telegram, wechat";
+    const chInp = el("input", "inp"); chInp.placeholder = "e.g. wechat, whatsapp, feishu";
     const cvInp = el("input", "inp"); cvInp.placeholder = "conversation_id";
     const tInp = el("input", "inp"); tInp.placeholder = "Display title";
     const kSel = el("select", "sel");
@@ -1945,7 +2230,7 @@ function renderDirectoryWorkspace(root) {
   const b1 = el("div", "ws-block");
   b1.appendChild(el("h3", "insp-title", "Quick Curate with Friend-Group Tag & Source Channel Badge"));
   const fg = el("div", "form-grid");
-  const chInp = el("input", "inp"); chInp.placeholder = "Channel ID (e.g. loopback)";
+  const chInp = el("input", "inp"); chInp.placeholder = "Channel ID (e.g. wechat, feishu)";
   const cvInp = el("input", "inp"); cvInp.placeholder = "Friend or Group ID";
   const tInp = el("input", "inp"); tInp.placeholder = "Display Name / Title";
   const kSel = el("select", "sel");
@@ -2059,7 +2344,7 @@ function renderGoalsWorkspace(root) {
   const actors = latestState.actors || [];
   if (actors.length === 0) actRow.appendChild(el("span", "mono", "No AI actors registered yet."));
   for (const a of actors) {
-    actRow.appendChild(el("span", "ai-tag", a.actor_id + " · [" + (a.capabilities || []).join(",") + "] · " + a.active_steps + "/" + a.max_concurrency));
+    actRow.appendChild(makeAiBadge(a.actor_id + " · [" + (a.capabilities || []).join(",") + "] · " + a.active_steps + "/" + a.max_concurrency, false));
   }
   bAct.appendChild(actRow);
   inner.appendChild(bAct);
