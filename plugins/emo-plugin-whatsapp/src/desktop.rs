@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -185,6 +186,119 @@ struct NotificationBanner {
     subtitle: String,
     #[serde(default)]
     body: String,
+}
+
+pub const MACOS_WHATSAPP_APP_PATH: &str = "/Applications/WhatsApp.app";
+pub const SILENT_LAUNCH_BIN: &str = "/usr/bin/open";
+#[cfg(all(target_os = "macos", not(test)))]
+const AUTO_LAUNCH_POLL_INTERVAL: Duration = Duration::from_millis(350);
+
+/// Returns the exact arguments passed to `/usr/bin/open` for silent background launch.
+/// `-g` guarantees the app is launched in the background without stealing foreground focus.
+pub fn silent_launch_args() -> [&'static str; 3] {
+    ["-g", "-a", "WhatsApp"]
+}
+
+/// Checks whether `WhatsApp.app` is installed at `/Applications/WhatsApp.app` (or `~/Applications/WhatsApp.app`).
+pub fn find_installed_desktop_app() -> Option<PathBuf> {
+    let system_app = PathBuf::from(MACOS_WHATSAPP_APP_PATH);
+    if is_app_bundle(&system_app) {
+        return Some(system_app);
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let user_app = home.join("Applications").join("WhatsApp.app");
+        if is_app_bundle(&user_app) {
+            return Some(user_app);
+        }
+    }
+    None
+}
+
+fn is_app_bundle(path: &Path) -> bool {
+    path.is_dir()
+}
+
+/// Pure decision helper determining whether silent background launch should be attempted.
+pub fn should_auto_launch_desktop(auto_launch: bool, probe_running: bool, installed: bool) -> bool {
+    auto_launch && !probe_running && installed
+}
+
+/// Probes local macOS `WhatsApp.app`; if it is installed but not running and `auto_launch`
+/// is enabled (and not running under unit tests), launches it silently in the background
+/// via `open -g -a WhatsApp` (never stealing foreground focus) and waits up to `max_wait`
+/// for readiness. Still returns cleanly if not logged in so `auto` mode falls back to Web CDP.
+pub async fn probe_or_auto_launch_desktop(
+    auto_launch: bool,
+    max_wait: Duration,
+) -> DesktopProbeSummary {
+    let initial = probe_local_desktop().await;
+    if initial.running || !auto_launch {
+        return initial;
+    }
+
+    #[cfg(any(not(target_os = "macos"), test))]
+    {
+        let _ = max_wait;
+        initial
+    }
+
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let installed = find_installed_desktop_app().is_some();
+        if !should_auto_launch_desktop(auto_launch, initial.running, installed) {
+            return initial;
+        }
+
+        if let Err(err) = launch_whatsapp_silently_background().await {
+            let mut summary = initial;
+            summary.detail = format!("silent background launch of WhatsApp.app failed: {err}");
+            return summary;
+        }
+
+        let deadline = tokio::time::Instant::now() + max_wait;
+        let mut latest = initial;
+        let mut unauth_rendered_polls = 0u8;
+
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(AUTO_LAUNCH_POLL_INTERVAL).await;
+            latest = probe_local_desktop().await;
+            if latest.logged_in {
+                return latest;
+            }
+            // If WhatsApp.app is running and has already rendered the login/onboarding screen
+            // consistently across two polls, stop waiting early so `auto` mode can fall back
+            // promptly to isolated Web CDP.
+            if latest.running && latest.ocr_block_count > 0 {
+                unauth_rendered_polls = unauth_rendered_polls.saturating_add(1);
+                if unauth_rendered_polls >= 2 {
+                    return latest;
+                }
+            }
+        }
+        latest
+    }
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+async fn launch_whatsapp_silently_background() -> Result<(), String> {
+    use std::process::Stdio;
+    let status = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::process::Command::new(SILENT_LAUNCH_BIN)
+            .args(silent_launch_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status(),
+    )
+    .await
+    .map_err(|_| "timed out invoking `open -g -a WhatsApp`".to_owned())?
+    .map_err(|e| format!("failed spawning `{SILENT_LAUNCH_BIN}`: {e}"))?;
+
+    if !status.success() {
+        return Err(format!("`open -g -a WhatsApp` exited with status {status}"));
+    }
+    Ok(())
 }
 
 /// Detects whether local macOS `WhatsApp.app` (`net.whatsapp.WhatsApp`) is running and
@@ -699,8 +813,12 @@ pub struct DesktopWhatsAppSession {
 }
 
 impl DesktopWhatsAppSession {
-    pub async fn connect(out_tx: mpsc::Sender<PluginToHost>) -> Result<Arc<Self>, String> {
-        let probe = probe_local_desktop().await;
+    pub async fn connect(
+        out_tx: mpsc::Sender<PluginToHost>,
+        auto_launch: bool,
+        auto_launch_wait: Duration,
+    ) -> Result<Arc<Self>, String> {
+        let probe = probe_or_auto_launch_desktop(auto_launch, auto_launch_wait).await;
         if !probe.running {
             return Err("local WhatsApp.app is not running".into());
         }
@@ -1524,5 +1642,14 @@ mod tests {
         let alice_by_title = idx.resolve("alice").unwrap();
         let alice_by_id = idx.resolve(&alice_by_title.conversation_id).unwrap();
         assert_eq!(alice_by_id.title, "Alice");
+    }
+
+    #[test]
+    fn silent_auto_launch_decision_and_background_flags() {
+        assert_eq!(silent_launch_args(), ["-g", "-a", "WhatsApp"]);
+        assert!(should_auto_launch_desktop(true, false, true));
+        assert!(!should_auto_launch_desktop(false, false, true));
+        assert!(!should_auto_launch_desktop(true, true, true));
+        assert!(!should_auto_launch_desktop(true, false, false));
     }
 }

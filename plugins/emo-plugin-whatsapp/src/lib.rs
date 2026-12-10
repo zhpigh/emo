@@ -7,5 +7,5 @@ pub mod protocol;
 pub mod whatsapp;
 
 pub use config::{WhatsAppMode, WhatsAppWebConfig};
-pub use desktop::{DesktopProbeSummary, probe_local_desktop};
+pub use desktop::{DesktopProbeSummary, probe_local_desktop, probe_or_auto_launch_desktop};
 pub use protocol::run_protocol;

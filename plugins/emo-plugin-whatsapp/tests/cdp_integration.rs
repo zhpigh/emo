@@ -479,6 +479,7 @@ impl PluginProcess {
         let bin = env!("CARGO_BIN_EXE_emo-plugin-whatsapp");
         let mut cmd = Command::new(bin);
         cmd.env("EMO_HOME", emo_home)
+            .env("EMO_WHATSAPP_AUTO_LAUNCH", "false")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

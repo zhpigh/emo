@@ -15,7 +15,7 @@ use crate::common::{
     CHANNEL_ID, DISPLAY_NAME, PLUGIN_ID, plugin_capabilities, whatsapp_action_specs,
 };
 use crate::config::{WhatsAppMode, WhatsAppWebConfig};
-use crate::desktop::{DesktopWhatsAppSession, probe_local_desktop};
+use crate::desktop::{DesktopWhatsAppSession, probe_or_auto_launch_desktop};
 use crate::whatsapp::{WebAuthState, WhatsAppWebSession};
 
 enum ActiveBackend {
@@ -422,10 +422,11 @@ async fn handle_auth_start(
         }
     };
 
-    // Zero-relogin Priority 1: if local WhatsApp.app is already running and logged in
-    // (and mode is Auto or Desktop), complete auth immediately without QR scan!
+    // Zero-relogin Priority 1: if local WhatsApp.app is already running (or auto-launched
+    // silently in the background when installed) and logged in, complete auth immediately
+    // without QR scan!
     if matches!(cfg.mode, WhatsAppMode::Auto | WhatsAppMode::Desktop) {
-        let probe = probe_local_desktop().await;
+        let probe = probe_or_auto_launch_desktop(cfg.auto_launch, cfg.auto_launch_wait).await;
         if probe.logged_in {
             let mut secrets = BTreeMap::new();
             secrets.insert("EMO_WHATSAPP_AUTH_SOURCE".into(), "desktop_local".into());
@@ -743,9 +744,12 @@ async fn handle_connect(
         }
     };
 
-    // Priority 1: auto-use already-logged-in local macOS WhatsApp.app (zero re-login!).
+    // Priority 1: auto-use already-logged-in local macOS WhatsApp.app (zero re-login!),
+    // silently background-launching it if installed and EMO_WHATSAPP_AUTO_LAUNCH=true.
     if matches!(cfg.mode, WhatsAppMode::Auto | WhatsAppMode::Desktop) {
-        match DesktopWhatsAppSession::connect(out_tx.clone()).await {
+        match DesktopWhatsAppSession::connect(out_tx.clone(), cfg.auto_launch, cfg.auto_launch_wait)
+            .await
+        {
             Ok(desk) => {
                 let backend = Arc::new(ActiveBackend::Desktop(desk));
                 let detail = format!(
@@ -968,6 +972,12 @@ mod tests {
         assert_eq!(manifest.id, PLUGIN_ID);
         assert_eq!(manifest.channel_id, CHANNEL_ID);
         assert!(manifest.required_env.is_empty());
+        assert!(
+            manifest
+                .optional_env
+                .iter()
+                .any(|e| e == "EMO_WHATSAPP_AUTO_LAUNCH")
+        );
         for cap in plugin_capabilities() {
             assert!(manifest.capabilities.contains(&cap));
         }

@@ -9,6 +9,7 @@ use url::Url;
 pub const DEFAULT_WHATSAPP_WEB_URL: &str = "https://web.whatsapp.com";
 pub const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 15_000;
 pub const DEFAULT_OP_TIMEOUT_MS: u64 = 12_000;
+pub const DEFAULT_AUTO_LAUNCH_WAIT_MS: u64 = 8_000;
 pub const DEFAULT_CHROME_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// Transport selection mode (`EMO_WHATSAPP_MODE`, default `auto`).
@@ -39,6 +40,8 @@ impl WhatsAppMode {
 #[derive(Debug, Clone)]
 pub struct WhatsAppWebConfig {
     pub mode: WhatsAppMode,
+    pub auto_launch: bool,
+    pub auto_launch_wait: Duration,
     pub profile_dir: PathBuf,
     pub browser_bin: Option<PathBuf>,
     pub web_url: String,
@@ -55,6 +58,17 @@ impl WhatsAppWebConfig {
             .or_else(|| std::env::var("EMO_WHATSAPP_MODE").ok())
             .unwrap_or_default();
         let mode = WhatsAppMode::parse(&raw_mode)?;
+
+        let auto_launch =
+            parse_bool_env_or_param(params, "auto_launch", "EMO_WHATSAPP_AUTO_LAUNCH", true)?;
+        let auto_launch_wait_ms = parse_u64_env_or_param(
+            params,
+            "auto_launch_wait_ms",
+            "EMO_WHATSAPP_AUTO_LAUNCH_WAIT_MS",
+            DEFAULT_AUTO_LAUNCH_WAIT_MS,
+            500,
+            30_000,
+        );
 
         let param_profile = params
             .get("profile_dir")
@@ -111,6 +125,8 @@ impl WhatsAppWebConfig {
 
         Ok(Self {
             mode,
+            auto_launch,
+            auto_launch_wait: Duration::from_millis(auto_launch_wait_ms),
             profile_dir,
             browser_bin,
             web_url,
@@ -118,6 +134,38 @@ impl WhatsAppWebConfig {
             op_timeout: Duration::from_millis(op_timeout_ms),
         })
     }
+}
+
+pub fn parse_bool_flag(raw: &str, default: bool) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(default),
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(format!(
+            "invalid boolean value `{other}`; expected true or false"
+        )),
+    }
+}
+
+fn parse_bool_env_or_param(
+    params: &Value,
+    param_key: &str,
+    env_key: &str,
+    default: bool,
+) -> Result<bool, String> {
+    if let Some(val) = params.get(param_key) {
+        if let Some(b) = val.as_bool() {
+            return Ok(b);
+        }
+        if let Some(s) = val.as_str() {
+            return parse_bool_flag(s, default);
+        }
+        return Err(format!("invalid boolean parameter `{param_key}`"));
+    }
+    if let Ok(raw) = std::env::var(env_key) {
+        return parse_bool_flag(&raw, default);
+    }
+    Ok(default)
 }
 
 fn parse_u64_env_or_param(
@@ -395,5 +443,31 @@ mod tests {
         let bounded = sanitize_identifier(&huge, "wa");
         assert!(emo_proto::validate_identifier("id", &bounded).is_ok());
         assert!(bounded.len() <= emo_proto::MAX_IDENTIFIER_BYTES);
+    }
+
+    #[test]
+    fn auto_launch_flag_defaults_true_and_parses_overrides() {
+        assert!(parse_bool_flag("", true).unwrap());
+        assert!(parse_bool_flag("true", false).unwrap());
+        assert!(parse_bool_flag("1", false).unwrap());
+        assert!(parse_bool_flag("YES", false).unwrap());
+        assert!(!parse_bool_flag("false", true).unwrap());
+        assert!(!parse_bool_flag("0", true).unwrap());
+        assert!(!parse_bool_flag("off", true).unwrap());
+        assert!(parse_bool_flag("maybe", true).is_err());
+
+        let cfg_default = WhatsAppWebConfig::from_env_and_params(&serde_json::json!({})).unwrap();
+        assert_eq!(
+            cfg_default.auto_launch_wait,
+            Duration::from_millis(DEFAULT_AUTO_LAUNCH_WAIT_MS)
+        );
+
+        let cfg_disabled = WhatsAppWebConfig::from_env_and_params(&serde_json::json!({
+            "auto_launch": false,
+            "auto_launch_wait_ms": 2500
+        }))
+        .unwrap();
+        assert!(!cfg_disabled.auto_launch);
+        assert_eq!(cfg_disabled.auto_launch_wait, Duration::from_millis(2500));
     }
 }
