@@ -850,3 +850,156 @@ fn e2e_ui_locate_api_is_channel_agnostic_and_graceful() {
     let (ok, stopped, _) = run_emo(&emo_bin, &emo_home, &["daemon", "stop"], None);
     assert!(ok, "daemon stop failed: {stopped}");
 }
+
+#[test]
+fn settings_mobile_e2ee_qr_pairing_start_stop_and_zero_disk_persistence() {
+    let emo_bin = PathBuf::from(env!("CARGO_BIN_EXE_emo"));
+    let temp_root = tempfile::tempdir().unwrap();
+    let emo_home = temp_root.path().join("emo-home");
+
+    let (ok, started, stderr) = run_emo(&emo_bin, &emo_home, &["daemon", "start"], None);
+    assert!(ok, "daemon start failed: {started} {stderr}");
+
+    // Launch `emo ui --port 0` and read the token-gated URL.
+    let mut ui_child = Command::new(&emo_bin)
+        .args(["ui", "--port", "0"])
+        .env("EMO_HOME", &emo_home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn emo ui");
+    let mut ui_out = BufReader::new(ui_child.stdout.take().unwrap());
+    let mut url_line = String::new();
+    ui_out.read_line(&mut url_line).unwrap();
+    let _ui_guard = ChildGuard(ui_child);
+    let url = url_line.trim();
+    let (base, token_part) = url.split_once("?token=").expect("ui url has token");
+    let ui_addr = base.strip_prefix("http://").unwrap().trim_end_matches('/');
+    let ui_token = token_part.trim();
+
+    // 1. Verify embedded HTML wires the Settings E2EE pairing card & endpoints.
+    let (st_html, html_body) =
+        http_request(ui_addr, "GET", &format!("/?token={ui_token}"), None, None);
+    assert_eq!(st_html, 200);
+    assert!(html_body.contains("手机与鸿蒙跨端配对（E2EE）"));
+    assert!(html_body.contains("默认零监听 · 仅按需开启"));
+    assert!(html_body.contains("监听中 · X25519 + ChaCha20"));
+    assert!(html_body.contains("允许局域网扫码（0.0.0.0）"));
+    assert!(html_body.contains("开启扫码配对"));
+    assert!(html_body.contains("停止监听"));
+    assert!(html_body.contains("/api/pair/start"));
+    assert!(html_body.contains("/api/pair/stop"));
+
+    // 2. Unauthorized & invalid requests fail closed.
+    let (st_unauth_start, _) = http_request(ui_addr, "POST", "/api/pair/start", None, Some("{}"));
+    assert_eq!(st_unauth_start, 401);
+    let (st_unauth_stop, _) = http_request(ui_addr, "POST", "/api/pair/stop", None, Some("{}"));
+    assert_eq!(st_unauth_stop, 401);
+    let (st_bad_json, _) = http_request(
+        ui_addr,
+        "POST",
+        "/api/pair/start",
+        Some(ui_token),
+        Some("{not-json"),
+    );
+    assert_eq!(st_bad_json, 400);
+    let (st_bad_bind, _) = http_request(
+        ui_addr,
+        "POST",
+        "/api/pair/start",
+        Some(ui_token),
+        Some(r#"{"bind":"not-an-addr"}"#),
+    );
+    assert_eq!(st_bad_bind, 400);
+
+    // 3. Default state: zero mobile listening ports before opt-in.
+    let (st_state0, state0_raw) = http_request(ui_addr, "GET", "/api/state", Some(ui_token), None);
+    assert_eq!(st_state0, 200);
+    let state0: Value = serde_json::from_str(&state0_raw).unwrap();
+    assert_eq!(
+        state0["daemon"]["mobile_listener"]["listening"],
+        json!(false)
+    );
+
+    // 4. Start pairing with default body -> safe 127.0.0.1 ephemeral bind + valid SVG QR + URI.
+    let (st_start, start_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/pair/start",
+        Some(ui_token),
+        Some("{}"),
+    );
+    assert_eq!(st_start, 200, "POST /api/pair/start failed: {start_raw}");
+    let start_json: Value = serde_json::from_str(&start_raw).unwrap();
+    assert_eq!(start_json["ok"], json!(true));
+    assert_eq!(start_json["active"], json!(true));
+
+    let uri = start_json["uri"].as_str().expect("uri string");
+    let code = start_json["code"].as_str().expect("code string");
+    let bind_addr = start_json["bind_addr"].as_str().expect("bind_addr string");
+    let expires_at_ms = start_json["expires_at_ms"].as_u64().expect("expires_at_ms");
+    let qr_svg = start_json["qr_svg"].as_str().expect("qr_svg string");
+
+    assert!(uri.starts_with("emo-pair://v1?"), "unexpected uri: {uri}");
+    assert!(uri.contains(&format!("&code={code}")), "uri missing code");
+    assert_eq!(code.len(), 32, "expected 128-bit hex pairing code");
+    assert!(
+        bind_addr.starts_with("127.0.0.1:"),
+        "default bind must be loopback 127.0.0.1:*, got {bind_addr}"
+    );
+    assert!(expires_at_ms > 0);
+    assert!(
+        qr_svg.starts_with("<svg ") && qr_svg.ends_with("</svg>") && qr_svg.contains("<path d=\""),
+        "invalid SVG QR payload: {qr_svg}"
+    );
+
+    // Confirm listener is live via `/api/state` and real TCP connect.
+    let (st_state1, state1_raw) = http_request(ui_addr, "GET", "/api/state", Some(ui_token), None);
+    assert_eq!(st_state1, 200);
+    let state1: Value = serde_json::from_str(&state1_raw).unwrap();
+    assert_eq!(
+        state1["daemon"]["mobile_listener"]["listening"],
+        json!(true)
+    );
+    assert_eq!(
+        state1["daemon"]["mobile_listener"]["bound_addr"],
+        json!(bind_addr)
+    );
+    assert!(
+        TcpStream::connect(bind_addr).is_ok(),
+        "ephemeral E2EE listener should accept connections at {bind_addr}"
+    );
+
+    // 5. Stop pairing -> tears down listener cleanly.
+    let (st_stop, stop_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/pair/stop",
+        Some(ui_token),
+        Some("{}"),
+    );
+    assert_eq!(st_stop, 200, "POST /api/pair/stop failed: {stop_raw}");
+    let stop_json: Value = serde_json::from_str(&stop_raw).unwrap();
+    assert_eq!(stop_json["ok"], json!(true));
+    assert_eq!(stop_json["active"], json!(false));
+    assert_eq!(stop_json["stopped"], json!(true));
+
+    let (st_state2, state2_raw) = http_request(ui_addr, "GET", "/api/state", Some(ui_token), None);
+    assert_eq!(st_state2, 200);
+    let state2: Value = serde_json::from_str(&state2_raw).unwrap();
+    assert_eq!(
+        state2["daemon"]["mobile_listener"]["listening"],
+        json!(false)
+    );
+    assert!(
+        TcpStream::connect(bind_addr).is_err(),
+        "stopped listener must no longer accept connections at {bind_addr}"
+    );
+
+    drop(_ui_guard);
+    let (ok, stopped, _) = run_emo(&emo_bin, &emo_home, &["daemon", "stop"], None);
+    assert!(ok, "daemon stop failed: {stopped}");
+
+    // 6. Zero disk persistence of pairing code, URI, or ephemeral secrets anywhere in EMO_HOME.
+    scan_dir_for_canaries(&emo_home, &[code, uri, "emo-pair://v1?"]);
+}

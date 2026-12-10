@@ -2,7 +2,7 @@
 
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange?logo=rust)](Cargo.toml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue)](Cargo.toml)
-[![Core Binary](https://img.shields.io/badge/Core%20Binary-4.91%20MiB-brightgreen)](#实测性能基准)
+[![Core Binary](https://img.shields.io/badge/Core%20Binary-2.76%20MiB-brightgreen)](#实测性能基准)
 [![Zero Disk Body](https://img.shields.io/badge/Disk%20Message%20Body-0%20Bytes-success)](#五条永不妥协的硬边界)
 [![7 Platforms](https://img.shields.io/badge/Native%20Clients-4%20Desktop%20%2B%203%20Mobile-blueviolet)](#7-端独立原生客户端矩阵)
 
@@ -67,12 +67,13 @@
 
 | 指标维度 | 实测结果 | 说明 |
 | :--- | :---: | :--- |
-| **`emo` 核心单二进制体积** | **4.91 MiB** | 纯 Rust 单可执行文件（含 CLI / Daemon / MCP / UI / Batch / RPC / RSI Bench） |
-| **冷启动延迟** | **2.91 ms** (p50) / **3.62 ms** (p95) | 进程启动到命令完成返回 |
-| **`emo-daemon` 空载常驻内存** | **5.42 MiB** | 唯一常驻本地守护进程 RSS |
-| **5 步 `emo batch` 端到端延迟** | **0.82 ms** | 复用单条 Unix Socket 连续执行 5 个 IPC 步骤 |
-| **独立原生桌面 App `emo.app`** | **6.6 MiB** | 含完整 `emo` 核心，零 Electron（裸桌面壳约 `1.2 MiB`） |
+| **`emo` 核心单二进制体积** | **2.76 MiB** | 纯 Rust 单可执行文件（较 5.15 MiB 精简 **46.4%**，含 CLI / Daemon / MCP / UI / Batch / RPC / RSI Bench / E2EE 传输） |
+| **冷启动延迟** | **2.94 ms** (p50) / **3.77 ms** (p95) | 进程启动到命令完成返回 |
+| **`emo-daemon` 空载常驻内存** | **4.91 MiB** | 唯一常驻本地守护进程 RSS |
+| **5 步 `emo batch` 端到端延迟** | **0.87 ms** | 复用单条 Unix Socket 连续执行 5 个 IPC 步骤 |
+| **独立原生桌面 App `emo.app`** | **4.5 MiB** | 含完整 `emo` 核心（`2.8 MiB`）+ 纯 Rust 桌面壳 `emo-desktop`（`1.2 MiB`），零 Electron |
 | **手机三端共享 Rust 加密核心** | **508 KiB** | `libemo_mobile_core.dylib`（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） |
+| **8 个独立插件（含 AI Harness）** | `emo-plugin-harness` **0.65 MiB** | 7 大个人号渠道插件 + 双向 AI Harness 插件（本机活跃会话自动发现） |
 | **磁盘消息正文落盘** | **0 字节** | `facts.db` 仅存元数据，含自动化零正文落盘门禁；实机只读后全盘扫描 `199` 文件 `0` 命中 |
 
 ---
@@ -98,7 +99,7 @@
 
 | 类别 | 平台 | 实现路径与壳层 | 连接与安全机制 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **桌面 (1/4)** | **macOS** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WKWebView`，`emo.app`） | 本机回环随机 Token + Unix Socket | **已本机打包并运行验证**（`6.6 MiB`） |
+| **桌面 (1/4)** | **macOS** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WKWebView`，`emo.app`） | 本机回环随机 Token + Unix Socket | **已本机打包并运行验证**（`4.5 MiB`） |
 | **桌面 (2/4)** | **Windows** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebView2`） | 本机回环随机 Token + 本地 IPC | 共享桌面代码已就绪；待 Windows 工具链打包与真机验证 |
 | **桌面 (3/4)** | **Linux** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebKitGTK`） | 本机回环随机 Token + Unix Socket | 共享桌面代码已就绪；待 Linux 桌面环境打包与真机验证 |
 | **桌面 (4/4)** | **HarmonyOS PC (`2in1`)** | [`apps/emo-mobile/harmonyos`](apps/emo-mobile/harmonyos/AppScope/app.json5)（ArkTS + `ArkWeb` + Rust NAPI `libemo_mobile_core.so`，`>= 900px` 三栏桌面态与自由窗口） | `emo pair` E2EE 直连电脑 `emo-daemon` | 源码与 NAPI 桥接已落地；待 DevEco / 鸿蒙 SDK 签名构建 |
@@ -106,7 +107,7 @@
 | **手机 (2/3)** | **Android** | [`apps/emo-mobile/tauri-mobile`](apps/emo-mobile/tauri-mobile/src-tauri/Cargo.toml)（Tauri v2 Mobile + `Android WebView` + 共享 Rust 核心） | `emo pair` E2EE（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） | 共享 Rust 核心已编测；待 Android NDK/SDK 真机签名构建 |
 | **手机 (3/3)** | **HarmonyOS 手机** | [`apps/emo-mobile/harmonyos`](apps/emo-mobile/harmonyos/AppScope/app.json5)（与鸿蒙 PC 单 `.hap` 跨端自适应，`< 900px` 触控单栏） | `emo pair` E2EE（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） | 源码与 NAPI 桥接已落地；待 DevEco / 鸿蒙 SDK 签名构建 |
 
-> 手机端配对详解见 [`docs/mobile-architecture.md`](docs/mobile-architecture.md)：电脑端运行 `emo pair` 在内存中生成一次性 X25519 密钥对与终端二维码（`emo-pair://v1?...`，默认 5 分钟过期、`ZeroizeOnDrop`），手机端扫码建立端到端加密通道，正文同样绝不落盘。
+> 手机端与鸿蒙跨端配对详解见 [`docs/mobile-architecture.md`](docs/mobile-architecture.md)：默认零网络监听端口；按需在设置页点击「开启扫码配对」或运行 `emo pair --listen`，在内存中启动临时 E2EE 监听并生成一次性 X25519 密钥对与二维码（`emo-pair://v1?...`，默认 5 分钟过期、`ZeroizeOnDrop`），扫码即建立 X25519 + HKDF-SHA256 + ChaCha20-Poly1305 实时加密通道，停止即回收端口，密钥与正文绝不落盘。
 
 ---
 
@@ -132,8 +133,8 @@
 
 | 类别 | 具体状态（100% 实事求是） |
 | :--- | :--- |
-| **已合入 `master` 并通过验证** | • 单二进制核心 `emo 0.2.0` 与 5 维 `emo rsi bench` 基准门禁<br>• 全部 7 个独立渠道插件（20 项平台扩展能力）与 **146 项**离线/回环自动化测试（核心 37 + 插件 109）<br>• AI 四件套（CLI / 17 工具 MCP / `SKILL.md` / `emo batch` & `emo rpc` & `emo schema`）<br>• 多 Harness 协作与单次人类审批 E2E 验收（[`docs/stage2-acceptance.md`](docs/stage2-acceptance.md)）<br>• 独立 macOS 原生客户端 `emo.app`（`6.6 MiB`）与 7 端客户端源码骨架 + `emo-mobile-core` E2EE 配对（`emo pair`）<br>• Stage 3 目标 DAG 调度、Actor 注册与熔断器基础能力<br>• 本机只读实机验证：微信、飞书、钉钉、Slack、邮件 5 渠道已连通验证 + 199 文件零正文落盘字节审计（[`docs/live-verification-checklist.md`](docs/live-verification-checklist.md)） |
-| **第二阶段收口迭代中** | • Codex / Claude Code / Gemini 双向 Harness 渠道插件<br>• 两级层叠接管配置引擎（全局默认 + 单会话/联系人/群覆盖）与授权自动回复防死循环熔断<br>• `LocateInSourceApp` 跨渠道一键溯源定位与原生透明闪烁高亮框浮层 |
+| **已合入 `master` 并通过验证** | • 单二进制核心 `emo 0.2.0`（**2.76 MiB**，冷启动 p50 **2.94 ms** / 空载 RSS **4.91 MiB** / 5 步 batch **0.87 ms**）与 5 维 `emo rsi bench` 基准门禁<br>• 全部 **8 个独立插件**：7 大个人号渠道插件 + 双向 AI Harness 插件 `emo-plugin-harness`（`0.65 MiB`，支持本机活跃 Harness 会话自动发现）<br>• 两级层叠接管配置引擎（全局默认 + 单会话/联系人/群覆盖）与授权自动回复防死循环熔断<br>• `locate_target` 一键溯源定位与原生透明闪烁高亮框浮层，已覆盖全部 6 个桌面渠道（微信、飞书、钉钉、Slack、邮件、AI Harness）<br>• 按需实时 E2EE 跨端传输（`emo pair --listen` 命令行 + Settings 一键扫码配对与随时停止监听，默认零监听端口）<br>• AI 四件套（CLI / 17 工具 MCP / `SKILL.md` / `emo batch` & `emo rpc` & `emo schema`）与多 Harness 协作单次人类审批 E2E（[`docs/stage2-acceptance.md`](docs/stage2-acceptance.md)）<br>• 独立 macOS 原生客户端 `emo.app`（**4.5 MiB**，含 `emo` 2.8M + `emo-desktop` 1.2M）与 7 端客户端源码骨架 + `emo-mobile-core`（`508 KiB`）<br>• Stage 3 目标 DAG 调度、Actor 注册与熔断器基础能力<br>• 本机只读实机验证：微信、飞书、钉钉、Slack、邮件 5 渠道已连通验证 + 199 文件零正文落盘字节审计（[`docs/live-verification-checklist.md`](docs/live-verification-checklist.md)） |
+| **第三阶段 RSI 持续演进中** | • 持续通过 `emo rsi bench` 递归压降体积、冷启动、内存、延迟与 AI Token 消耗<br>• 目标驱动的多 AI 自主编排与跨端实机联动深化 |
 | **待外部条件 / 真机签名（未宣称实网已验）** | • **Telegram / WhatsApp**：本机客户端尚未登录账号，插件已验证干净识别未登录态且不抢焦点，待所有者登录后实网验证<br>• **全部渠道真实外发写入**：自主验证阶段严守只读，所有实网外发需人类逐条显式审批验证<br>• **Windows / Linux / iOS / Android / HarmonyOS 安装包**：待对应平台 SDK 与开发者证书完成真机签名构建 |
 
 ---
@@ -142,16 +143,16 @@
 
 需要 **Rust `1.89+`** 与 **`just`**。
 
-### 1. 构建核心、跑完门禁并编译 7 个渠道插件
+### 1. 构建核心、跑完门禁并编译 8 个独立插件
 
 ```sh
 # 核心完成门禁：fmt + clippy (-D warnings) + 全部单测/集成测试 + 零正文落盘架构测试
 CARGO_BUILD_JOBS=2 just check
 
-# 编译单二进制 release 版本（target/release/emo）
+# 编译单二进制 release 版本（target/release/emo，约 2.76 MiB）
 CARGO_BUILD_JOBS=2 cargo build --release
 
-# 共享构建目录编译并打包 7 个独立渠道插件（target/dist/plugins/<id>/）
+# 共享构建目录编译并打包 8 个独立插件（7 个人号渠道 + harness -> target/dist/plugins/<id>/）
 just build-plugins
 ```
 
@@ -170,7 +171,7 @@ emo doctor
 ### 3. 安装与连接渠道插件（按需启用，默认禁用）
 
 ```sh
-# 示例：安装并启用微信 / 飞书插件（支持 wechat, whatsapp, telegram, feishu, dingtalk, slack, email）
+# 示例：安装并启用微信 / 飞书 / AI Harness 插件（支持 wechat, whatsapp, telegram, feishu, dingtalk, slack, email, harness）
 emo plugin install ./target/dist/plugins/wechat
 emo plugin enable wechat
 emo plugin list
@@ -195,8 +196,9 @@ emo approve <approval_id>
 # 打包并安装独立原生 macOS 桌面客户端到 ~/Applications/emo.app（零 Electron）
 scripts/package-desktop-app.sh --install
 
-# 生成一次性内存 X25519 E2EE 手机配对码与终端二维码
-emo pair
+# 按需开启实时 E2EE 跨端配对监听并输出终端二维码（亦可在 Settings 页一键开启/停止）
+emo pair --listen
+emo pair --stop
 
 # 运行 5 维 RSI 性能自测基准与预算门禁
 ./target/release/emo rsi bench
@@ -215,8 +217,8 @@ emo/
 │   ├── emo-daemon/         #   唯一常驻守护进程、Unix Socket IPC、内存环与插件宿主
 │   ├── emo-proto/          #   IPC 与独立进程双层插件协议定义
 │   └── emo-store/          #   SQLite facts.db 元数据存储与零正文落盘架构门禁测试
-├── plugins/                # 7 个独立个人号渠道插件 + 离线 loopback 测试插件 + Harness 技能包
-│   ├── emo-plugin-{wechat,whatsapp,telegram,feishu,dingtalk,slack,email}/
+├── plugins/                # 8 个独立插件（7 个人号渠道 + AI Harness）+ 离线 loopback 测试插件
+│   ├── emo-plugin-{wechat,whatsapp,telegram,feishu,dingtalk,slack,email,harness}/
 │   └── emo-plugin-loopback/
 ├── apps/
 │   ├── emo-desktop/        # macOS / Windows / Linux 纯 Rust 原生桌面壳（tao + wry）

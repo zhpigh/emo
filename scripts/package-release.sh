@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Package emo v2 single binary + 7 standalone channel plugins into release
-# tarballs, generate and verify SHA256SUMS, and smoke-run the extracted binary.
+# Package emo v2 single binary + 8 standalone plugins (7 channel plugins +
+# AI harness plugin) — and on macOS the standalone emo.app bundle — into
+# release tarballs, generate and verify SHA256SUMS, and smoke-run the
+# extracted artifacts.
 #
 # Portable across macOS /bin/bash 3.2 and Linux bash 5.x (zero bash arrays).
 
-PLUGINS="wechat feishu dingtalk telegram slack whatsapp email"
+PLUGINS="wechat whatsapp telegram feishu dingtalk slack email harness"
+PLUGIN_TOTAL=8
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -17,6 +20,8 @@ OUT_DIR="${REPO_ROOT}/target/release-dist"
 EMO_BIN=""
 PLUGINS_TARGET_DIR="${REPO_ROOT}/target/plugins"
 PLUGINS_DIR=""
+APP_BUNDLE=""
+SKIP_APP=0
 DO_BUILD=0
 SKIP_BUILD=0
 
@@ -26,7 +31,8 @@ Usage: scripts/package-release.sh [OPTIONS]
 
 Package emo v2 release artifacts:
   - emo-<ver>-<target>.tar.gz
-  - emo-plugins-<ver>-<target>.tar.gz
+  - emo-plugins-<ver>-<target>.tar.gz   (all 8 standalone plugins, including harness)
+  - emo-app-<ver>-<target>.tar.gz       (macOS standalone emo.app bundle)
   - SHA256SUMS
 
 Options:
@@ -36,7 +42,9 @@ Options:
   --emo-bin <path>            Path to built emo binary (default: target/release/emo)
   --plugins-target-dir <dir>  Shared CARGO_TARGET_DIR for plugins (default: target/plugins)
   --plugins-dir <dir>         Pre-staged plugin packages directory (<dir>/<id>/plugin.json + bin/emo-plugin-<id>)
-  --build                     Build release emo and all 7 plugins before packaging
+  --app-bundle <path>         Prebuilt macOS emo.app bundle path (default: target/dist/emo.app on macOS)
+  --skip-app                  Skip packaging macOS emo.app tarball
+  --build                     Build release emo, all 8 plugins, and (on macOS) emo.app before packaging
   --skip-build                Do not run cargo; require prebuilt binaries
   -h, --help                  Show this help
 EOF
@@ -156,6 +164,15 @@ while [ "$#" -gt 0 ]; do
       PLUGINS_DIR="$2"
       shift 2
       ;;
+    --app-bundle)
+      [ "$#" -ge 2 ] || die "--app-bundle requires a value"
+      APP_BUNDLE="$2"
+      shift 2
+      ;;
+    --skip-app)
+      SKIP_APP=1
+      shift
+      ;;
     --build)
       DO_BUILD=1
       shift
@@ -204,7 +221,7 @@ if [ "${DO_BUILD}" -eq 1 ]; then
   echo "==> Building release emo single binary (CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS})"
   cargo build --release --locked --manifest-path "${REPO_ROOT}/Cargo.toml" --bin emo
 
-  echo "==> Building 7 standalone channel plugins (CARGO_TARGET_DIR=${PLUGINS_TARGET_DIR})"
+  echo "==> Building ${PLUGIN_TOTAL} standalone plugins (CARGO_TARGET_DIR=${PLUGINS_TARGET_DIR})"
   for id in ${PLUGINS}; do
     echo "    building emo-plugin-${id}"
     CARGO_TARGET_DIR="${PLUGINS_TARGET_DIR}" \
@@ -221,6 +238,37 @@ cleanup() {
   rm -rf "${WORK_DIR}"
 }
 trap cleanup EXIT
+
+PACKAGE_APP=0
+APP_PREFIX="emo-app-${VERSION}-${TARGET}"
+APP_TARBALL="${APP_PREFIX}.tar.gz"
+APP_SRC=""
+
+if [ "$(uname -s)" = "Darwin" ] && [ "${SKIP_APP}" -eq 0 ]; then
+  PACKAGE_APP=1
+  if [ -n "${APP_BUNDLE}" ]; then
+    APP_SRC="${APP_BUNDLE}"
+  elif [ "${DO_BUILD}" -eq 1 ]; then
+    echo "==> Building and assembling macOS emo.app bundle"
+    /bin/bash "${SCRIPT_DIR}/package-desktop-app.sh" \
+      --emo-bin "${EMO_BIN}" \
+      --out-dir "${WORK_DIR}/desktop-dist"
+    APP_SRC="${WORK_DIR}/desktop-dist/emo.app"
+  elif [ -d "${REPO_ROOT}/target/dist/emo.app" ] && [ -x "${REPO_ROOT}/target/dist/emo.app/Contents/MacOS/emo-desktop" ]; then
+    APP_SRC="${REPO_ROOT}/target/dist/emo.app"
+  elif [ -x "${REPO_ROOT}/apps/emo-desktop/target/release/emo-desktop" ]; then
+    echo "==> Assembling macOS emo.app from prebuilt emo-desktop"
+    /bin/bash "${SCRIPT_DIR}/package-desktop-app.sh" \
+      --skip-build \
+      --emo-bin "${EMO_BIN}" \
+      --out-dir "${WORK_DIR}/desktop-dist"
+    APP_SRC="${WORK_DIR}/desktop-dist/emo.app"
+  else
+    die "macOS emo.app not found (checked target/dist/emo.app and apps/emo-desktop/target/release/emo-desktop); run with --build, pass --app-bundle <path>, or pass --skip-app"
+  fi
+  [ -d "${APP_SRC}" ] || die "macOS app bundle directory does not exist: ${APP_SRC}"
+  [ -x "${APP_SRC}/Contents/MacOS/emo-desktop" ] || die "macOS app bundle missing executable Contents/MacOS/emo-desktop: ${APP_SRC}"
+fi
 
 CORE_PREFIX="emo-${VERSION}-${TARGET}"
 PLUGINS_PREFIX="emo-plugins-${VERSION}-${TARGET}"
@@ -258,12 +306,22 @@ for id in ${PLUGINS}; do
   chmod 0755 "${pkg_dir}/bin/emo-plugin-${id}"
 done
 
+if [ "${PACKAGE_APP}" -eq 1 ]; then
+  echo "==> Staging ${APP_PREFIX}"
+  APP_STAGE="${WORK_DIR}/stage-app/${APP_PREFIX}"
+  mkdir -p "${APP_STAGE}"
+  cp -R "${APP_SRC}" "${APP_STAGE}/emo.app"
+fi
+
 mkdir -p "${OUT_DIR}"
 OUT_DIR="$(CDPATH='' cd -- "${OUT_DIR}" && pwd)"
 
 echo "==> Creating release tarballs in ${OUT_DIR}"
 COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/${CORE_TARBALL}" -C "${WORK_DIR}/stage-core" "${CORE_PREFIX}"
 COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/${PLUGINS_TARBALL}" -C "${WORK_DIR}/stage-plugins" "${PLUGINS_PREFIX}"
+if [ "${PACKAGE_APP}" -eq 1 ]; then
+  COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/${APP_TARBALL}" -C "${WORK_DIR}/stage-app" "${APP_PREFIX}"
+fi
 
 echo "==> Writing and verifying SHA256SUMS"
 CORE_SHA="$(compute_sha256 "${OUT_DIR}/${CORE_TARBALL}")"
@@ -271,6 +329,10 @@ PLUGINS_SHA="$(compute_sha256 "${OUT_DIR}/${PLUGINS_TARBALL}")"
 {
   printf '%s  %s\n' "${CORE_SHA}" "${CORE_TARBALL}"
   printf '%s  %s\n' "${PLUGINS_SHA}" "${PLUGINS_TARBALL}"
+  if [ "${PACKAGE_APP}" -eq 1 ]; then
+    APP_SHA="$(compute_sha256 "${OUT_DIR}/${APP_TARBALL}")"
+    printf '%s  %s\n' "${APP_SHA}" "${APP_TARBALL}"
+  fi
 } | LC_ALL=C sort -k2,2 > "${OUT_DIR}/SHA256SUMS"
 
 verify_sha256sums "${OUT_DIR}"
@@ -325,7 +387,17 @@ for id in ${PLUGINS}; do
   [ -x "${pdir}/bin/emo-plugin-${id}" ] || die "extracted plugin binary missing or not executable: ${pdir}/bin/emo-plugin-${id}"
   plugin_count=$((plugin_count + 1))
 done
-echo "    extracted plugins verified: ${plugin_count}/7"
+echo "    extracted plugins verified: ${plugin_count}/${PLUGIN_TOTAL}"
+
+if [ "${PACKAGE_APP}" -eq 1 ]; then
+  mkdir -p "${VERIFY_DIR}/app"
+  tar -xzf "${OUT_DIR}/${APP_TARBALL}" -C "${VERIFY_DIR}/app"
+  EXTRACTED_APP="${VERIFY_DIR}/app/${APP_PREFIX}/emo.app"
+  [ -f "${EXTRACTED_APP}/Contents/Info.plist" ] || die "extracted emo.app missing Info.plist"
+  [ -x "${EXTRACTED_APP}/Contents/MacOS/emo-desktop" ] || die "extracted emo.app missing executable emo-desktop"
+  [ -f "${EXTRACTED_APP}/Contents/Resources/AppIcon.icns" ] || die "extracted emo.app missing AppIcon.icns"
+  echo "    extracted macOS emo.app verified: ${APP_TARBALL}"
+fi
 
 core_bytes="$(file_bytes "${OUT_DIR}/${CORE_TARBALL}")"
 plugins_bytes="$(file_bytes "${OUT_DIR}/${PLUGINS_TARBALL}")"
@@ -334,4 +406,8 @@ sums_bytes="$(file_bytes "${OUT_DIR}/SHA256SUMS")"
 echo "==> Release packaging succeeded"
 printf '  %-52s %12s bytes (%s)\n' "${CORE_TARBALL}" "${core_bytes}" "$(format_mib "${core_bytes}")"
 printf '  %-52s %12s bytes (%s)\n' "${PLUGINS_TARBALL}" "${plugins_bytes}" "$(format_mib "${plugins_bytes}")"
+if [ "${PACKAGE_APP}" -eq 1 ]; then
+  app_bytes="$(file_bytes "${OUT_DIR}/${APP_TARBALL}")"
+  printf '  %-52s %12s bytes (%s)\n' "${APP_TARBALL}" "${app_bytes}" "$(format_mib "${app_bytes}")"
+fi
 printf '  %-52s %12s bytes\n' "SHA256SUMS" "${sums_bytes}"

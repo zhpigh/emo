@@ -46,12 +46,14 @@ jobs:
           workspaces: |
             . -> target
             plugins/emo-plugin-wechat -> target/plugins
+            plugins/emo-plugin-whatsapp
+            plugins/emo-plugin-telegram
             plugins/emo-plugin-feishu
             plugins/emo-plugin-dingtalk
-            plugins/emo-plugin-telegram
             plugins/emo-plugin-slack
-            plugins/emo-plugin-whatsapp
             plugins/emo-plugin-email
+            plugins/emo-plugin-harness
+            apps/emo-desktop
 
       - name: Resolve release version
         shell: bash
@@ -85,17 +87,26 @@ jobs:
       - name: Build release emo single binary
         run: cargo build --release --locked --bin emo
 
-      - name: Build release channel plugins (7 standalone)
+      - name: Build release plugins (8 standalone)
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/plugins
         run: |
           set -euo pipefail
-          for id in wechat feishu dingtalk telegram slack whatsapp email; do
+          for id in wechat whatsapp telegram feishu dingtalk slack email harness; do
             echo "::group::Build release emo-plugin-${id}"
             cargo build --release --locked --manifest-path "plugins/emo-plugin-${id}/Cargo.toml"
             echo "::endgroup::"
           done
+
+      - name: Build and assemble macOS emo.app
+        if: runner.os == 'macOS'
+        shell: /bin/bash {0}
+        run: |
+          set -euo pipefail
+          /bin/bash scripts/package-desktop-app.sh \
+            --emo-bin "${{ github.workspace }}/target/release/emo" \
+            --out-dir "${{ github.workspace }}/target/dist"
 
       - name: Package, verify checksums, and smoke-test
         shell: /bin/bash {0}
