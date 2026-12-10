@@ -253,3 +253,48 @@ handshake byte, and the caller must release the child before joining that
 thread. And a test that parks the child in `pre_exec` inherits *every*
 descriptor the parent has open, so the parent must not hold descriptors that
 the test asserts on afterwards.
+
+## Probing a platform's `stat` spelling
+
+- **Seen 1×** on `master`: `scripts/dev/test-release-package.sh` collected the
+  inspected package's state with
+  `find ... -exec stat -f '%N %m' {} \; 2>/dev/null | sort || find ... -exec stat -c '%n %Y' {} \; | sort`.
+  Two defects stacked. On GNU, `stat -f` is short for `--file-system`, so
+  `stat -f '%N %m'` prints a five-line snapshot of the filesystem instead of
+  the file's name and mtime; the `Blocks: Free` and `Inodes: Free` counters
+  move whenever another process allocates space, so the read-only assertion
+  reported a modification that never happened. And the `||` fallback never
+  ran, because `find ... -exec ... \;` swallows the utility's failure -- find
+  exits 0 even when the utility fails -- so the left side of the pipeline
+  always succeeded and the GNU `-c` spelling was dead code.
+  Two lessons. First, the BSD and GNU spellings for the same fact are not
+  interchangeable, so pick one by probing, and make the probe check the
+  **output shape** rather than only the exit status: a GNU filesystem
+  snapshot is five lines and starts with `File: "..."`, so a shape check
+  rejects it. Second, do not hide a checked command's exit status behind a
+  pipe. Note the reason precisely: under `set -o pipefail` a pipeline reports
+  the **rightmost non-zero** status, so `cmd | sort || fallback` *does* run
+  the fallback when `cmd` fails (measured: `(exit 7) | sort` returns 7 with
+  pipefail on and 0 with it off). The fallback is unreachable when the left
+  side swallows its own failure, which `find -exec ... ;` does. The `+` form
+  propagates the failure instead (`find ... -exec false {} \;` exits 0,
+  `... {} +` exits 1, on BSD find, GNU findutils and BusyBox find alike), so
+  use it and check the status yourself: capture the output, check the status,
+  then sort the captured text.
+  A read-only assertion is only worth its cost if it can still fail. Prove it
+  with a negative control: a checker that changes only an mtime, and a
+  checker that adds a file. Then check that the controls are not vacuous by
+  running deliberately weakened variants. Measured, on macOS and on Linux:
+  comparing **file names only** is caught, and a comparison that **always
+  succeeds** is caught, but comparing **mtimes only** is *not* caught by
+  those two controls -- both mutate in a way that survives dropping the file
+  names, so a name-blind comparison still sees them. State which weakened
+  variants are caught and which are not; do not claim all of them are.
+  Finally, keep the granularity limit in view: `%Y` and `%m` are whole
+  seconds, so rewriting an existing file's **contents** within the same
+  second is invisible to this assertion. That limit is inherent to the
+  whole-second format and is not introduced by any one change to it; the
+  assertion proves that the file set and the mtimes did not change, not
+  that the contents are byte-identical. BSD `stat -f` has no sub-second
+  format at all (`stat -f '%y'` is `bad format` on macOS), so a portable
+  sub-second check would need a different mechanism.
