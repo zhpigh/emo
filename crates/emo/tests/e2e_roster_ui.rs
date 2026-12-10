@@ -1003,3 +1003,251 @@ fn settings_mobile_e2ee_qr_pairing_start_stop_and_zero_disk_persistence() {
     // 6. Zero disk persistence of pairing code, URI, or ephemeral secrets anywhere in EMO_HOME.
     scan_dir_for_canaries(&emo_home, &[code, uri, "emo-pair://v1?"]);
 }
+
+#[test]
+fn settings_plugins_disabled_by_default_one_click_toggle_and_enable_all() {
+    let emo_bin = PathBuf::from(env!("CARGO_BIN_EXE_emo"));
+    let plugin_bin = find_or_build_loopback_plugin(&emo_bin);
+    let temp_root = tempfile::tempdir().unwrap();
+    let emo_home = temp_root.path().join("emo-home");
+
+    // 1. Install two plugins WITHOUT enabling them (disabled-by-default out-of-the-box state).
+    let pkg_one = temp_root.path().join("pkg-alpha");
+    let pkg_two = temp_root.path().join("pkg-beta");
+    package_channel_with_dotted_actions(&plugin_bin, &pkg_one, "alpha-ch", "Alpha 渠道");
+    package_channel_with_dotted_actions(&plugin_bin, &pkg_two, "beta-ch", "Beta 渠道");
+
+    // Add `auth_qr` capability to alpha-ch manifest so we also verify auth metadata propagation.
+    let alpha_manifest_path = pkg_one.join("plugin.json");
+    let mut alpha_manifest: Value =
+        serde_json::from_slice(&fs::read(&alpha_manifest_path).unwrap()).unwrap();
+    alpha_manifest["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("auth_qr"));
+    fs::write(
+        &alpha_manifest_path,
+        serde_json::to_vec_pretty(&alpha_manifest).unwrap(),
+    )
+    .unwrap();
+
+    let (ok, inst1, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["plugin", "install", pkg_one.to_str().unwrap()],
+        None,
+    );
+    assert!(ok, "install alpha-ch failed: {inst1}");
+    let (ok, inst2, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["plugin", "install", pkg_two.to_str().unwrap()],
+        None,
+    );
+    assert!(ok, "install beta-ch failed: {inst2}");
+
+    let (ok, started, stderr) = run_emo(&emo_bin, &emo_home, &["daemon", "start"], None);
+    assert!(ok, "daemon start failed: {started} {stderr}");
+
+    // Launch `emo ui --port 0` and read the token-gated URL.
+    let mut ui_child = Command::new(&emo_bin)
+        .args(["ui", "--port", "0"])
+        .env("EMO_HOME", &emo_home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn emo ui");
+    let mut ui_out = BufReader::new(ui_child.stdout.take().unwrap());
+    let mut url_line = String::new();
+    ui_out.read_line(&mut url_line).unwrap();
+    let _ui_guard = ChildGuard(ui_child);
+    let url = url_line.trim();
+    let (base, token_part) = url.split_once("?token=").expect("ui url has token");
+    let ui_addr = base.strip_prefix("http://").unwrap().trim_end_matches('/');
+    let ui_token = token_part.trim();
+
+    // 2. Unauthorized plugin endpoints must fail closed with 401.
+    for (method, path) in [
+        ("GET", "/api/plugins"),
+        ("GET", "/api/status"),
+        ("POST", "/api/plugins/enable-all"),
+        ("POST", "/api/plugins/enable"),
+        ("POST", "/api/plugins/disable"),
+        ("POST", "/api/plugins/alpha-ch/enable"),
+        ("POST", "/api/plugins/alpha-ch/disable"),
+    ] {
+        let (st, _) = http_request(ui_addr, method, path, None, Some("{}"));
+        assert_eq!(st, 401, "{method} {path} without token must return 401");
+    }
+
+    // 3. Embedded HTML wires out-of-the-box toggle UX cleanly & channel-agnostically.
+    let (st_html, html_body) =
+        http_request(ui_addr, "GET", &format!("/?token={ui_token}"), None, None);
+    assert_eq!(st_html, 200);
+    assert!(html_body.contains("一键启用全部已装渠道"));
+    assert!(html_body.contains("连接 / 配对"));
+    assert!(html_body.contains("已连接"));
+    assert!(html_body.contains("连接中"));
+    assert!(html_body.contains("未启用"));
+    assert!(html_body.contains("/api/plugins/enable-all"));
+    assert!(html_body.contains("data-plugin-switch"));
+    assert!(html_body.contains("data-plugin-toggle"));
+    assert!(html_body.contains("data-plugin-auth"));
+
+    // 4. GET /api/status succeeds and GET /api/plugins lists BOTH disabled-by-default plugins!
+    let (st_status, status_raw) = http_request(ui_addr, "GET", "/api/status", Some(ui_token), None);
+    assert_eq!(st_status, 200, "GET /api/status failed: {status_raw}");
+    let status_json: Value = serde_json::from_str(&status_raw).unwrap();
+    assert_eq!(status_json["running"], json!(true));
+
+    let (st_p0, p0_raw) = http_request(ui_addr, "GET", "/api/plugins", Some(ui_token), None);
+    assert_eq!(st_p0, 200, "GET /api/plugins failed: {p0_raw}");
+    let p0_json: Value = serde_json::from_str(&p0_raw).unwrap();
+    let p0_list = p0_json["plugins"].as_array().unwrap();
+    assert_eq!(p0_list.len(), 2, "both installed plugins must be listed");
+    for p in p0_list {
+        assert_eq!(
+            p["enabled"],
+            json!(false),
+            "freshly installed plugin must start disabled-by-default: {p}"
+        );
+        assert_eq!(p["connected"], json!(false));
+    }
+
+    // 5. Toggle alpha-ch ON via POST /api/plugins/alpha-ch/enable -> verify enabled & connected.
+    let (st_en, en_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/plugins/alpha-ch/enable",
+        Some(ui_token),
+        Some("{}"),
+    );
+    assert_eq!(st_en, 200, "enable alpha-ch failed: {en_raw}");
+
+    let (st_p1, p1_raw) = http_request(ui_addr, "GET", "/api/plugins", Some(ui_token), None);
+    assert_eq!(st_p1, 200);
+    let p1_json: Value = serde_json::from_str(&p1_raw).unwrap();
+    let p1_list = p1_json["plugins"].as_array().unwrap();
+    let alpha1 = p1_list.iter().find(|p| p["id"] == "alpha-ch").unwrap();
+    let beta1 = p1_list.iter().find(|p| p["id"] == "beta-ch").unwrap();
+    assert_eq!(alpha1["enabled"], json!(true));
+    assert_eq!(alpha1["connected"], json!(true));
+    assert!(
+        alpha1["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "auth_qr")
+    );
+    assert_eq!(beta1["enabled"], json!(false));
+
+    // Stage an in-memory outbound message on enabled alpha-ch to verify zero disk body persistence.
+    const TOGGLE_BODY_CANARY: &str = "SPRINT4_PLUGIN_TOGGLE_CANARY_998877";
+    let (st_prep, prep_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/messages/prepare",
+        Some(ui_token),
+        Some(
+            &json!({
+                "channel": "alpha-ch",
+                "target": "demo_peer",
+                "text": TOGGLE_BODY_CANARY
+            })
+            .to_string(),
+        ),
+    );
+    assert_eq!(
+        st_prep, 200,
+        "prepare_send on enabled plugin failed: {prep_raw}"
+    );
+
+    // 6. Toggle alpha-ch back OFF via POST /api/plugins/alpha-ch/disable -> verify disabled.
+    let (st_dis, dis_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/plugins/alpha-ch/disable",
+        Some(ui_token),
+        Some("{}"),
+    );
+    assert_eq!(st_dis, 200, "disable alpha-ch failed: {dis_raw}");
+
+    let (st_p2, p2_raw) = http_request(ui_addr, "GET", "/api/plugins", Some(ui_token), None);
+    assert_eq!(st_p2, 200);
+    let p2_json: Value = serde_json::from_str(&p2_raw).unwrap();
+    let alpha2 = p2_json["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "alpha-ch")
+        .unwrap();
+    assert_eq!(alpha2["enabled"], json!(false));
+    assert_eq!(alpha2["connected"], json!(false));
+
+    // 7. One-click enable ALL via POST /api/plugins/enable-all -> enables both alpha-ch and beta-ch cleanly!
+    let (st_all, all_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/plugins/enable-all",
+        Some(ui_token),
+        Some("{}"),
+    );
+    assert_eq!(
+        st_all, 200,
+        "POST /api/plugins/enable-all failed: {all_raw}"
+    );
+    let all_json: Value = serde_json::from_str(&all_raw).unwrap();
+    assert_eq!(all_json["ok"], json!(true));
+    assert_eq!(all_json["errors"].as_array().unwrap().len(), 0);
+    assert_eq!(all_json["enabled"].as_array().unwrap().len(), 2);
+    for p in all_json["plugins"].as_array().unwrap() {
+        assert_eq!(
+            p["enabled"],
+            json!(true),
+            "all plugins must be enabled: {p}"
+        );
+        assert_eq!(
+            p["connected"],
+            json!(true),
+            "loopback plugins must connect: {p}"
+        );
+    }
+
+    // 8. Also verify JSON-body POST /api/plugins/disable & POST /api/plugins/enable forms.
+    let (st_bdis, bdis_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/plugins/disable",
+        Some(ui_token),
+        Some(r#"{"plugin_id":"beta-ch"}"#),
+    );
+    assert_eq!(st_bdis, 200, "POST /api/plugins/disable failed: {bdis_raw}");
+    let (st_ben, ben_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/plugins/enable",
+        Some(ui_token),
+        Some(r#"{"plugin_id":"beta-ch"}"#),
+    );
+    assert_eq!(st_ben, 200, "POST /api/plugins/enable failed: {ben_raw}");
+
+    let (st_p3, p3_raw) = http_request(ui_addr, "GET", "/api/plugins", Some(ui_token), None);
+    assert_eq!(st_p3, 200);
+    let p3_json: Value = serde_json::from_str(&p3_raw).unwrap();
+    let beta3 = p3_json["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "beta-ch")
+        .unwrap();
+    assert_eq!(beta3["enabled"], json!(true));
+    assert_eq!(beta3["connected"], json!(true));
+
+    drop(_ui_guard);
+    let (ok, stopped, _) = run_emo(&emo_bin, &emo_home, &["daemon", "stop"], None);
+    assert!(ok, "daemon stop failed: {stopped}");
+
+    // 9. ZERO message bodies anywhere in EMO_HOME!
+    assert!(emo_home.join("facts.db").is_file());
+    scan_dir_for_canaries(&emo_home, &[TOGGLE_BODY_CANARY]);
+}
