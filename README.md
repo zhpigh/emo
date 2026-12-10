@@ -17,6 +17,14 @@ QQ 仅使用官方 QQ 机器人网关与 OpenAPI，Discord 仅使用官方 Bot G
 Slack 仅使用官方应用与 bot token，Telegram 与 Google Chat 仅使用官方 API，WhatsApp Cloud 仅使用官方 Cloud API：出站保持精确 allowlist，入站只接受用户自建 HTTPS gateway 转发到 emo 私有 Unix socket 的签名文本事件；Mastodon 仅使用所有者选定实例的官方 API，Matrix 仅使用官方 Client-Server API，Microsoft Teams、Messenger 与 Viber 仅使用各自官方 API。
 Messenger 仅实现官方 Page Send API 的显式文本回复；Viber 仅实现官方 Bot API 出站文本。WhatsApp Cloud 不由 emo 托管公网 listener、relay、tunnel、VPS 或云中继，实时入站的公网 TLS、Meta callback 与 WABA subscription 由用户自建入口负责。
 企业微信是独立渠道 `wecom`（显示名“企业微信”），仅使用官方智能机器人长连接，渠道 id、配置、凭据、状态与发送目标均不与微信共用。
+微信客服是独立渠道 `wechat-kf`（显示名“微信客服”），是**按人收发**的唯一官方路线：官方
+WeCom 客服 API 的加密签名回调经用户自建 HTTPS gateway 转发到 emo 私有 Unix socket，再由
+`kf/sync_msg` 拉取消息，`kf/send_msg` 发给指定客户；仅文本，客户以 HMAC 派生的
+`opaque_<hex>` 人级引用寻址，原始 `external_userid` 只留在 daemon 内存。官方硬限制被
+fail-closed 地编码：同一客户在其最后一次发言后 48 小时内最多 5 条消息，超出即拒绝。
+每次出站都需要绑定渠道、目的地与正文的单次 owner 审批，MCP 只暴露 start/status。
+**v0.2.0 未实现微信客服路径**；它需要企业主体（企业微信号、企业验证、绑定视频号、
+后台开启 API、创建客服账号），且尚未用真实租户验证。
 首批独立运行时插件为飞书、企业微信和 Codex Harness；其余适配器仍可独立构建和测试，但尚未包装为运行时插件，daemon 不会静默静态加载它们。
 
 **邮件** 是统一渠道 `email`（显示名“邮件”）：Gmail、Outlook、个人邮箱、企业邮箱、
@@ -555,7 +563,7 @@ wechat` 当前报告该连接器未配置。
 列/读命令及 MCP 工具保留兼容名称和字段；被拒绝时 CLI 非零退出、MCP 返回
 `isError: true`，不会把空结果当成功。`desktop_target_label` 不会启用个人微信发送。
 
-`emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。`--wait` 在 daemon 端等待匹配消息而非客户端轮询；超时作为成功结果返回。`--wait-id` 可由另一个进程用 `emo cancel-wait` 取消。终端文本输出会转义危险控制字符；共享操作的 `--json` 使用稳定 envelope，成功写 stdout、错误写 stderr，退出码与错误码见 [ADR 0011](docs/adr/0011-shared-access-layer.md)。`send --text` 保留兼容；自动化建议用 `--text-stdin` 避免正文进入 argv。
+`emo recv` 只读当前内存环，不能恢复重启前或已过期的消息。`--wait` 在 daemon 端等待匹配消息而非客户端轮询；超时作为成功结果返回。`--wait-id` 可由另一个进程用 `emo cancel-wait` 取消。终端文本输出会转义危险控制字符；共享操作的 `--json` 使用稳定 envelope，成功写 stdout、错误写 stderr，退出码与错误码见 [ADR 0018](docs/adr/0018-shared-access-layer.md)。`send --text` 保留兼容；自动化建议用 `--text-stdin` 避免正文进入 argv。
 
 ## 安全与限制
 
@@ -578,10 +586,10 @@ wechat` 当前报告该连接器未配置。
 [ADR 0002](docs/adr/0002-no-message-storage.md) 与
 [ADR 0003](docs/adr/0003-isolated-runtime-host.md)（隔离宿主）、
 [ADR 0004](docs/adr/0004-unified-email-channel.md)（统一邮件渠道）、
-[统一接入与有界等待 ADR 0011](docs/adr/0011-shared-access-layer.md)、
+[统一接入与有界等待 ADR 0018](docs/adr/0018-shared-access-layer.md)、
 [Slack Socket Mode ADR](docs/adr/0010-slack-socket-mode.md)、
 [Telegram Bot API ADR](docs/adr/0008-telegram-official-bot-api.md)、
 [Matrix Client-Server API ADR](docs/adr/0013-matrix-client-server-api.md)、
-[Mastodon Official API ADR](docs/adr/0013-mastodon-official-api.md) 与
+[Mastodon Official API ADR](docs/adr/0021-mastodon-official-api.md) 与
 [Viber 官方出站切片 ADR](docs/adr/0014-viber-official-outbound-only.md)。全部子系统文档见
 [索引](docs/subsystems/README.md)。Bilibili 评估记录见 [官方能力切片](docs/channels/bilibili.md)；贡献规则见 [AGENTS.md](AGENTS.md)。

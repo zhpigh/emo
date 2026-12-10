@@ -21,13 +21,22 @@ use crate::paths::EmoPaths;
 
 /// Context one host-native loader may need beyond the home path.
 ///
-/// Only WhatsApp uses it: it carries the daemon's memory-only contact
-/// registry, which the webhook adapter also writes into, and the webhook
-/// connection id that scopes contact resolution.
+/// Two channels use it:
+///
+/// * WhatsApp carries the daemon's memory-only contact registry, which the
+///   webhook adapter also writes into, and the webhook connection id that
+///   scopes contact resolution.
+/// * WeChat Customer Service carries the shared runtime handle. Its callback
+///   half and its channel half must share one transport and one in-memory
+///   state, so the loader installs the connection's parts into the runtime
+///   handle the daemon created before it configured the private ingress.
 #[derive(Clone, Default)]
 pub struct LoadContext {
     pub whatsapp_contacts: Option<Arc<emo_channel_whatsapp::ContactRegistry>>,
     pub whatsapp_connection_id: String,
+    /// The shared WeChat Customer Service runtime, when the channel is
+    /// configured.
+    pub wechat_kf: Option<Arc<emo_channel_wechat_kf::WeChatKfRuntime>>,
 }
 
 /// Build one configured adapter, or `None` when it is not configured.
@@ -117,6 +126,23 @@ fn load_viber(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel
 fn load_wechat(_: &EmoPaths, _: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
     emo_channel_wechat_ilink::from_env()
         .map(|channel| channel.map(|channel| channel as Arc<dyn Channel>))
+}
+
+fn load_wechat_kf(_: &EmoPaths, context: &LoadContext) -> EmoResult<Option<Arc<dyn Channel>>> {
+    // The callback half and the channel half share one runtime. The daemon
+    // created the runtime before it configured the private ingress, so the
+    // callback adapter can already be registered; the loader now installs the
+    // connection's parts into it, and both halves then use the same transport
+    // and the same per-person state.
+    let Some(runtime) = context.wechat_kf.as_ref() else {
+        return Ok(None);
+    };
+    let Some(parts) = runtime.parts() else {
+        return Ok(None);
+    };
+    Ok(Some(emo_channel_wechat_kf::WeChatKfRuntime::channel(
+        &parts,
+    )?))
 }
 
 /// Load the WhatsApp channel with the daemon's memory-only contact registry.
@@ -299,6 +325,20 @@ pub const HOST_NATIVE_ADAPTERS: &[HostNativeAdapter] = &[
         fatal_on_invalid_config: true,
     },
     HostNativeAdapter {
+        id: "wechat-kf",
+        display_name: "WeChat Customer Service",
+        crate_name: "emo-channel-wechat-kf",
+        variables: &[
+            "EMO_WECHAT_KF_CORP_ID",
+            "EMO_WECHAT_KF_CORP_SECRET",
+            "EMO_WECHAT_KF_CALLBACK_TOKEN",
+            "EMO_WECHAT_KF_ENCODING_AES_KEY",
+            "EMO_WECHAT_KF_OPEN_KF_ID",
+        ],
+        load: load_wechat_kf,
+        fatal_on_invalid_config: true,
+    },
+    HostNativeAdapter {
         id: "whatsapp",
         display_name: "WhatsApp Cloud",
         crate_name: "emo-channel-whatsapp",
@@ -378,11 +418,18 @@ pub fn merge(
 ///
 /// Plugin discovery and host-native construction both run inside the exclusive
 /// home lock because this function is called from [`crate::ChannelSource`].
+///
+/// The WeChat Customer Service runtime is filled in here: the daemon created
+/// the runtime handle before it configured the private ingress, and this
+/// factory installs the connection's parts into it. The callback adapter that
+/// the ingress already holds resolves the parts through the same handle, so
+/// the two halves share one transport and one per-person state.
 pub fn load_channels(
     plugin_root: PathBuf,
     paths: &EmoPaths,
     whatsapp_contacts: Arc<emo_channel_whatsapp::ContactRegistry>,
     whatsapp_connection_id: String,
+    wechat_kf: Option<Arc<emo_channel_wechat_kf::WeChatKfRuntime>>,
 ) -> EmoResult<Vec<Arc<dyn Channel>>> {
     let plugins = PluginManager::new(plugin_root, env!("CARGO_PKG_VERSION"));
     let plugin_channels = plugins.enabled_channels().map_err(|error| {
@@ -393,6 +440,7 @@ pub fn load_channels(
     let context = LoadContext {
         whatsapp_contacts: Some(whatsapp_contacts),
         whatsapp_connection_id,
+        wechat_kf,
     };
     let channels = merge(load(paths, &context)?, plugin_channels)?;
     let enabled: Vec<String> = channels

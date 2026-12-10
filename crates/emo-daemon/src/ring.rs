@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use emo_core::{ConversationInfo, InboundMessage, MessageView};
+use emo_core::{ConversationInfo, InboundMessage, MessageView, SecretBytes};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy)]
@@ -166,6 +166,23 @@ impl BoundedRing {
                 },
             )
             .collect()
+    }
+
+    /// The body of one retained message, addressed by its source reference.
+    ///
+    /// The body is copied out of the ring's bounded memory and is never
+    /// written to disk. A message that was evicted or expired is simply
+    /// absent, so the caller fails closed instead of reading a stale body.
+    pub fn body_for(&mut self, source: &emo_collab::SourceRef) -> Option<SecretBytes> {
+        self.prune();
+        self.messages
+            .iter()
+            .find(|stored| {
+                stored.message.envelope.source == source.channel
+                    && stored.message.envelope.conversation_id == source.conversation_id
+                    && stored.message.envelope.message_id == source.message_id
+            })
+            .map(|stored| stored.message.body.clone())
     }
 
     pub fn stats(&self) -> RingStats {

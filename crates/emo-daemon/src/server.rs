@@ -34,7 +34,7 @@ use crate::ipc::{
     SUBSCRIPTION_CAPACITY,
 };
 use crate::lock::{ExclusiveFileLock, LockError};
-use crate::paths::{EmoPaths, set_file_private_permissions};
+use crate::paths::{EmoPaths, set_file_private_permissions, set_private_dir_permissions};
 use crate::ring::{BoundedRing, RingConfig, RingStats};
 
 #[derive(Clone)]
@@ -194,6 +194,14 @@ struct Shared {
     /// Memory-only WhatsApp contact registry shared with the webhook adapter.
     whatsapp_contacts: Arc<ContactRegistry>,
     store: Arc<tokio::sync::Mutex<FactStore>>,
+    /// The resident session authority for the Stage 2 collaboration contract.
+    ///
+    /// Session state is memory only: it is never written to the store, and a
+    /// daemon restart drops every transient payload and approval.
+    collab: Mutex<crate::collab::SessionAuthority>,
+    /// Where collaboration credentials are stored. The directory is private
+    /// (`0700`) and every credential file is `0600`.
+    collab_credentials: std::path::PathBuf,
     started_unix_ms: i64,
     shutdown: Mutex<Option<watch::Sender<bool>>>,
 }
@@ -201,6 +209,20 @@ struct Shared {
 impl Shared {
     fn authorize(&self, supplied: &str) -> bool {
         supplied.as_bytes().ct_eq(self.token.as_bytes()).into()
+    }
+
+    /// The private file that holds one actor's collaboration credential.
+    fn collab_credential_path(&self, actor: &emo_collab::ActorId) -> std::path::PathBuf {
+        self.collab_credentials
+            .join(format!("actor-{}", actor.as_str()))
+    }
+
+    /// The retained body of one inbound channel message.
+    ///
+    /// The body is already in the daemon's bounded memory ring. It is copied
+    /// out for a collaboration source binding and is never written to disk.
+    fn source_body(&self, source: &emo_collab::SourceRef) -> Option<emo_core::SecretBytes> {
+        self.ring.lock().unwrap().body_for(source)
     }
 
     fn publish(&self, message: &InboundMessage, email_metadata: Option<serde_json::Value>) {
@@ -323,6 +345,10 @@ impl Drop for RuntimeFiles {
         let _ = std::fs::remove_file(self.paths.socket());
         let _ = std::fs::remove_file(self.paths.token());
         let _ = std::fs::remove_file(self.paths.webhook_socket());
+        // The collaboration credentials die with the daemon. A credential that
+        // outlives its daemon would let a stale client present an identity
+        // the runtime no longer holds.
+        let _ = std::fs::remove_dir_all(self.paths.run_dir().join("collab"));
         // Release the home lock explicitly. The lock belongs to the open file
         // description, and a duplicate of that description may still be open
         // in a child process that is between `fork` and `exec`. Unlocking
@@ -544,9 +570,43 @@ async fn start_with_accept_failure(
         email_send_lock: tokio::sync::Mutex::new(()),
         whatsapp_contacts,
         store: Arc::new(tokio::sync::Mutex::new(store)),
+        collab: Mutex::new(crate::collab::SessionAuthority::new()),
+        collab_credentials: paths.run_dir().join("collab"),
         started_unix_ms,
         shutdown: Mutex::new(Some(shutdown_tx.clone())),
     });
+
+    // Bootstrap the local owner and its collaboration credential. The
+    // credential is written to a private file in the run directory and is
+    // never logged, never sent over IPC, and never persisted outside the
+    // `0700` run directory.
+    {
+        let owner = emo_collab::ActorId::new("actor-owner").map_err(|_| {
+            EmoError::Channel("the collaboration owner identity could not be created".into())
+        })?;
+        let credential = generate_token();
+        {
+            let mut authority = shared.collab.lock().unwrap();
+            authority.bind_owner(&owner).map_err(|_| {
+                EmoError::Channel("the collaboration owner could not be bound".into())
+            })?;
+            authority.bind_credential(&owner, credential.as_str());
+        }
+        let directory = &shared.collab_credentials;
+        // The lock proves this process owns the home, so any credential left
+        // by a previous run is stale. Removing it keeps `create_new` below
+        // from failing on a restart, and stops a dead daemon's credential
+        // from ever being presented again.
+        if directory.exists() {
+            std::fs::remove_dir_all(directory)?;
+        }
+        std::fs::create_dir_all(directory)?;
+        set_private_dir_permissions(directory)?;
+        write_private_file(
+            &directory.join(format!("actor-{}", owner.as_str())),
+            credential.as_bytes(),
+        )?;
+    }
 
     // Webhook ingress is deliberately started only after the exclusive home
     // lock is held and all channel connectors have connected successfully. A
@@ -778,7 +838,11 @@ fn log_message_id<'a>(channel: &str, message_id: &'a str) -> &'a str {
 }
 
 fn log_conversation_id<'a>(channel: &str, conversation_id: &'a str) -> &'a str {
-    if matches!(channel, "mastodon" | "messenger" | "whatsapp") {
+    // The WeChat Customer Service conversation id is the opaque per-person
+    // ref. It is derived rather than raw, but it still identifies one person
+    // within the deployment, so it is redacted alongside the other
+    // per-person identifiers.
+    if matches!(channel, "mastodon" | "messenger" | "whatsapp" | "wechat-kf") {
         "<redacted>"
     } else {
         conversation_id
@@ -959,7 +1023,8 @@ fn decode_request(line: &mut [u8]) -> Option<Request> {
         | Command::SendMessage { body_base64, .. }
         | Command::PrepareSend { body_base64, .. }
         | Command::SendMessageConfirmed { body_base64, .. }
-        | Command::PrepareLineSend { body_base64, .. } => {
+        | Command::PrepareLineSend { body_base64, .. }
+        | Command::CollabPutPayload { body_base64, .. } => {
             *body_base64 = body?;
         }
         Command::Ping
@@ -982,7 +1047,12 @@ fn decode_request(line: &mut [u8]) -> Option<Request> {
         | Command::ReadDesktopConversation { .. }
         | Command::WechatLoginStart
         | Command::WechatLoginStatus { .. }
-        | Command::WechatLogout => {}
+        | Command::WechatLogout
+        | Command::Collab { .. }
+        | Command::CollabSessions { .. }
+        | Command::CollabEnroll { .. }
+        | Command::CollabAttachSource { .. }
+        | Command::CollabSend { .. } => {}
     }
     Some(request)
 }
@@ -1745,6 +1815,84 @@ async fn dispatch(
             )
             .await
         }
+        Command::Collab {
+            credential,
+            request: collab_request,
+        } => {
+            // The acting identity comes from the credential the client
+            // presented on this connection, never from the `actor` field in
+            // the request body. A request whose transport actor names a
+            // different actor is refused rather than run as the bound one.
+            let mut authority = shared.collab.lock().unwrap();
+            match authority.actor_for_credential(credential.as_str()) {
+                Some(actor) => {
+                    let bound = bound_actor(&authority, &actor);
+                    match authority.execute(&bound, &collab_request) {
+                        Ok(result) => Response::new(request.id, ResponseBody::Collab { result }),
+                        Err(error) => Response::error(
+                            request.id,
+                            collab_error_code(&error),
+                            collab_error_message(&error),
+                        ),
+                    }
+                }
+                None => Response::error(
+                    request.id,
+                    "collab_unknown_actor",
+                    "the presented collaboration credential identifies no actor",
+                ),
+            }
+        }
+        Command::CollabSessions { credential } => {
+            collab_sessions_response(&shared, request.id, credential.as_str())
+        }
+        Command::CollabPutPayload {
+            credential,
+            payload_id,
+            body_base64,
+        } => collab_put_payload_response(
+            &shared,
+            request.id,
+            credential.as_str(),
+            &payload_id,
+            &body_base64,
+        ),
+        Command::CollabAttachSource {
+            credential,
+            session_id,
+            source,
+        } => collab_attach_source_response(
+            &shared,
+            request.id,
+            credential.as_str(),
+            &session_id,
+            &source,
+        ),
+        Command::CollabSend {
+            credential,
+            session_id,
+            delivery_id,
+        } => {
+            collab_send_response(
+                &shared,
+                request.id,
+                credential.as_str(),
+                &session_id,
+                &delivery_id,
+            )
+            .await
+        }
+        Command::CollabEnroll {
+            credential,
+            adapter_id,
+            actor,
+        } => collab_enroll_response(
+            &shared,
+            request.id,
+            credential.as_str(),
+            &adapter_id,
+            &actor,
+        ),
         Command::Subscribe {
             conversation_id,
             after,
@@ -1779,6 +1927,476 @@ async fn dispatch(
         response: Some(response),
         subscription: None,
         task: None,
+    }
+}
+
+/// Answer a request for the collaboration sessions a credential may observe.
+fn collab_sessions_response(shared: &Shared, id: u64, credential: &str) -> Response {
+    let authority = shared.collab.lock().unwrap();
+    let Some(actor) = authority.actor_for_credential(credential) else {
+        return Response::error(
+            id,
+            "collab_unknown_actor",
+            "the presented collaboration credential identifies no actor",
+        );
+    };
+    let bound = bound_actor(&authority, &actor);
+    match authority.sessions_for(&bound) {
+        Ok(sessions) => Response::new(id, ResponseBody::CollabSessions { sessions }),
+        Err(error) => Response::error(id, collab_error_code(&error), collab_error_message(&error)),
+    }
+}
+
+/// Store one transient collaboration payload in daemon memory.
+///
+/// The body arrives base64-encoded, is decoded into a zeroizing buffer, and
+/// is handed to the session authority. It is never written to the store,
+/// never logged, and never returned in a response: the response carries the
+/// payload id only.
+fn collab_put_payload_response(
+    shared: &Shared,
+    id: u64,
+    credential: &str,
+    payload_id: &emo_collab::PayloadId,
+    body_base64: &str,
+) -> Response {
+    let mut authority = shared.collab.lock().unwrap();
+    let Some(actor) = authority.actor_for_credential(credential) else {
+        return Response::error(
+            id,
+            "collab_unknown_actor",
+            "the presented collaboration credential identifies no actor",
+        );
+    };
+    // The policy's size bound applies to the collaboration body exactly as it
+    // applies to an outbound message: an oversized body is refused before it
+    // is decoded into memory.
+    let bytes = match decode_outbound_body(body_base64) {
+        Ok(bytes) if bytes.is_empty() => {
+            return Response::error(id, "invalid_input", "the collaboration body is empty");
+        }
+        Ok(bytes) if bytes.len() > shared.policy.max_message_bytes => {
+            return Response::error(
+                id,
+                "message_too_large",
+                "the collaboration body exceeds the message size limit",
+            );
+        }
+        Ok(bytes) => bytes,
+        Err(error) => return Response::error(id, "invalid_input", error.to_string()),
+    };
+    let bound = bound_actor(&authority, &actor);
+    match authority.put_payload(
+        &bound,
+        payload_id,
+        emo_core::SecretBytes::from_zeroizing(bytes),
+    ) {
+        Ok(()) => Response::new(
+            id,
+            ResponseBody::CollabPayloadStored {
+                payload_id: payload_id.clone(),
+            },
+        ),
+        Err(error) => Response::error(id, collab_error_code(&error), collab_error_message(&error)),
+    }
+}
+
+/// Bind one inbound channel message body to a session as its source body.
+///
+/// The daemon reads the body from its own inbound ring, where the message is
+/// already retained in bounded memory. No content crosses the socket in
+/// either direction: the request names the source by reference and the
+/// response carries the session id only.
+fn collab_attach_source_response(
+    shared: &Shared,
+    id: u64,
+    credential: &str,
+    session_id: &emo_collab::SessionId,
+    source: &emo_collab::SourceRef,
+) -> Response {
+    let mut authority = shared.collab.lock().unwrap();
+    let Some(actor) = authority.actor_for_credential(credential) else {
+        return Response::error(
+            id,
+            "collab_unknown_actor",
+            "the presented collaboration credential identifies no actor",
+        );
+    };
+    // The session's own source must be the message the caller named. The
+    // session was created over one inbound reference, so a caller cannot bind
+    // a different message's body to it.
+    let session = match authority.session(&bound_actor(&authority, &actor), session_id) {
+        Ok(Some(session)) => session,
+        Ok(None) => {
+            return Response::error(
+                id,
+                "session_not_found",
+                "the collaboration session is unknown",
+            );
+        }
+        Err(error) => {
+            return Response::error(id, collab_error_code(&error), collab_error_message(&error));
+        }
+    };
+    if &session.source != source {
+        return Response::error(
+            id,
+            "destination_mismatch",
+            "the named source does not match the session source",
+        );
+    }
+    // The ring holds the message body in bounded memory. It is copied into
+    // the session's transient slot and never written anywhere.
+    let Some(body) = shared.source_body(source) else {
+        return Response::error(
+            id,
+            "input_unavailable",
+            "the source message is no longer retained in memory",
+        );
+    };
+    let bound = bound_actor(&authority, &actor);
+    match authority.attach_source_body(&bound, session_id, body) {
+        Ok(()) => Response::new(
+            id,
+            ResponseBody::CollabSourceAttached {
+                session_id: session_id.clone(),
+            },
+        ),
+        Err(error) => Response::error(id, collab_error_code(&error), collab_error_message(&error)),
+    }
+}
+
+/// Send one approved collaboration delivery.
+///
+/// The delivery body never leaves the daemon: it is read from the session
+/// authority's transient payload, sent, and dropped. The response carries the
+/// delivery metadata, never the body.
+///
+/// The destination binding is the daemon's own. The delivery's conversation id
+/// is an opaque reference for some channels, so it is resolved through
+/// `resolve_destination` exactly as the ordinary send path does, and the
+/// conversation allowlist is applied to the *resolved* target, not to the
+/// opaque reference. A delivery whose approval was not already consumed is
+/// refused here: approval and approval consumption are separate, explicit
+/// operations that the owner performs before this one.
+async fn collab_send_response(
+    shared: &Shared,
+    id: u64,
+    credential: &str,
+    session_id: &emo_collab::SessionId,
+    delivery_id: &emo_collab::DeliveryId,
+) -> Response {
+    let (bound, channel_id, conversation_id, body) = {
+        let mut authority = shared.collab.lock().unwrap();
+        let Some(actor) = authority.actor_for_credential(credential) else {
+            return Response::error(
+                id,
+                "collab_unknown_actor",
+                "the presented collaboration credential identifies no actor",
+            );
+        };
+        let bound = bound_actor(&authority, &actor);
+        // The single gate in front of the send. The reference model decides,
+        // and it decides on the *whole* authorization: the delivery is
+        // approved, the owner consumed that approval, the approval is inside
+        // its TTL, and the body still carries the digest the approval is
+        // bound to.
+        //
+        // Checking only the delivery state here would be the bug this
+        // replaces: "approved" is not "consumed", so an approval the owner
+        // granted but never consumed would pass the gate and the message
+        // would still go out.
+        //
+        // This phase reserves nothing, so a refusal further down — a
+        // destination that is not allowlisted, a body that is too large —
+        // does not burn the owner's one approval.
+        let authorization = match authority.authorize_delivery_send(&bound, session_id, delivery_id)
+        {
+            Ok(authorization) => authorization,
+            Err(error) => {
+                return Response::error(
+                    id,
+                    collab_error_code(&error),
+                    collab_error_message(&error),
+                );
+            }
+        };
+        let channel_id = authorization.channel.clone();
+        let conversation_id = authorization.conversation_id.clone();
+        let body = match authority.read_delivery_body(&bound, session_id, delivery_id) {
+            Ok(body) => body,
+            Err(error) => {
+                return Response::error(
+                    id,
+                    collab_error_code(&error),
+                    collab_error_message(&error),
+                );
+            }
+        };
+        // Bind the bytes that are about to be sent, not just the payload
+        // slot's recorded digest. This is the last moment at which the body
+        // can still be refused.
+        if emo_core::hash_bytes(body.as_bytes()) != authorization.body_digest {
+            return Response::error(
+                id,
+                "approval_binding_mismatch",
+                "the owner approval does not bind this operation",
+            );
+        }
+        (bound, channel_id, conversation_id, body)
+    };
+
+    // The channel check comes first, exactly as in `send_message`: a channel
+    // the owner disabled is refused before anything is resolved, so a caller
+    // cannot use the error to probe whether a contact reference is known.
+    if !shared.policy.permits_channel(&channel_id) {
+        return Response::error(id, "not_permitted", "the channel is not permitted to send");
+    }
+    // Resolve the opaque reference to its canonical target and apply the
+    // conversation allowlist to that resolved target. This is the same order
+    // `send_message` uses, and it is the same function.
+    let destination = match resolve_destination(shared, &channel_id, &conversation_id) {
+        Ok(destination) => destination,
+        Err(error) => return Response::error(id, "not_permitted", error.to_string()),
+    };
+    if !shared.policy.permits_conversation(&destination) {
+        return Response::error(
+            id,
+            "not_permitted",
+            "the destination is not permitted to send",
+        );
+    }
+    if let Err(error) = shared.policy.check_size(body.len()) {
+        return Response::error(id, "message_too_large", error.to_string());
+    }
+
+    let channel = match shared.channels.read().unwrap().get(&channel_id).cloned() {
+        Some(channel) => channel,
+        None => {
+            return Response::error(id, "channel_unavailable", "the channel is not available");
+        }
+    };
+    // The channel's own approval requirement still applies. A collaboration
+    // delivery is not a bypass of the per-send confirmation flow.
+    if channel.send_approval().is_some() {
+        return Response::error(
+            id,
+            "send_confirmation_required",
+            "this channel requires an explicit per-send confirmation",
+        );
+    }
+    let now = now_unix_ms();
+    if let Err(error) = shared
+        .budget
+        .lock()
+        .unwrap()
+        .check_and_record(shared.policy.rate, now)
+    {
+        return Response::error(id, "budget_exceeded", error.to_string());
+    }
+    // Take the delivery's one authorized send. This is the last step before
+    // the adapter is called, and it re-runs every authorization check: the
+    // owner consumed the approval, the approval is inside its TTL, and the
+    // body still matches the digest the owner approved.
+    //
+    // Taking the reservation here, rather than relying on the record path
+    // after the send, is what makes an approval single-use at the point of
+    // the side effect. Two callers that race here produce one delivered
+    // message and one refusal.
+    {
+        let mut authority = shared.collab.lock().unwrap();
+        if let Err(error) = authority.claim_delivery_send(&bound, session_id, delivery_id) {
+            return Response::error(id, collab_error_code(&error), collab_error_message(&error));
+        }
+    }
+    let sent = match channel.send_text(&conversation_id, &body, None).await {
+        Ok(sent) => sent,
+        Err(error) => {
+            // The delivery outcome is unknown or definitively failed. Record
+            // the failure so the session does not stay approved forever, and
+            // never retry automatically.
+            let unknown = matches!(error, EmoError::DeliveryOutcomeUnknown);
+            record_collab_delivery(
+                shared,
+                &bound,
+                session_id,
+                delivery_id,
+                None,
+                unknown,
+                !unknown,
+            );
+            return Response::error(id, "collab_delivery_failed", error.to_string());
+        }
+    };
+    let status = record_collab_delivery(
+        shared,
+        &bound,
+        session_id,
+        delivery_id,
+        Some(sent),
+        false,
+        false,
+    );
+    match status {
+        Some(status) => Response::new(id, ResponseBody::CollabDelivered { status }),
+        None => Response::error(
+            id,
+            "collab_delivery_failed",
+            "the collaboration delivery outcome could not be recorded",
+        ),
+    }
+}
+
+/// Record the outcome of one collaboration delivery in the session authority.
+///
+/// The record is what moves the delivery out of the approved state, so a
+/// second send of the same delivery is refused by the state check rather
+/// than by a separate guard.
+fn record_collab_delivery(
+    shared: &Shared,
+    bound: &crate::collab::BoundActor,
+    session_id: &emo_collab::SessionId,
+    delivery_id: &emo_collab::DeliveryId,
+    sent: Option<emo_core::SentRef>,
+    unknown: bool,
+    rejected: bool,
+) -> Option<emo_collab::DeliveryStatus> {
+    let actor = match bound {
+        crate::collab::BoundActor::Owner(actor) | crate::collab::BoundActor::Harness(actor) => {
+            actor.clone()
+        }
+    };
+    let mut authority = shared.collab.lock().unwrap();
+    let request = emo_collab::CollabRequest {
+        contract: emo_collab::COLLAB_CONTRACT_VERSION,
+        operation_id: emo_collab::OperationId::new(format!("record-{delivery_id}")).ok()?,
+        actor,
+        expected_revision: None,
+        operation: emo_collab::CollabOperation::RecordDelivery {
+            session_id: session_id.clone(),
+            delivery_id: delivery_id.clone(),
+            sent,
+            unknown,
+            rejected,
+        },
+    };
+    match authority.execute(bound, &request) {
+        Ok(emo_collab::CollabResult::Delivery { status }) => Some(status),
+        _ => None,
+    }
+}
+
+/// Enroll one local Harness actor and bind it a credential.
+///
+/// Enrollment is owner-only. The owner proves itself by presenting the owner
+/// credential, which lives in a private file in the run directory that a
+/// Harness process never reads. A Harness credential is written to its own
+/// private file; it never crosses IPC and is never logged.
+fn collab_enroll_response(
+    shared: &Shared,
+    id: u64,
+    credential: &str,
+    adapter_id: &str,
+    actor: &emo_collab::ActorId,
+) -> Response {
+    let mut authority = shared.collab.lock().unwrap();
+    let Some(owner) = authority.owner() else {
+        return Response::error(
+            id,
+            "collab_not_owner",
+            "no local owner is bound to this daemon",
+        );
+    };
+    let Some(presented) = authority.actor_for_credential(credential) else {
+        return Response::error(
+            id,
+            "collab_unknown_actor",
+            "the presented collaboration credential identifies no actor",
+        );
+    };
+    if presented != owner {
+        return Response::error(
+            id,
+            "collab_not_owner",
+            "enrolling a Harness actor requires the local owner",
+        );
+    }
+    let harness_credential = generate_token();
+    if let Err(error) = authority.enroll_harness(&owner, actor, adapter_id) {
+        return Response::error(id, error.code(), "the Harness actor was not enrolled");
+    }
+    authority.bind_credential(actor, harness_credential.as_str());
+    if let Err(_error) = write_private_file(
+        &shared.collab_credential_path(actor),
+        harness_credential.as_bytes(),
+    ) {
+        return Response::error(
+            id,
+            "collab_enroll_failed",
+            "the Harness credential could not be stored",
+        );
+    }
+    Response::new(
+        id,
+        ResponseBody::CollabEnrolled {
+            actor: actor.clone(),
+        },
+    )
+}
+
+/// Resolve the acting identity for a credential-identified actor.
+///
+/// The owner is the actor the daemon bootstrapped. Every other enrolled actor
+/// is a Harness.
+fn bound_actor(
+    authority: &crate::collab::SessionAuthority,
+    actor: &emo_collab::ActorId,
+) -> crate::collab::BoundActor {
+    if authority.owner().as_ref() == Some(actor) {
+        crate::collab::BoundActor::Owner(actor.clone())
+    } else {
+        crate::collab::BoundActor::Harness(actor.clone())
+    }
+}
+
+/// The stable machine code for a collaboration failure.
+fn collab_error_code(error: &emo_collab::CollabError) -> &'static str {
+    error.code()
+}
+
+/// A fixed diagnostic for a collaboration failure.
+///
+/// The prose never echoes a body, a credential, or a path. It names the
+/// failure class only, so the response cannot carry message content.
+fn collab_error_message(error: &emo_collab::CollabError) -> &'static str {
+    match error {
+        emo_collab::CollabError::SessionNotFound => "the collaboration session is unknown",
+        emo_collab::CollabError::ActorNotEnrolled => "the actor is not enrolled",
+        emo_collab::CollabError::ActorRevoked => "the actor is revoked",
+        emo_collab::CollabError::VisibilityDenied => "the actor may not observe this session",
+        emo_collab::CollabError::InvalidTransition => "the operation is not valid in this state",
+        emo_collab::CollabError::RevisionConflict => "the session revision does not match",
+        emo_collab::CollabError::HandoffNotTarget => "the actor is not the handoff target",
+        emo_collab::CollabError::HandoffExpired => "the handoff has expired",
+        emo_collab::CollabError::HandoffNotFound => "the handoff is unknown",
+        emo_collab::CollabError::InputUnavailable => "the transient input is no longer available",
+        emo_collab::CollabError::ApprovalRequired => "an owner approval is required",
+        emo_collab::CollabError::ApprovalReplayed => "the owner approval was already consumed",
+        emo_collab::CollabError::ApprovalExpired => "the owner approval has expired",
+        emo_collab::CollabError::ApprovalBindingMismatch => {
+            "the owner approval does not bind this operation"
+        }
+        emo_collab::CollabError::SessionExpired => "the collaboration session has expired",
+        emo_collab::CollabError::DeliveryOutcomeUnknown => "the delivery outcome is unknown",
+        emo_collab::CollabError::DestinationMismatch => {
+            "the delivery destination does not match the session source"
+        }
+        emo_collab::CollabError::OperationIdReused => "the operation id was already used",
+        emo_collab::CollabError::UnsupportedContract => {
+            "the collaboration contract version is unsupported"
+        }
+        emo_collab::CollabError::InvalidInput(_) => "the collaboration request is invalid",
+        emo_collab::CollabError::Internal(_) => "the collaboration operation failed",
     }
 }
 
@@ -3343,6 +3961,8 @@ mod tests {
             store: Arc::new(tokio::sync::Mutex::new(
                 FactStore::open(paths.database()).unwrap(),
             )),
+            collab: Mutex::new(crate::collab::SessionAuthority::new()),
+            collab_credentials: std::path::PathBuf::from("collab"),
             started_unix_ms: 1,
             shutdown: Mutex::new(Some(shutdown_tx)),
         }
@@ -4113,38 +4733,53 @@ mod tests {
         mock.abort();
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn post_success_recording_failure_redacts_mastodon_message_id() {
-        static LOG_CAPTURE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    /// The captured daemon log lines.
+    ///
+    /// The daemon's log capture is a **process-wide** global subscriber, so
+    /// only one test may install it. Every test that asserts on a log line
+    /// shares this one capture and clears it before its own run.
+    static LOG_CAPTURE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-        #[derive(Clone, Copy)]
-        struct CaptureWriter;
+    #[derive(Clone, Copy)]
+    struct CaptureWriter;
 
-        impl std::io::Write for CaptureWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                LOG_CAPTURE.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
+    impl std::io::Write for CaptureWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            LOG_CAPTURE.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
         }
 
-        struct CaptureMakeWriter;
-
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureMakeWriter {
-            type Writer = CaptureWriter;
-
-            fn make_writer(&'a self) -> Self::Writer {
-                CaptureWriter
-            }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
+    }
 
+    struct CaptureMakeWriter;
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureMakeWriter {
+        type Writer = CaptureWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            CaptureWriter
+        }
+    }
+
+    /// The lock that serialises the tests that share the log capture.
+    ///
+    /// The capture is one process-wide buffer, so two tests that clear and
+    /// read it must not overlap. It is an **async** mutex because the tests
+    /// that hold it await inside the test body.
+    static LOG_CAPTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Install the process-wide log capture, once.
+    ///
+    /// The level is always `INFO`, so both the `info!` and the `warn!` log
+    /// sites are captured whichever test installs first.
+    fn install_log_capture() {
         static INSTALL_CAPTURE: std::sync::Once = std::sync::Once::new();
         INSTALL_CAPTURE.call_once(|| {
             let subscriber = tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::WARN)
+                .with_max_level(tracing::Level::INFO)
                 .without_time()
                 .with_ansi(false)
                 .with_writer(CaptureMakeWriter)
@@ -4152,6 +4787,12 @@ mod tests {
             tracing::subscriber::set_global_default(subscriber)
                 .expect("install the daemon log capture subscriber");
         });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn post_success_recording_failure_redacts_mastodon_message_id() {
+        let _capture_guard = LOG_CAPTURE_LOCK.lock().await;
+        install_log_capture();
         LOG_CAPTURE.lock().unwrap().clear();
 
         let temp = tempfile::tempdir().unwrap();
@@ -4209,6 +4850,135 @@ mod tests {
         assert!(!rendered.contains("mention:7:99"));
         assert!(!rendered.contains("mention:7"));
         assert!(!rendered.contains("fixture-body-canary"));
+    }
+
+    /// The WeChat Customer Service outbound log must redact the per-person
+    /// ref, exactly like the inbound log does.
+    ///
+    /// The ref is derived rather than raw, but it still identifies one person
+    /// within the deployment. Both outbound log sites are covered: the `info!`
+    /// line of a recorded send, and the `warn!` line of a send whose task fact
+    /// could not be recorded. They are separate sites with separate
+    /// `conversation_id` fields, so each needs its own assertion.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_outbound_log_redacts_the_wechat_kf_per_person_ref() {
+        let _capture_guard = LOG_CAPTURE_LOCK.lock().await;
+        install_log_capture();
+        LOG_CAPTURE.lock().unwrap().clear();
+
+        let per_person_ref =
+            "opaque_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let channel = FakeApprovalChannel::with_channel("wechat-kf");
+
+        // Case one: the send is recorded, so the `info!` line runs.
+        {
+            let shared =
+                shared_for_store_and_channel(FactStore::open_in_memory().unwrap(), channel.clone());
+            let request = Request {
+                protocol: emo_core::PROTOCOL_VERSION,
+                token: Zeroizing::new("synthetic-token".to_owned()),
+                id: 11,
+                command: Command::SendMessageConfirmed {
+                    channel: "wechat-kf".into(),
+                    conversation_id: per_person_ref.into(),
+                    body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
+                    approval_id: "synthetic-approval".into(),
+                    confirmation_code: "synthetic-code".into(),
+                },
+            };
+
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            drop(shutdown_tx);
+            let (out_tx, _out_rx) = mpsc::channel(1);
+            let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+            assert!(matches!(
+                outcome.response.as_ref().map(|response| &response.body),
+                Some(ResponseBody::Sent { .. })
+            ));
+            assert_eq!(channel.send_calls.load(AtomicOrdering::SeqCst), 1);
+        }
+
+        let captured = String::from_utf8(LOG_CAPTURE.lock().unwrap().clone()).unwrap();
+        let rendered = captured
+            .lines()
+            .filter(|line| line.contains("channel=wechat-kf"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("sent outbound message after explicit confirmation"),
+            "the outbound log line must be captured; captured {captured}"
+        );
+        assert!(
+            rendered.contains("conversation_id=<redacted>"),
+            "the outbound log must redact the per-person ref; captured {rendered}"
+        );
+        assert!(
+            !rendered.contains(per_person_ref),
+            "the outbound log must not carry the per-person ref; captured {rendered}"
+        );
+
+        // Case two: the recording fails, so the `warn!` line runs. It is a
+        // second, separate log site with its own `conversation_id` field, so
+        // it needs its own assertion.
+        LOG_CAPTURE.lock().unwrap().clear();
+        let temp = tempfile::tempdir().unwrap();
+        let database = temp.path().join("facts.sqlite3");
+        FactStore::open(&database).unwrap();
+        let store = FactStore::open_read_only(&database).unwrap();
+        let failing_channel = FakeApprovalChannel::with_channel("wechat-kf");
+        let shared = shared_for_store_and_channel(store, failing_channel.clone());
+        let trigger = rusqlite::Connection::open(&database).unwrap();
+        trigger
+            .execute_batch(
+                "CREATE TRIGGER fail_outbound_sent
+                 BEFORE INSERT ON task_facts
+                 WHEN NEW.direction = 'outbound' AND NEW.status = 'sent'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'fixture fact-store failure');
+                 END;",
+            )
+            .unwrap();
+        drop(trigger);
+
+        let request = Request {
+            protocol: emo_core::PROTOCOL_VERSION,
+            token: Zeroizing::new("synthetic-token".to_owned()),
+            id: 12,
+            command: Command::SendMessageConfirmed {
+                channel: "wechat-kf".into(),
+                conversation_id: per_person_ref.into(),
+                body_base64: Zeroizing::new(BASE64.encode(b"synthetic body")),
+                approval_id: "synthetic-approval".into(),
+                confirmation_code: "synthetic-code".into(),
+            },
+        };
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        drop(shutdown_tx);
+        let (out_tx, _out_rx) = mpsc::channel(1);
+        let outcome = dispatch(Arc::clone(&shared), request, shutdown_rx, out_tx).await;
+        assert!(matches!(
+            outcome.response.as_ref().map(|response| &response.body),
+            Some(ResponseBody::SentButRecordingFailed { .. })
+        ));
+
+        let captured = String::from_utf8(LOG_CAPTURE.lock().unwrap().clone()).unwrap();
+        let rendered = captured
+            .lines()
+            .filter(|line| line.contains("channel=wechat-kf"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("task fact recording failed"),
+            "the recording-failure log line must be captured; captured {captured}"
+        );
+        assert!(
+            rendered.contains("conversation_id=<redacted>"),
+            "the recording-failure log must redact the per-person ref; captured {rendered}"
+        );
+        assert!(
+            !rendered.contains(per_person_ref),
+            "the recording-failure log must not carry the per-person ref; captured {rendered}"
+        );
     }
 
     #[tokio::test]
@@ -4533,6 +5303,8 @@ mod tests {
             store: Arc::new(tokio::sync::Mutex::new(
                 FactStore::open_in_memory().unwrap(),
             )),
+            collab: Mutex::new(crate::collab::SessionAuthority::new()),
+            collab_credentials: std::path::PathBuf::from("collab"),
             started_unix_ms: 0,
             shutdown: Mutex::new(Some(shutdown_tx.clone())),
         });
@@ -4957,6 +5729,8 @@ mod tests {
             budget: Mutex::new(BudgetTracker::default()),
             email_send_lock: tokio::sync::Mutex::new(()),
             store: Arc::new(tokio::sync::Mutex::new(store)),
+            collab: Mutex::new(crate::collab::SessionAuthority::new()),
+            collab_credentials: std::path::PathBuf::from("collab"),
             started_unix_ms: 0,
             shutdown: Mutex::new(Some(shutdown_tx)),
         })
@@ -5051,6 +5825,8 @@ mod tests {
             store: Arc::new(tokio::sync::Mutex::new(
                 FactStore::open_in_memory().unwrap(),
             )),
+            collab: Mutex::new(crate::collab::SessionAuthority::new()),
+            collab_credentials: std::path::PathBuf::from("collab"),
             started_unix_ms: 0,
             shutdown: Mutex::new(Some(shutdown_tx)),
         })

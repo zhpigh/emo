@@ -182,6 +182,62 @@ command_enum! {
         } => "wechat_login_status",
         /// Owner-only: revoke and zeroize the in-memory WeChat iLink session.
         WechatLogout => "wechat_logout",
+        /// Run one Stage 2 collaboration operation against the daemon-hosted
+        /// session authority.
+        ///
+        /// The `actor` inside `request` is transport only. The daemon binds the
+        /// acting identity to the `credential` the client presented on this
+        /// connection, and refuses a request whose transport actor names a
+        /// different actor.
+        Collab {
+            credential: SecretString,
+            request: emo_collab::CollabRequest,
+        } => "collab",
+        /// Read the metadata of the collaboration sessions the bound actor may
+        /// observe.
+        CollabSessions {
+            credential: SecretString,
+        } => "collab_sessions",
+        /// Store one transient collaboration payload.
+        ///
+        /// The body is carried as base64 and lives only in the daemon's
+        /// bounded memory. It is never written to the store, never logged,
+        /// and never serialized into a session fact.
+        CollabPutPayload {
+            credential: SecretString,
+            payload_id: emo_collab::PayloadId,
+            body_base64: zeroize::Zeroizing<String>,
+        } => "collab_put_payload",
+        /// Bind one inbound channel message body to a session as its transient
+        /// source body.
+        ///
+        /// The body is named by reference only: the daemon reads it from its
+        /// own inbound ring, so no content crosses the socket. Only the owner
+        /// may bind a source body.
+        CollabAttachSource {
+            credential: SecretString,
+            session_id: emo_collab::SessionId,
+            source: emo_collab::SourceRef,
+        } => "collab_attach_source",
+        /// Send one approved collaboration delivery.
+        ///
+        /// The owner approves the delivery first, then consumes the approval,
+        /// then sends. This command performs the send only for a delivery whose
+        /// approval was already consumed, and it reuses the daemon's own
+        /// destination resolution and allowlist judgement.
+        CollabSend {
+            credential: SecretString,
+            session_id: emo_collab::SessionId,
+            delivery_id: emo_collab::DeliveryId,
+        } => "collab_send",
+        /// Owner-only: enroll a local Harness actor and bind a credential to
+        /// it. The credential itself never crosses IPC; the daemon writes it
+        /// to a private file in the run directory.
+        CollabEnroll {
+            credential: SecretString,
+            adapter_id: String,
+            actor: emo_collab::ActorId,
+        } => "collab_enroll",
     }
 }
 
@@ -207,6 +263,7 @@ impl Command {
                 | Self::PrepareSend { .. }
                 | Self::SendMessageConfirmed { .. }
                 | Self::PrepareLineSend { .. }
+                | Self::CollabPutPayload { .. }
         )
     }
 }
@@ -341,6 +398,36 @@ pub enum ResponseBody {
     },
     /// The in-memory session was revoked and zeroized.
     LoggedOut,
+    /// The result of one collaboration operation, filtered for the bound
+    /// actor's visibility.
+    Collab {
+        result: emo_collab::CollabResult,
+    },
+    /// The metadata of every collaboration session the bound actor may
+    /// observe.
+    CollabSessions {
+        sessions: Vec<emo_collab::SessionFacts>,
+    },
+    /// A Harness actor was enrolled and bound to a credential. The credential
+    /// itself never crosses IPC.
+    CollabEnrolled {
+        actor: emo_collab::ActorId,
+    },
+    /// One transient collaboration payload was stored in daemon memory. No
+    /// body content is returned.
+    CollabPayloadStored {
+        payload_id: emo_collab::PayloadId,
+    },
+    /// One session's source body was bound from the daemon's inbound ring.
+    /// No body content is returned.
+    CollabSourceAttached {
+        session_id: emo_collab::SessionId,
+    },
+    /// One collaboration delivery was sent. The response carries the metadata
+    /// of the delivery, never the body that was sent.
+    CollabDelivered {
+        status: emo_collab::DeliveryStatus,
+    },
     Error {
         code: String,
         message: String,
@@ -381,6 +468,12 @@ impl std::fmt::Debug for ResponseBody {
             Self::LoginStarted { .. } => "login_started",
             Self::LoginStatus { .. } => "login_status",
             Self::LoggedOut => "logged_out",
+            Self::Collab { .. } => "collab",
+            Self::CollabSessions { .. } => "collab_sessions",
+            Self::CollabEnrolled { .. } => "collab_enrolled",
+            Self::CollabPayloadStored { .. } => "collab_payload_stored",
+            Self::CollabSourceAttached { .. } => "collab_source_attached",
+            Self::CollabDelivered { .. } => "collab_delivered",
             Self::Error { .. } => "error",
         };
         f.debug_tuple("ResponseBody").field(&kind).finish()
@@ -514,6 +607,45 @@ mod tests {
                 verify_code: Some(SecretString::from("123456")),
             },
             Command::WechatLogout,
+            Command::Collab {
+                credential: SecretString::from("synthetic-credential"),
+                request: emo_collab::CollabRequest {
+                    contract: emo_collab::COLLAB_CONTRACT_VERSION,
+                    operation_id: emo_collab::OperationId::new("synthetic-operation").unwrap(),
+                    actor: emo_collab::ActorId::new("synthetic-actor").unwrap(),
+                    expected_revision: None,
+                    operation: emo_collab::CollabOperation::CancelSession {
+                        session_id: emo_collab::SessionId::new("synthetic-session").unwrap(),
+                    },
+                },
+            },
+            Command::CollabSessions {
+                credential: SecretString::from("synthetic-credential"),
+            },
+            Command::CollabPutPayload {
+                credential: SecretString::from("synthetic-credential"),
+                payload_id: emo_collab::PayloadId::new("synthetic-payload").unwrap(),
+                body_base64: Zeroizing::new(String::new()),
+            },
+            Command::CollabAttachSource {
+                credential: SecretString::from("synthetic-credential"),
+                session_id: emo_collab::SessionId::new("synthetic-session").unwrap(),
+                source: emo_collab::SourceRef::new(
+                    "synthetic-channel",
+                    "synthetic-conversation",
+                    "synthetic-message",
+                ),
+            },
+            Command::CollabSend {
+                credential: SecretString::from("synthetic-credential"),
+                session_id: emo_collab::SessionId::new("synthetic-session").unwrap(),
+                delivery_id: emo_collab::DeliveryId::new("synthetic-delivery").unwrap(),
+            },
+            Command::CollabEnroll {
+                credential: SecretString::from("synthetic-credential"),
+                adapter_id: "synthetic-adapter".into(),
+                actor: emo_collab::ActorId::new("synthetic-actor").unwrap(),
+            },
         ]
     }
 

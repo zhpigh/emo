@@ -1,4 +1,4 @@
-# ADR 0011: Offline email provider discovery contracts
+# ADR 0019: Offline email provider discovery contracts
 
 - Status: Accepted
 - Date: 2026-12-05

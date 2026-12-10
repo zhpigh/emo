@@ -38,7 +38,7 @@ The explicit CLI command or MCP tool call is the send-confirmation boundary.
 
 `emo-api` owns the stable CLI envelope, operation names, error codes, request-id
 generation, and CLI exit-code mapping. See
-[ADR 0011](../adr/0011-shared-access-layer.md) for the complete contract.
+[ADR 0018](../adr/0018-shared-access-layer.md) for the complete contract.
 
 The envelope is emitted by the CLI adapter, not by MCP. MCP returns tool result
 JSON and uses the same `error_code` values inside structured tool errors, so a
@@ -67,7 +67,7 @@ channel credentials or network.
 ## Stage 2 collaboration contract
 
 The Stage 2 P0 slice adds the local collaboration contract. The normative
-decision is [ADR 0004](../adr/0004-unified-collaboration-contract.md). This
+decision is [ADR 0017](../adr/0017-unified-collaboration-contract.md). This
 page describes the code.
 
 ### Types
@@ -82,6 +82,8 @@ page describes the code.
 - `HandoffState`: `proposed`, `accepted`, `returned`, `declined`, `expired`,
   `cancelled`.
 - `DeliveryState`: `proposed`, `approved`, `sent`, `rejected`, `unknown`.
+  `approved` means the owner granted the approval; the owner must also
+  *consume* it before the delivery may be sent.
 - `SessionFacts`, `HandoffFacts`, `DeliveryStatus`, `ApprovalGrant`: the
   complete metadata allowlist. There is no goal, title, summary, transcript,
   prompt, result, body, filename, mention, or raw event field.
@@ -95,18 +97,49 @@ page describes the code.
 newline JSON IPC protocol; it does not change that protocol, the channel
 envelopes, `MessageView`, or any published CLI or MCP behavior.
 
+### Where the contract lives
+
+The contract types and the deterministic reference model live in the
+`emo-collab` crate, which depends on neither `emo-api` nor `emo-daemon`.
+`emo-api` re-exports the whole contract, so `emo_api::SessionFacts`,
+`emo_api::session::CollabAuthority`, and every other path keep working.
+
+The crate split is what lets the daemon host the runtime authority. The
+dependency direction is fixed: `emo-api` depends on `emo-daemon` for the local
+IPC client, so the authority cannot live in `emo-api` without a cycle, and it
+cannot live in `emo-daemon` either, because `emo-daemon` would then have to
+depend on `emo-api`.
+
 ### Reference model
 
-`emo_api::session::CollabAuthority` is a pure, offline reference
+`emo_collab::session::CollabAuthority` is a pure, offline reference
 implementation of the transition table, the visibility rules, the
 compare-and-swap revision check, the single-use owner approval, the TTL
 bounds, and the restart semantics. It performs no I/O, holds no channel, and
 persists nothing. It exists so the semantics can be tested deterministically
 with a caller-supplied clock, without credentials or network access.
 
-The resident daemon remains the only runtime authority. The daemon must bind
-the calling actor to the authenticated local connection; the actor in a
-`CollabRequest` is a transport field, never an identity proof.
+The resident daemon remains the only runtime authority. The daemon binds the
+calling actor to the authenticated local connection; the actor in a
+`CollabRequest` is a transport field, never an identity proof. See
+[the daemon's collaboration session section](emo-daemon.md#stage-2-collaboration-sessions)
+for the runtime wiring.
+
+### Client calls
+
+`Application` exposes the typed collaboration calls:
+
+| Method | Result |
+| --- | --- |
+| `collab` | The result of one collaboration operation |
+| `collab_sessions` | The metadata of the sessions the credential-identified actor may observe |
+| `collab_put_payload` | Stores one transient payload in daemon memory |
+| `collab_attach_source` | Binds one inbound channel message body to a session |
+| `collab_send` | Sends one delivery whose owner approval was consumed |
+
+Every one of them takes the actor's credential as its argument. The credential
+identifies the acting actor to the daemon; it is never derived from the
+request body.
 
 ### Failure semantics
 
@@ -122,6 +155,8 @@ the calling actor to the authenticated local connection; the actor in a
 | Handoff outlived its TTL | `handoff_expired` |
 | Transient body or payload is gone | `input_unavailable` |
 | Owner approval is missing | `approval_required` |
+| Owner approval was granted but not consumed | `approval_required` |
+| Owner approval already authorized a send | `approval_replayed` |
 | Owner approval was already consumed | `approval_replayed` |
 | Owner approval outlived its TTL | `approval_expired` |
 | Owner approval is bound to a different body | `approval_binding_mismatch` |
@@ -150,12 +185,15 @@ authorized for persistence survives. The next body read returns
 
 ## Tests
 
-- `tests/collaboration_contract.rs` covers the metadata allowlist, visibility,
-  unauthorized reads, unauthorized sends, destination changes, approval
-  replay and expiry, actor revocation, revision conflicts, terminal-state
-  invalidation, returned-result reads, and restart and TTL failures.
-- `tests/collaboration_canary.rs` proves a collaboration body never reaches a
-  written artifact and that the written facts carry references and digests
-  only.
+- `crates/emo-collab/tests/collaboration_contract.rs` covers the metadata
+  allowlist, visibility, unauthorized reads, unauthorized sends, destination
+  changes, approval replay and expiry, actor revocation, revision conflicts,
+  terminal-state invalidation, returned-result reads, and restart and TTL
+  failures.
+- `crates/emo-collab/tests/collaboration_canary.rs` proves a collaboration
+  body never reaches a written artifact and that the written facts carry
+  references and digests only.
+- `crates/emo-daemon/tests/collab_e2e.rs` drives the same contract over the
+  real IPC socket, against a real daemon and a real channel.
 - `crates/emo-store/tests/architecture.rs` fails if a collaboration metadata
   struct gains a body-carrying field.
