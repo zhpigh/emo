@@ -2,34 +2,33 @@
 //!
 //! Predefined Edit items (`Undo`, `Redo`, `Cut`, `Copy`, `Paste`, `Select All`)
 //! route directly through AppKit's responder chain so WKWebView shortcuts work
-//! natively. `Quit` (Cmd+Q) and `Close Window` (Cmd+W) use explicit menu items
-//! dispatched into the `tao` event loop so the child `emo ui` process is always
-//! terminated cleanly before exit.
+//! natively. `Quit` (Cmd+Q) and `Close Window` (Cmd+W) use explicit menu IDs
+//! handled by the unified `MenuEvent` dispatcher in `main.rs` so `Cmd+W` hides
+//! to tray (or exits in smoke mode) while `Cmd+Q` always terminates the child
+//! `emo ui` process cleanly before exit.
 
-use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{AboutMetadata, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
-use tao::event_loop::EventLoopProxy;
+use tray_icon::menu::accelerator::{Accelerator, Code, Modifiers};
+use tray_icon::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::UserEvent;
+use crate::tray::{APP_MENU_CLOSE_ID, APP_MENU_QUIT_ID};
 
 pub struct MacMenu {
     _menu: Menu,
 }
 
-pub fn install_macos_menu(proxy: EventLoopProxy<UserEvent>) -> Result<MacMenu, String> {
-    let quit_item = MenuItem::new(
+pub fn install_macos_menu() -> Result<MacMenu, String> {
+    let quit_item = MenuItem::with_id(
+        APP_MENU_QUIT_ID,
         "Quit emo",
         true,
         Some(Accelerator::new(Some(Modifiers::META), Code::KeyQ)),
     );
-    let close_item = MenuItem::new(
+    let close_item = MenuItem::with_id(
+        APP_MENU_CLOSE_ID,
         "Close Window",
         true,
         Some(Accelerator::new(Some(Modifiers::META), Code::KeyW)),
     );
-
-    let quit_id: MenuId = quit_item.id().clone();
-    let close_id: MenuId = close_item.id().clone();
 
     let about_meta = AboutMetadata {
         name: Some("emo".to_string()),
@@ -87,12 +86,6 @@ pub fn install_macos_menu(proxy: EventLoopProxy<UserEvent>) -> Result<MacMenu, S
         .map_err(|e| format!("failed to construct macOS menu bar: {e}"))?;
 
     menu.init_for_nsapp();
-
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-        if event.id == quit_id || event.id == close_id {
-            let _ = proxy.send_event(UserEvent::Shutdown);
-        }
-    }));
 
     Ok(MacMenu { _menu: menu })
 }

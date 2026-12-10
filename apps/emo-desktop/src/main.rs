@@ -8,6 +8,7 @@ mod lifecycle;
 mod menu;
 mod overlay;
 mod security;
+mod tray;
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -15,9 +16,11 @@ use std::thread;
 use std::time::Duration;
 
 use tao::dpi::LogicalSize;
-use tao::event::{Event, WindowEvent};
+use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::WindowBuilder;
+use tao::window::{Window, WindowBuilder};
+use tray_icon::TrayIconEvent;
+use tray_icon::menu::MenuEvent;
 use wry::{NewWindowResponse, WebViewBuilder};
 
 use crate::cli::{CliAction, LaunchOptions, parse_args, usage_text};
@@ -31,12 +34,18 @@ use crate::security::{
     AllowedOrigin, NavigationDecision, classify_navigation, open_external_url,
     parse_loopback_origin,
 };
+use crate::tray::{
+    MenuAction, TrayAction, TrayHandle, TrayWindowState, WindowCommand, classify_menu_id,
+    classify_tray_event, install_tray_icon, should_hide_on_close,
+};
 
 const OVERLAY_DISMISS_BUFFER_MS: u64 = 80;
 
 #[derive(Debug, Clone)]
 pub enum UserEvent {
     Shutdown,
+    ToggleWindow,
+    CloseWindow,
     FlashRect(FlashRequest),
     ClearOverlay(u64),
 }
@@ -46,6 +55,39 @@ fn shutdown_child(shared: &Arc<Mutex<Option<UiChildGuard>>>) {
         && let Some(mut guard) = slot.take()
     {
         guard.terminate();
+    }
+}
+
+fn apply_window_command(
+    command: WindowCommand,
+    window: &Window,
+    active_overlay: &mut Option<ActiveOverlay>,
+    tray_handle: &mut Option<TrayHandle>,
+    loop_child: &Arc<Mutex<Option<UiChildGuard>>>,
+    control_flow: &mut ControlFlow,
+) {
+    match command {
+        WindowCommand::ShowAndFocus => {
+            if window.is_minimized() {
+                window.set_minimized(false);
+            }
+            window.set_visible(true);
+            window.set_focus();
+        }
+        WindowCommand::HideToTray => {
+            if let Some(ov) = active_overlay.take() {
+                ov.dismiss();
+            }
+            window.set_visible(false);
+        }
+        WindowCommand::Quit => {
+            if let Some(ov) = active_overlay.take() {
+                ov.dismiss();
+            }
+            tray_handle.take();
+            shutdown_child(loop_child);
+            *control_flow = ControlFlow::Exit;
+        }
     }
 }
 
@@ -166,7 +208,37 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
     }
 
     #[cfg(target_os = "macos")]
-    let _mac_menu = menu::install_macos_menu(proxy.clone())?;
+    let _mac_menu = menu::install_macos_menu()?;
+
+    // Single unified MenuEvent handler covering both the macOS app menu and
+    // the cross-platform system tray context menu.
+    {
+        let menu_proxy = proxy.clone();
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            match classify_menu_id(event.id.as_ref()) {
+                Some(MenuAction::ToggleWindow) => {
+                    let _ = menu_proxy.send_event(UserEvent::ToggleWindow);
+                }
+                Some(MenuAction::CloseWindow) => {
+                    let _ = menu_proxy.send_event(UserEvent::CloseWindow);
+                }
+                Some(MenuAction::Quit) => {
+                    let _ = menu_proxy.send_event(UserEvent::Shutdown);
+                }
+                None => {}
+            }
+        }));
+    }
+
+    // Forward left-clicks on the system tray / menu bar icon to toggle the window.
+    {
+        let tray_proxy = proxy.clone();
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if matches!(classify_tray_event(&event), Some(TrayAction::ToggleWindow)) {
+                let _ = tray_proxy.send_event(UserEvent::ToggleWindow);
+            }
+        }));
+    }
 
     let (min_w, min_h) = opts.effective_min_size();
     let window_builder = WindowBuilder::new()
@@ -278,9 +350,14 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
     let loop_proxy = proxy.clone();
     let mut active_overlay: Option<ActiveOverlay> = None;
     let mut overlay_gen: u64 = 0;
+    let mut tray_handle: Option<TrayHandle> = None;
+    let mut window_state = TrayWindowState::new(should_hide_on_close(
+        cfg!(target_os = "macos"),
+        opts.smoke_exit_ms,
+    ));
 
     event_loop.run(move |event, target, control_flow| {
-        // Keep window, webview, and macOS menu alive for the duration of the loop.
+        // Keep window, webview, tray handle, and macOS menu alive for the loop duration.
         let _keep_window = &window;
         let _keep_webview = &_webview;
         #[cfg(target_os = "macos")]
@@ -289,16 +366,59 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
         *control_flow = ControlFlow::Wait;
 
         match event {
+            Event::NewEvents(StartCause::Init) if tray_handle.is_none() => {
+                match install_tray_icon() {
+                    Ok(handle) => tray_handle = Some(handle),
+                    Err(err) => eprintln!("warning: {err}"),
+                }
+            }
             Event::WindowEvent {
                 window_id,
                 event: WindowEvent::CloseRequested,
                 ..
             } if window_id == main_window_id => {
-                if let Some(ov) = active_overlay.take() {
-                    ov.dismiss();
-                }
-                shutdown_child(&loop_child);
-                *control_flow = ControlFlow::Exit;
+                let cmd = window_state.on_window_close_requested();
+                apply_window_command(
+                    cmd,
+                    &window,
+                    &mut active_overlay,
+                    &mut tray_handle,
+                    &loop_child,
+                    control_flow,
+                );
+            }
+            Event::Reopen { .. } => {
+                let cmd = window_state.on_show_window();
+                apply_window_command(
+                    cmd,
+                    &window,
+                    &mut active_overlay,
+                    &mut tray_handle,
+                    &loop_child,
+                    control_flow,
+                );
+            }
+            Event::UserEvent(UserEvent::ToggleWindow) => {
+                let cmd = window_state.on_toggle_window(window.is_visible(), window.is_minimized());
+                apply_window_command(
+                    cmd,
+                    &window,
+                    &mut active_overlay,
+                    &mut tray_handle,
+                    &loop_child,
+                    control_flow,
+                );
+            }
+            Event::UserEvent(UserEvent::CloseWindow) => {
+                let cmd = window_state.on_close_shortcut();
+                apply_window_command(
+                    cmd,
+                    &window,
+                    &mut active_overlay,
+                    &mut tray_handle,
+                    &loop_child,
+                    control_flow,
+                );
             }
             Event::UserEvent(UserEvent::FlashRect(req)) => {
                 if let Some(prev) = active_overlay.take() {
@@ -326,16 +446,21 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
                 }
             }
             Event::UserEvent(UserEvent::Shutdown) => {
-                if let Some(ov) = active_overlay.take() {
-                    ov.dismiss();
-                }
-                shutdown_child(&loop_child);
-                *control_flow = ControlFlow::Exit;
+                let cmd = window_state.on_quit_requested();
+                apply_window_command(
+                    cmd,
+                    &window,
+                    &mut active_overlay,
+                    &mut tray_handle,
+                    &loop_child,
+                    control_flow,
+                );
             }
             Event::LoopDestroyed => {
                 if let Some(ov) = active_overlay.take() {
                     ov.dismiss();
                 }
+                tray_handle.take();
                 shutdown_child(&loop_child);
             }
             _ => {}
