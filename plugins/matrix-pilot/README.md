@@ -46,6 +46,27 @@ instead of leaving the pilot uninstallable. The same file pins the
 `Cargo.lock` versions of `emo-core` and `emo-plugin-host` to the workspace
 version, which is what keeps the `--locked` builds above working.
 
+Two details a plugin author copying this pattern should know:
+
+- The core version comes from the root workspace's
+  `[workspace.package] version`, not from the plugin's own
+  `CARGO_PKG_VERSION`: the latter names the plugin package, not the core it
+  has to be compatible with. Reading the wrong one is exactly how a
+  mismatched range hides behind a test that hardcodes a literal.
+- The helper resolves that root manifest as `plugins/<name>/../../Cargo.toml`,
+  relative to this package's own directory. The pilot therefore has to stay
+  two levels under the repository root. Copying the package out of the
+  repository does not silently misreport a version: the `../../crates/...`
+  path dependencies fail to resolve first, so the build stops before any
+  test runs.
+
+Reading the workspace manifest needs a TOML parser, so the tests take a
+`toml_edit` dev-dependency. It is a dev-dependency only: it is not linked
+into the plugin binary and never reaches a packaged artifact. It pulls in
+seven new lockfile entries — `toml_edit`, `indexmap`, `equivalent`,
+`hashbrown`, `toml_datetime`, `toml_write` and `winnow` — which is the
+observable dependency cost of this test pattern for a plugin author.
+
 ## Package and test without touching the host
 
 Run these commands from the repository root. The standalone manifest keeps the
