@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "0.2.0",
+  "description": "emo HarmonyOS NEXT entry ability linking libemo_mobile_napi.so -> libemo_mobile_core.so",
+  "main": "",
+  "author": "emo",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "libemo_mobile_napi.so": "file:./src/main/cpp/types/libemo_mobile_napi"
+  }
+}
