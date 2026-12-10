@@ -107,10 +107,12 @@ pub fn read_process_rss_kb(pid: u32) -> Option<u64> {
     {
         if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
             for line in status.lines() {
-                if let Some(rest) = line.strip_prefix("VmRSS:") {
-                    if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse().ok()) {
-                        return Some(kb);
-                    }
+                if let Some(kb) = line
+                    .strip_prefix("VmRSS:")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|s| s.parse().ok())
+                {
+                    return Some(kb);
                 }
             }
         }
