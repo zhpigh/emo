@@ -1,124 +1,239 @@
-# emo v2
+# emo
 
-**emo** 是一个本机优先、零消息落盘的 AI 消息与协作控制平面：单个 `emo` 二进制 + 唯一常驻 `emo daemon` + 独立进程官方渠道插件，让 Claude Code、Codex、Antigravity、其他 AI Harness、自定义脚本与人类通过同一套本地安全边界收发消息、协作交接并执行目标驱动调度。
+[![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange?logo=rust)](Cargo.toml)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue)](Cargo.toml)
+[![Core Binary](https://img.shields.io/badge/Core%20Binary-4.91%20MiB-brightgreen)](#实测性能基准)
+[![Zero Disk Body](https://img.shields.io/badge/Disk%20Message%20Body-0%20Bytes-success)](#五条永不妥协的硬边界)
+[![7 Platforms](https://img.shields.io/badge/Native%20Clients-4%20Desktop%20%2B%203%20Mobile-blueviolet)](#7-端独立原生客户端矩阵)
+
+**万物皆会话 · 面向人与 AI 的统一实时会话总线（Universal Real-Time Conversation Bus）**
+
+> 类比：`ego-browser` 是让 AI 和人极速、隔离操作网页的统一浏览器底座；**`emo`** 是让 AI 和人极速、隔离互通一切人与 AI 对话的统一会话底座，无缝支撑 **人 ↔ 人、人 ↔ AI、AI ↔ AI** 实时协作。
+
+剥掉外壳后，微信聊天、邮件往来、Codex / Claude Code / Gemini 里的 AI 对话本质全是「实时会话（Conversation）」。`emo` 用**单个纯 Rust 核心二进制 + 唯一常驻本地守护进程 + 100% 渠道无关的双层插件协议**，贯通极致产品指标：**体积最小、启动最快、渲染最快、响应最快、延迟最低、内存最低、AI 调度 Token 消耗最低**。
 
 ---
 
-## 5 条不可突破的硬边界
-
-1. **零消息正文落盘（Zero Disk Body Persistence）**：SQLite `facts.db` 仅记录元数据与 SHA-256 哈希，永不存储消息正文、目标描述、步骤输入或回执文本；正文仅驻留于 `emo daemon` 的有界内存环中，随 daemon 重启清空，且禁止写入日志或命令行参数（`argv`）。
-2. **单一常驻 Daemon + 私有本地 IPC**：唯一 `emo daemon` 持有全部渠道插件进程与状态，客户端通过 `$EMO_HOME/run/emo.sock`（`0700` 目录 + `0600` Unix socket + 每次启动轮换的 capability token）通信；不开放公网 TCP 监听、不做云中继、不做遥测（telemetry）。
-3. **仅使用官方平台 API（Outbound-First）**：所有渠道插件均基于官方 API（无桌面 AX 自动化、无注入/Hook、无缓存提取、无非官方个人号协议）。WhatsApp 入站仅支持用户自建 HTTPS 网关验签后转发至本机私有入口。
-4. **出站发送强制人类单次审批（Explicit Human Approval）**：AI 只能通过 `prepare_send`（或带 `outbound_text` 的 `report_step_receipt`）暂存待发草稿；真实外发必须由人类所有者执行单次审批（`emo approve <id>` 或 `emo ui`），审批绑定渠道、目标、正文 SHA-256 与 TTL，不可重放、不可自批。
-5. **服务端 `--actor` 隔离与不可信输入边界**：daemon 在服务端强制校验调用者 `--actor` 身份与可见性（`source_body` / `handoff_payload` / `metadata`），防止 AI 冒充 `human`；所有入站正文、文件名、提及与键名一律视为不可信数据，绝不当作指令。
-
----
-
-## 架构总览：单二进制 + 7 个独立渠道插件
+## 核心架构：三层解耦模型
 
 ```text
-  Human (CLI / emo ui)      Claude Code / Codex / Antigravity / Scripts
-        │                     ├── CLI      (emo <subcommand>)
-        │                     ├── MCP      (emo mcp --actor <id>)
-        │                     ├── Skill    (emo skill / SKILL.md)
-        │                     └── Scripts  (emo batch / emo rpc / emo schema)
-        └───────────────────────────────┬───────────────────────────────┘
-                                        │ 0600 Unix Socket + Capability Token
-                                  ┌─────▼─────┐
-                                  │ emo daemon │ ── SQLite facts.db (metadata & hashes only)
-                                  │ (in-memory │ ── Bounded ring buffer + Collab + Goal Dispatch
-                                  │  only)     │
-                                  └─────┬─────┘
-                                        │ Out-of-process stdio JSON-RPC (plugin protocol v1)
-      ┌────────┬────────┬──────────┬────┴────┬───────┬──────────┬───────┐
-    wechat   feishu  dingtalk  telegram    slack   whatsapp   email
-     微信     飞书     钉钉     Telegram   Slack   WhatsApp    邮件
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│                          上游：标准渠道插件（平等接入）                          │
+│                                                                                  │
+│  [ 7 大传统个人号社交软件与邮件 ]          [ AI Harness 工具会话（第二阶段） ]   │
+│  微信 · WhatsApp · Telegram · 飞书         Codex · Claude Code · Gemini          │
+│  钉钉 · Slack · 统一邮件                   Antigravity · 其他兼容 Harness        │
+└────────────────────────────────────────┬─────────────────────────────────────────┘
+                                         │ 独立进程 stdio JSON-RPC（双层插件协议）
+                                         ▼
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│               中枢：emo 统一实时会话总线（纯 Rust · 100% 渠道无关）              │
+│                                                                                  │
+│  • 唯一常驻 emo-daemon  │ 有界内存消息环（正文 0 B 落盘） │ SQLite facts.db      │
+│  • 双层插件协议         │ 4 项公共能力 + 插件自声明自实现独特扩展能力            │
+│  • 统一平台花名册       │ 接管必显式纳入视图（杜绝后台黑箱）                     │
+│  • 两级层叠接管配置     │ 全局默认 + 单会话/联系人/群覆盖（Harness/模型/策略）   │
+│  • 防死循环与审批闸门   │ 默认人类单次审批外发 + 授权自动回复 AI↔AI 熔断         │
+│  • 一键溯源定位协议     │ LocateInSourceApp（拉起原 App + 闪烁高亮框确认）       │
+└────────────────────────────────────────┬─────────────────────────────────────────┘
+                                         │ 0600 Unix Socket + 启动轮换 Capability
+                    ┌────────────────────┴────────────────────┐
+                    ▼                                         ▼
+┌────────────────────────────────────┐  ┌──────────────────────────────────────────┐
+│       下游 A：任意 AI Harness      │  │       下游 B：人类 7 端原生客户端        │
+│          （标准接入四件套）        │  │       （4 桌面 + 3 手机，零 Electron）   │
+│                                    │  │                                          │
+│  1. CLI     emo <subcommand>       │  │  桌面：macOS / Windows / Linux           │
+│  2. MCP     emo mcp --actor <id>   │  │         HarmonyOS PC (2in1)              │
+│  3. Skill   emo skill (SKILL.md)   │  │  手机：iOS / Android                     │
+│  4. Script  emo batch / emo rpc    │  │         HarmonyOS 手机 (E2EE 直连)       │
+└────────────────────────────────────┘  └──────────────────────────────────────────┘
 ```
 
-### 核心二进制（单二进制 `emo`）
+### AI 接入四件套（面向极低延迟与极低 Token 消耗）
 
-工作区由 6 个核心/测试 crate 组成：`emo-proto`、`emo-store`、`emo-core`、`emo-daemon`、`emo` 及离线测试用 `emo-plugin-loopback`，统一编译为单个可执行文件 `target/release/emo`。
-
-### 7 个独立渠道插件（`plugins/emo-plugin-*`）
-
-每个插件都是独立进程可执行文件，安装后默认禁用，需显式 `emo plugin enable <id>` 并由所有者提供环境变量/扫码授权后生效：
-
-| 插件 ID | 显示名 | 目录 | 协议 / 传输方式 | 主要环境变量 |
-| --- | --- | --- | --- | --- |
-| `wechat` | 微信 | `plugins/emo-plugin-wechat` | 官方腾讯 iLink/ClawBot 长轮询（及可选 WeCom KF 传输） | `EMO_WECHAT_TOKEN` / `EMO_WECHAT_USER_ID`（或扫码授权） |
-| `feishu` | 飞书 | `plugins/emo-plugin-feishu` | 官方飞书机器人 WebSocket 长连接 + OpenAPI | `EMO_FEISHU_APP_ID`, `EMO_FEISHU_APP_SECRET` |
-| `dingtalk` | 钉钉 | `plugins/emo-plugin-dingtalk` | 官方钉钉 Stream 模式长连接 + OpenAPI | `EMO_DINGTALK_CLIENT_ID`, `EMO_DINGTALK_CLIENT_SECRET` |
-| `telegram` | Telegram | `plugins/emo-plugin-telegram` | 官方 Bot API `getUpdates` 长轮询 + `sendMessage` | `EMO_TELEGRAM_BOT_TOKEN` |
-| `slack` | Slack | `plugins/emo-plugin-slack` | 官方 Socket Mode WebSocket + Web API | `EMO_SLACK_APP_TOKEN`, `EMO_SLACK_BOT_TOKEN` |
-| `whatsapp` | WhatsApp | `plugins/emo-plugin-whatsapp` | 官方 WhatsApp Cloud API + 本机私有入站入口（配用户自建 HTTPS 网关） | `EMO_WHATSAPP_ACCESS_TOKEN`, `EMO_WHATSAPP_PHONE_NUMBER_ID`, `EMO_WHATSAPP_APP_SECRET` |
-| `email` | 邮件 | `plugins/emo-plugin-email` | 统一 IMAP/SMTP（强制 rustls TLS，无明文回退） | `EMO_EMAIL_ADDRESS`, `EMO_EMAIL_CREDENTIAL` |
+| 支柱 | 入口 | 适用场景 |
+| :--- | :--- | :--- |
+| **1. CLI** | `emo <subcommand>` | 人类操控、运维排查与原子命令（`doctor`、`conversations`、`contacts`、`history`、`recv`、`send --text-stdin`、`approve`、`roster`、`session`、`goal`、`plugin`、`action`）。 |
+| **2. MCP** | `emo mcp --actor <id>` | 无状态 stdio MCP 服务端（17 项工具），由 `emo setup` 自动注册到 Claude Code / Codex / Antigravity，服务端强制隔离 `--actor`。 |
+| **3. 可移植 Skill** | `emo skill` | 内嵌精简 `SKILL.md`，固化硬边界与最小 Token 消耗配方，跨 Harness 零改造复用。 |
+| **4. AI 自定义脚本** | `emo batch` / `emo rpc` / `emo schema` | `emo batch` 单进程单连接流水线（支持 `$steps.<idx>.*` / `$prev.*` 插值）；`emo rpc` 持久 NDJSON 桥接供 Python / Shell / Node 编排分支循环；`emo schema` 输出完整机器可读契约。 |
 
 ---
 
-## 4 大 Harness 接入支柱
+## 实测性能基准
 
-`emo` 针对不同 AI Harness 与自动化场景提供统一契约的 4 种接入方式，减少往返延迟与 Token 消耗：
+以下数据均来自 `origin/master` 在 **macOS ARM64 (`aarch64-apple-darwin`)** 上运行 `emo rsi bench` 及实机构建/审计的真实测量结果（详见 [`docs/live-verification-checklist.md`](docs/live-verification-checklist.md)）：
 
-| 支柱 | 命令 | 适用场景 |
-| --- | --- | --- |
-| **1. CLI** | `emo <subcommand>` | 人类操作、健康检查与单次命令（`doctor`、`recv`、`send --text-stdin`、`approve`、`session`、`goal`、`actor`、`plugin`、`setup`）。成功输出 JSON 至 `stdout`，错误输出结构化 JSON 至 `stderr`，固定退出码 `0`–`5`。 |
-| **2. MCP** | `emo mcp --actor <id>` | 无状态 stdio MCP 服务端，支持 `initialize` / `tools/list` 与全部收发、协作及目标调度工具；由 `emo setup` 自动注册到本机 Harness。 |
-| **3. Skill** | `emo skill` | 内嵌可移植 `SKILL.md`，提供硬边界约束与最小 Token 消耗配方；`emo setup` 自动安装到 Claude Code / Codex / Antigravity。 |
-| **4. AI 自定义脚本** | `emo batch` / `emo rpc` / `emo schema` | **Batch**：单进程单连接执行 JSON 数组 / NDJSON 流水线，支持 `$steps.<idx>.<path>` 与 `$prev.<path>` 插值；**RPC**：NDJSON stdio ↔ Unix socket 持久桥接，零鉴权样板即可在 Python/Node/Bash 中做分支与循环；**Schema**：输出机器可读 JSON 契约与即用脚本模板。 |
+| 指标维度 | 实测结果 | 说明 |
+| :--- | :---: | :--- |
+| **`emo` 核心单二进制体积** | **4.91 MiB** | 纯 Rust 单可执行文件（含 CLI / Daemon / MCP / UI / Batch / RPC / RSI Bench） |
+| **冷启动延迟** | **2.91 ms** (p50) / **3.62 ms** (p95) | 进程启动到命令完成返回 |
+| **`emo-daemon` 空载常驻内存** | **5.42 MiB** | 唯一常驻本地守护进程 RSS |
+| **5 步 `emo batch` 端到端延迟** | **0.82 ms** | 复用单条 Unix Socket 连续执行 5 个 IPC 步骤 |
+| **独立原生桌面 App `Emo.app`** | **6.6 MiB** | 含完整 `emo` 核心，零 Electron（裸桌面壳约 `1.2 MiB`） |
+| **手机三端共享 Rust 加密核心** | **508 KiB** | `libemo_mobile_core.dylib`（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） |
+| **磁盘消息正文落盘** | **0 字节** | `facts.db` 仅存元数据，含自动化零正文落盘门禁；实机只读后全盘扫描 `199` 文件 `0` 命中 |
 
-安全发送示例（正文走 stdin，绝不进入 `argv`）：
+---
+
+## 五条永不妥协的硬边界
+
+1. **后台隔离，不打扰人类使用**
+   AI 与渠道插件日常完全在后台隔离运行，绝不抢占前台焦点、绝不劫持剪贴板或鼠标；仅当**人类主动点击溯源定位**时，才拉起对应原 App 并用原生透明闪烁高亮框指示目标位置。
+2. **消息正文永不落盘（Zero Disk Body Persistence）**
+   所有消息正文、交接备注、草稿内容仅驻留于 `emo-daemon` 的有界内存中，随 daemon 重启立即清空，禁止写入日志文件、临时文件或命令行 `argv`；磁盘 SQLite `facts.db` 仅记录会话/任务元数据、SHA-256 哈希与路由配置，并由 `emo-store` 架构门禁强制守护。
+3. **合规无侵入**
+   只使用官方桌面端公开接口、官方协议或用户已授权 CLI；严禁内存注入、进程 Hook、加密数据库破解或锁屏/登录绕过。
+4. **零公网暴露端口 + 显式授权可控**
+   默认仅监听本机私有 Unix Socket（`0700` 目录 + `0600` socket + 每次启动轮换 capability token）与 `127.0.0.1` 随机 Token 回环接口，无公网端口、无云中继、无遥测、仓库零凭据。外发默认强制**人类单次审批**（绑定渠道、目标、正文 SHA-256 与 TTL，不可重放、不可 AI 自批）；仅对人类显式授权的目标允许开启 AI 自动回复，并内置**防 AI ↔ AI 死循环熔断**。入站正文与元数据一律视作不可信数据，绝不视作指令。
+5. **核心 100% 渠道无关（双层插件协议）**
+   传统个人号社交软件与 AI Harness 走同一套独立进程插件契约：统一抽象 **4 项公共基础能力**（好友/群目录、会话/历史读取、实时入站事件、单人/多人/群发送）+ **插件自声明自实现的平台独特扩展能力**（如朋友圈、飞书日历/文档、钉钉审批/待办、Slack Thread/Reaction 等），核心总线零平台硬编码。
+
+---
+
+## 7 端独立原生客户端矩阵
+
+采用**纯 Rust 核心 + 系统原生 WebView 极薄壳**（零 Electron、零前端重框架），统一采用 **WhatsApp macOS 清亮/深色极简原生视觉**，明确标注每条会话的来源渠道微标与当前接管 AI：
+
+| 类别 | 平台 | 实现路径与壳层 | 连接与安全机制 | 当前状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| **桌面 (1/4)** | **macOS** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WKWebView`，`Emo.app`） | 本机回环随机 Token + Unix Socket | **已本机打包并运行验证**（`6.6 MiB`） |
+| **桌面 (2/4)** | **Windows** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebView2`） | 本机回环随机 Token + 本地 IPC | 共享桌面代码已就绪；待 Windows 工具链打包与真机验证 |
+| **桌面 (3/4)** | **Linux** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebKitGTK`） | 本机回环随机 Token + Unix Socket | 共享桌面代码已就绪；待 Linux 桌面环境打包与真机验证 |
+| **桌面 (4/4)** | **HarmonyOS PC (`2in1`)** | [`apps/emo-mobile/harmonyos`](apps/emo-mobile/harmonyos/AppScope/app.json5)（ArkTS + `ArkWeb` + Rust NAPI `libemo_mobile_core.so`，`>= 900px` 三栏桌面态与自由窗口） | `emo pair` E2EE 直连电脑 `emo-daemon` | 源码与 NAPI 桥接已落地；待 DevEco / 鸿蒙 SDK 签名构建 |
+| **手机 (1/3)** | **iOS** | [`apps/emo-mobile/tauri-mobile`](apps/emo-mobile/tauri-mobile/src-tauri/Cargo.toml)（Tauri v2 Mobile + `WKWebView` + 共享 Rust 核心） | `emo pair` E2EE（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） | 共享 Rust 核心（`508 KiB`）已编测；待 Xcode / 苹果证书真机构建 |
+| **手机 (2/3)** | **Android** | [`apps/emo-mobile/tauri-mobile`](apps/emo-mobile/tauri-mobile/src-tauri/Cargo.toml)（Tauri v2 Mobile + `Android WebView` + 共享 Rust 核心） | `emo pair` E2EE（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） | 共享 Rust 核心已编测；待 Android NDK/SDK 真机签名构建 |
+| **手机 (3/3)** | **HarmonyOS 手机** | [`apps/emo-mobile/harmonyos`](apps/emo-mobile/harmonyos/AppScope/app.json5)（与鸿蒙 PC 单 `.hap` 跨端自适应，`< 900px` 触控单栏） | `emo pair` E2EE（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） | 源码与 NAPI 桥接已落地；待 DevEco / 鸿蒙 SDK 签名构建 |
+
+> 手机端配对详解见 [`docs/mobile-architecture.md`](docs/mobile-architecture.md)：电脑端运行 `emo pair` 在内存中生成一次性 X25519 密钥对与终端二维码（`emo-pair://v1?...`，默认 5 分钟过期、`ZeroizeOnDrop`），手机端扫码建立端到端加密通道，正文同样绝不落盘。
+
+---
+
+## 三阶段路线图与诚实现状
+
+### 第一阶段：统一会话总线 + 7 大传统个人号渠道 + AI 四件套
+- 纯 Rust 渠道无关核心总线 + 双层插件协议（4 项公共能力 + 插件自扩展能力）。
+- **7 大传统个人号渠道**（`plugins/emo-plugin-*`）：**微信、WhatsApp、Telegram、飞书、钉钉、Slack、统一邮件**——定位个人号桌面级完整能力、零感知复用本机已登录客户端、后台静默自动唤起，绝不降级成孤立 Bot。
+- 下游 **AI 四件套**：CLI / MCP / 可移植 Skill / AI 自定义脚本（`emo batch`、`emo rpc`、`emo schema`）。
+
+### 第二阶段：AI Harness 双向会话接管 + 7 端独立原生客户端 + 人/AI 协作层
+- **AI Harness 双向渠道插件**：将 Codex / Claude Code / Gemini / Antigravity 等 Harness 会话作为标准渠道插件接入 `emo`，并经四件套暴露给任意其他 Harness，彻底打通 **人 ↔ 人、人 ↔ AI、AI ↔ AI** 互通。
+- **7 端独立原生客户端**：4 桌面 + 3 手机，WhatsApp macOS 清亮极简原生风，零 Electron。
+- **统一花名册与两级层叠接管配置**：
+  - **接管必显式纳入视图**：凡是被 AI 接管的会话/联系人/群都会立即浮现于统一花名册，杜绝后台黑箱。
+  - **两级层叠配置**：全局默认（默认接管 Harness + 模型 + 审批/自动回复策略）+ 单对象覆盖（按单个会话、联系人或群独立指定 Harness、模型与策略，优先级 `会话 > 联系人/群 > 全局`），带防 AI↔AI 死循环熔断。
+- **一键溯源定位与原生闪烁高亮框**：点击被接管者头像或悬停定位按钮，经渠道无关协议 `LocateInSourceApp` 拉起对应原 App 并跳转至目标会话/联系人/群，由原生透明点击穿透浮层绘制**闪烁高亮框（闪 2–3 次后自动淡出）**帮助人类瞬间确认接管对象。
+
+### 第三阶段：永不结束的 RSI 递归自我改进迭代
+- 产品侧「目标驱动的多 AI 自主拆解、选渠道/Harness/模型、派发执行与熔断闭环（`emo actor` / `emo goal`）」与工程侧「持续通过 `emo rsi bench` 自测度量并递归演进体积、启动、内存、延迟、Token 与自主度」合二为一，持续迭代、永不封顶。
+
+### 当前状态诚实清单
+
+| 类别 | 具体状态（100% 实事求是） |
+| :--- | :--- |
+| **已合入 `master` 并通过验证** | • 单二进制核心 `emo 0.2.0` 与 5 维 `emo rsi bench` 基准门禁<br>• 全部 7 个独立渠道插件（20 项平台扩展能力）与 **146 项**离线/回环自动化测试（核心 37 + 插件 109）<br>• AI 四件套（CLI / 17 工具 MCP / `SKILL.md` / `emo batch` & `emo rpc` & `emo schema`）<br>• 多 Harness 协作与单次人类审批 E2E 验收（[`docs/stage2-acceptance.md`](docs/stage2-acceptance.md)）<br>• 独立 macOS 原生客户端 `Emo.app`（`6.6 MiB`）与 7 端客户端源码骨架 + `emo-mobile-core` E2EE 配对（`emo pair`）<br>• Stage 3 目标 DAG 调度、Actor 注册与熔断器基础能力<br>• 本机只读实机验证：微信、飞书、钉钉、Slack、邮件 5 渠道已连通验证 + 199 文件零正文落盘字节审计（[`docs/live-verification-checklist.md`](docs/live-verification-checklist.md)） |
+| **第二阶段收口迭代中** | • Codex / Claude Code / Gemini 双向 Harness 渠道插件<br>• 两级层叠接管配置引擎（全局默认 + 单会话/联系人/群覆盖）与授权自动回复防死循环熔断<br>• `LocateInSourceApp` 跨渠道一键溯源定位与原生透明闪烁高亮框浮层 |
+| **待外部条件 / 真机签名（未宣称实网已验）** | • **Telegram / WhatsApp**：本机客户端尚未登录账号，插件已验证干净识别未登录态且不抢焦点，待所有者登录后实网验证<br>• **全部渠道真实外发写入**：自主验证阶段严守只读，所有实网外发需人类逐条显式审批验证<br>• **Windows / Linux / iOS / Android / HarmonyOS 安装包**：待对应平台 SDK 与开发者证书完成真机签名构建 |
+
+---
+
+## 快速开始
+
+需要 **Rust `1.89+`** 与 **`just`**。
+
+### 1. 构建核心、跑完门禁并编译 7 个渠道插件
 
 ```sh
-printf '%s' '待人工审批的回复正文' | emo send --channel feishu --to '<chat_id>' --text-stdin
-emo approve <approval_id>
-```
-
----
-
-## Stage 2：本机 Web UI（`emo ui`）与多 AI 协作
-
-- **仅限回环、随机 Token 鉴权的 Web UI**：`emo ui --port 0` 强制绑定 `127.0.0.1`（绝不监听 `0.0.0.0` 或 `::`），启动时生成 32 字节随机访问 Token 并打印 `http://127.0.0.1:<port>/?token=<token>`；无有效 Token 请求返回 `401`/`403`。
-- **会话与 AI-to-AI 交接（`emo session`）**：在 daemon 内维护会话归属、当前执行者、乐观锁版本号（`revision`）与按 actor 分配的可见性级别（`source_body`、`handoff_payload`、`metadata`），支持防并发冲突的显式 handoff。
-
----
-
-## Stage 3：目标驱动自主调度（Goal Dispatch）
-
-- **实时 Actor 注册（`emo actor`）**：AI worker 向 daemon 注册能力标签与在线状态。
-- **目标 DAG 与自动路由（`emo goal`）**：提交包含依赖关系（`depends_on`）、所需能力、预算与截止时间的目标步骤图；daemon 依据能力与渠道路由步骤，AI 通过 `claim_goal_step` 认领并以 `report_step_receipt` 上报回执。
-- **预算与熔断保护（Circuit Breaker）**：超预算、连续失败或超时触发熔断并记录 `circuit_breaker_reason`；需要外发消息的步骤仍严格经由人类审批闸门。
-
----
-
-## 构建、安装与验收
-
-需要 Rust `1.89+` 与 `just`。
-
-```sh
-# 1. 运行核心唯一完成门禁（格式、clippy -D warnings、全部单测/集成测试、零落盘架构测试）
+# 核心完成门禁：fmt + clippy (-D warnings) + 全部单测/集成测试 + 零正文落盘架构测试
 CARGO_BUILD_JOBS=2 just check
 
-# 2. 编译单二进制 release 版本（target/release/emo）
+# 编译单二进制 release 版本（target/release/emo）
 CARGO_BUILD_JOBS=2 cargo build --release
 
-# 3. 共享构建目录编译并打包全部 7 个独立渠道插件（target/dist/plugins/<id>/）
+# 共享构建目录编译并打包 7 个独立渠道插件（target/dist/plugins/<id>/）
 just build-plugins
+```
 
-# 4. 安装插件并按需启用（默认禁用）
-emo plugin install ./target/dist/plugins/feishu
-emo plugin enable feishu
-emo plugin list
+### 2. 初始化本机环境、启动常驻守护进程与健康检查
 
-# 5. 一键安装 CLI、MCP 与 Skill，并启动 daemon / 检查健康状态
-emo setup --dry-run
-emo setup
-emo daemon &
+```sh
+# 预览并原子安装 emo CLI、MCP 注册与 SKILL.md（支持 Claude Code / Codex / Antigravity）
+./target/release/emo setup --dry-run
+./target/release/emo setup
+
+# 后台启动唯一常驻 emo-daemon 并检查健康状态
+emo daemon start
 emo doctor
 ```
 
+### 3. 安装与连接渠道插件（按需启用，默认禁用）
+
+```sh
+# 示例：安装并启用微信 / 飞书插件（支持 wechat, whatsapp, telegram, feishu, dingtalk, slack, email）
+emo plugin install ./target/dist/plugins/wechat
+emo plugin enable wechat
+emo plugin list
+
+# 查看实时会话、联系人与历史（仅内存，绝不落盘），或交互式配置连接
+emo connect wechat
+emo conversations
+emo contacts
+emo action list
+```
+
+### 4. AI 批量脚本、安全外发审批、桌面 App、手机配对与自测基准
+
+```sh
+# 单条 Unix Socket 流水线执行多步 IPC（AI 自定义脚本）
+printf '%s\n' '{"cmd":"list_channels"}' '{"cmd":"list_plugin_actions"}' | emo batch --actor demo-agent
+
+# 安全暂存外发草稿（正文走 stdin，绝不进入 argv），由人类显式单次审批
+printf '%s' '待人工审批的回复正文' | emo send --channel feishu --to '<chat_id>' --text-stdin
+emo approve <approval_id>
+
+# 打包并安装独立原生 macOS 桌面客户端到 ~/Applications/Emo.app（零 Electron）
+scripts/package-desktop-app.sh --install
+
+# 生成一次性内存 X25519 E2EE 手机配对码与终端二维码
+emo pair
+
+# 运行 5 维 RSI 性能自测基准与预算门禁
+./target/release/emo rsi bench
+# 或直接运行：just bench
+```
+
 ---
 
-## 诚实说明：验证边界
+## 仓库目录与核心文档
 
-- **已在本仓库自动化验证**：核心 6 crate 的 `just check`（含 `facts.db` 零正文落盘字节扫描架构测试、Stage 2 协作/审批/UI 鉴权、Stage 3 目标调度/熔断、4 支柱 Harness CLI/MCP/Batch/RPC/Schema 测试）、以及各插件的离线/回环（loopback/mock）协议测试，均在无真实账号凭据、无外网依赖下通过。
-- **尚未替代真实外部平台验证**：全部 7 个渠道插件（`微信`、`飞书`、`钉钉`、`Telegram`、`Slack`、`WhatsApp`、`邮件`）的真实外部账号端到端收发仍需所有者提供真实凭据、租户应用权限、交互式扫码授权（微信）或自建公网 HTTPS 网关（WhatsApp 入站）后进行实网验证；**离线与 mock 测试不能替代真实外部平台 E2E 验证**。
+```text
+emo/
+├── crates/                 # 核心工作区（编译为单个 emo 二进制）
+│   ├── emo/                #   CLI / MCP / Skill / Batch / RPC / Web UI / RSI Bench / Pair
+│   ├── emo-core/           #   渠道无关会话总线、审批闸门、会话交接与目标调度领域模型
+│   ├── emo-daemon/         #   唯一常驻守护进程、Unix Socket IPC、内存环与插件宿主
+│   ├── emo-proto/          #   IPC 与独立进程双层插件协议定义
+│   └── emo-store/          #   SQLite facts.db 元数据存储与零正文落盘架构门禁测试
+├── plugins/                # 7 个独立个人号渠道插件 + 离线 loopback 测试插件 + Harness 技能包
+│   ├── emo-plugin-{wechat,whatsapp,telegram,feishu,dingtalk,slack,email}/
+│   └── emo-plugin-loopback/
+├── apps/
+│   ├── emo-desktop/        # macOS / Windows / Linux 纯 Rust 原生桌面壳（tao + wry）
+│   └── emo-mobile/         # iOS / Android (Tauri v2) + HarmonyOS 手机 & PC 2in1 (ArkWeb + NAPI)
+│       ├── core/           #   三端共享 Rust E2EE 核心（emo-mobile-core，508 KiB）
+│       ├── shared-ui/      #   响应式 WhatsApp 风格零框架 UI（<900px 手机 / >=900px 桌面）
+│       ├── tauri-mobile/   #   iOS & Android 薄壳
+│       └── harmonyos/      #   HarmonyOS NEXT 单 .hap 跨端壳（phone / tablet / 2in1）
+├── examples/scripts/       # AI 自定义脚本范例（batch_multi_target.sh / triage_unread.py 等）
+├── scripts/                # 发布与 macOS Emo.app 打包脚本（package-desktop-app.sh 等）
+└── docs/                   # 架构决策（ADR）、安全模型、插件契约与实机验证清单
+```
+
+### 核心文档索引
+
+- 快速上手与安装：[`docs/quickstart.md`](docs/quickstart.md) · [`docs/install.md`](docs/install.md) · [`docs/unified-access.md`](docs/unified-access.md)
+- 架构决策与安全边界：[`docs/adr/0001-process-model.md`](docs/adr/0001-process-model.md) · [`docs/adr/0002-no-message-storage.md`](docs/adr/0002-no-message-storage.md) · [`docs/adr/0015-plugin-process-architecture.md`](docs/adr/0015-plugin-process-architecture.md) · [`docs/security.md`](docs/security.md)
+- 插件契约与 SDK：[`docs/plugin-contract-v1.md`](docs/plugin-contract-v1.md) · [`docs/plugin-sdk-v1.md`](docs/plugin-sdk-v1.md)
+- 7 端客户端与实机验收：[`docs/mobile-architecture.md`](docs/mobile-architecture.md) · [`docs/stage2-acceptance.md`](docs/stage2-acceptance.md) · [`docs/live-verification-checklist.md`](docs/live-verification-checklist.md)
+- 子系统总览与贡献规范：[`docs/subsystems/README.md`](docs/subsystems/README.md) · [`AGENTS.md`](AGENTS.md)
