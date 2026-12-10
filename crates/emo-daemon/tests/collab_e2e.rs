@@ -1550,6 +1550,174 @@ async fn an_unresolvable_destination_is_refused_without_sending() {
     handle.shutdown().await.unwrap();
 }
 
+/// A refusal that happens before the platform is touched does not burn the
+/// owner's one approval.
+///
+/// The delivery gate runs in two phases: it checks the authorization first,
+/// then the daemon applies its own policy, and only then does it claim the
+/// delivery's one send immediately before calling the adapter. A policy
+/// refusal therefore leaves the consumed approval usable, so the owner can
+/// fix the configuration and send again without approving a second time.
+///
+/// This is the property that makes the two-phase gate worth its shape. If
+/// the send were claimed before the policy ran, this refusal would cost the
+/// owner their approval.
+///
+/// The WhatsApp contact registry is the mutable half here: the first send
+/// cannot resolve the opaque reference, because the contact has not written
+/// yet. The contact writes, the reference resolves, and the same consumed
+/// approval sends.
+#[tokio::test]
+async fn a_policy_refusal_does_not_burn_the_owners_approval() {
+    const OPAQUE_REF: &str = "contact-opaque-5a91";
+    const CANONICAL: &str = "phone:15550003333";
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = EmoPaths::from_home(temp.path().join("emo-home"));
+
+    let contacts = Arc::new(emo_channel_whatsapp::ContactRegistry::new());
+
+    let mut profile =
+        emo_webhook::model::ConnectionProfile::new("connection-1", "whatsapp", "user", "business");
+    profile.enabled = true;
+    profile.platform_identity = Some("phone-number-1".into());
+    let registry = emo_webhook::WebhookRegistry::from_profiles(vec![profile]).unwrap();
+
+    let mut config = ServerConfig::default();
+    config.webhook.registry = registry;
+    config.whatsapp_contacts = contacts.clone();
+    config.policy.allow_send = true;
+    config.policy.allowed_channels = vec!["whatsapp".into()];
+    config.policy.allowed_conversations = vec![CANONICAL.into()];
+
+    let channel = RecordingChannel::with_id("whatsapp");
+    let handle = start(
+        paths.clone(),
+        config,
+        vec![channel.clone() as std::sync::Arc<dyn emo_core::Channel>],
+    )
+    .await
+    .unwrap();
+
+    let owner_credential = credential_for(&paths, "actor-owner");
+
+    exchange(
+        &paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(&owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-create",
+                emo_collab::CollabOperation::CreateSession {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    source: emo_collab::SourceRef::new("whatsapp", OPAQUE_REF, "msg-1"),
+                    deadline_at: None,
+                },
+            ),
+        },
+        1,
+    )
+    .await;
+
+    exchange(
+        &paths,
+        Command::CollabPutPayload {
+            credential: emo_core::SecretString::from_text(&owner_credential),
+            payload_id: emo_collab::PayloadId::new("payload-1").unwrap(),
+            body_base64: zeroize::Zeroizing::new(
+                emo_core::SecretBytes::from_text("delivery body")
+                    .to_base64_zeroizing()
+                    .to_string(),
+            ),
+        },
+        2,
+    )
+    .await;
+
+    exchange(
+        &paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(&owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-assign",
+                emo_collab::CollabOperation::Assign {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    actor: emo_collab::ActorId::new("actor-owner").unwrap(),
+                },
+            ),
+        },
+        3,
+    )
+    .await;
+
+    exchange(
+        &paths,
+        Command::Collab {
+            credential: emo_core::SecretString::from_text(&owner_credential),
+            request: collab_request(
+                "actor-owner",
+                "op-delivery",
+                emo_collab::CollabOperation::ProposeDelivery {
+                    session_id: emo_collab::SessionId::new("session-1").unwrap(),
+                    delivery_id: emo_collab::DeliveryId::new("delivery-1").unwrap(),
+                    payload_id: emo_collab::PayloadId::new("payload-1").unwrap(),
+                    channel: "whatsapp".into(),
+                    conversation_id: OPAQUE_REF.into(),
+                },
+            ),
+        },
+        4,
+    )
+    .await;
+
+    approve_only(&paths, &owner_credential, 5).await;
+    consume_approval(&paths, &owner_credential, 6).await;
+
+    // The contact has not written yet, so the reference does not resolve.
+    let refused = send_delivery(&paths, &owner_credential, 7).await;
+    match refused {
+        ResponseBody::Error { code, .. } => assert_eq!(
+            code, "not_permitted",
+            "a delivery to an unresolvable destination must be refused"
+        ),
+        other => panic!("an unresolvable delivery was accepted: {other:?}"),
+    }
+    assert_eq!(
+        send_count(&channel),
+        0,
+        "the message was sent to an unverified destination"
+    );
+
+    // The contact writes, so the reference now resolves to the allowlisted
+    // canonical target. The owner's approval was never consumed twice: the
+    // same one is still good.
+    contacts
+        .remember(
+            "connection-1",
+            "phone-number-1",
+            OPAQUE_REF,
+            CANONICAL,
+            emo_core::now_unix_ms(),
+        )
+        .unwrap();
+
+    let delivered = send_delivery(&paths, &owner_credential, 8).await;
+    match delivered {
+        ResponseBody::CollabDelivered { status } => {
+            assert_eq!(status.state, emo_collab::DeliveryState::Sent);
+        }
+        other => panic!("the delivery was not sent after the refusal: {other:?}"),
+    }
+    assert_eq!(
+        send_count(&channel),
+        1,
+        "the approved delivery should have sent exactly one message"
+    );
+
+    handle.shutdown().await.unwrap();
+}
+
 /// A channel whose send takes long enough for a second send to overlap it.
 ///
 /// The delay is what makes the window between "the approval is claimed" and
