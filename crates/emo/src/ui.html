@@ -1124,6 +1124,72 @@
   }
   .qr-frame svg { width: 100%; height: 100%; display: block; }
 
+  /* Mobile & HarmonyOS E2EE QR Pairing Card (Settings) */
+  .pair-body {
+    display: flex;
+    align-items: flex-start;
+    gap: 18px;
+    margin-top: 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--hairline);
+    flex-wrap: wrap;
+  }
+  .pair-qr-box {
+    background: #ffffff;
+    padding: 12px;
+    border-radius: 12px;
+    width: 192px;
+    height: 192px;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .pair-qr-box svg { width: 100%; height: 100%; display: block; }
+  .pair-meta {
+    flex: 1;
+    min-width: 230px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pair-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 8px;
+  }
+  .pair-kv {
+    background: var(--bg-workspace);
+    border-radius: 9px;
+    padding: 8px 11px;
+  }
+  .pair-kv-label { font-size: 11px; color: var(--text-tertiary); margin-bottom: 2px; }
+  .pair-kv-val {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 560;
+    color: var(--text);
+    word-break: break-all;
+  }
+  .pair-lan-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+  .pair-lan-toggle input[type="checkbox"] {
+    accent-color: var(--accent);
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    cursor: pointer;
+  }
+
   .step-line {
     border-left: 2.5px solid var(--hairline-strong);
     padding: 5px 10px;
@@ -1236,6 +1302,9 @@ let searchText = "";
 let rosterFilter = { mode: "all", channel: "", groupTag: "" }; // mode: all | ai | group
 let directoryChannelFilter = "";
 let activeAuth = null;
+let activePairing = null; // RAM-only ephemeral mobile E2EE pairing offer
+let pairAllowLan = false; // Default false -> safe 127.0.0.1:0 loopback bind
+let pairBusy = false;
 
 function chatKey(ch, conv) { return ch + "\0" + conv; }
 
@@ -1730,6 +1799,89 @@ function buildQrSvg(qr) {
   svg.appendChild(bg);
   svg.appendChild(path);
   return svg;
+}
+
+function buildPairQrNode(pairData) {
+  let svg = null;
+  if (pairData && pairData.qr_svg_path) {
+    svg = buildQrSvg({
+      viewbox_size: pairData.qr_viewbox_size || 33,
+      svg_path: pairData.qr_svg_path
+    });
+  } else if (pairData && pairData.qr_svg) {
+    try {
+      const doc = new DOMParser().parseFromString(pairData.qr_svg, "image/svg+xml");
+      if (doc && doc.documentElement && doc.documentElement.tagName.toLowerCase() === "svg") {
+        svg = document.importNode(doc.documentElement, true);
+      }
+    } catch (_) {}
+  }
+  if (svg) {
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "E2EE Pairing QR Code");
+  }
+  return svg;
+}
+
+function formatPairCountdown(expiresAtMs) {
+  if (!expiresAtMs) return "—";
+  const remainMs = Math.max(0, expiresAtMs - Date.now());
+  if (remainMs === 0) return "已过期";
+  const totalSec = Math.ceil(remainMs / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+}
+
+async function copyTextSafe(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  document.execCommand("copy");
+  document.body.removeChild(ta);
+}
+
+async function startMobilePairing() {
+  if (pairBusy) return;
+  pairBusy = true;
+  if (currentView === "channels") renderMain();
+  try {
+    const bind = pairAllowLan ? "0.0.0.0:0" : "127.0.0.1:0";
+    const resp = await api("/api/pair/start", "POST", { bind });
+    activePairing = resp;
+    showToast("已开启 E2EE 配对监听（仅内存，一次性有效）");
+    await refresh();
+  } catch (e) {
+    showToast("开启扫码配对失败: " + e.message, true);
+  } finally {
+    pairBusy = false;
+    if (currentView === "channels") renderMain();
+  }
+}
+
+async function stopMobilePairing() {
+  if (pairBusy) return;
+  pairBusy = true;
+  if (currentView === "channels") renderMain();
+  try {
+    await api("/api/pair/stop", "POST", {});
+    activePairing = null;
+    showToast("已停止跨端配对监听");
+    await refresh();
+  } catch (e) {
+    showToast("停止配对监听失败: " + e.message, true);
+  } finally {
+    pairBusy = false;
+    if (currentView === "channels") renderMain();
+  }
 }
 
 function stopActiveAuth(cancelOnServer = false) {
@@ -3319,6 +3471,146 @@ function renderChannelsWorkspace(root) {
   respCard.appendChild(gSaveRow);
   inner.appendChild(respCard);
 
+  // Serene One-Click Mobile & HarmonyOS E2EE QR Pairing Card
+  const ml = d.mobile_listener || {};
+  const daemonListening = !!ml.listening;
+  const isPairingActive = daemonListening || !!(activePairing && activePairing.active);
+  const pairCard = el("div", "ws-card");
+  pairCard.setAttribute("data-pair-card", "true");
+
+  const pairHead = el("div", "row-between");
+  pairHead.appendChild(el("h3", "insp-title", "手机与鸿蒙跨端配对（E2EE）"));
+  const pairPill = el(
+    "span",
+    "chip" + (isPairingActive ? " ok" : ""),
+    isPairingActive ? "监听中 · X25519 + ChaCha20" : "默认零监听 · 仅按需开启"
+  );
+  pairPill.setAttribute("data-pair-status", isPairingActive ? "active" : "idle");
+  pairHead.appendChild(pairPill);
+  pairCard.appendChild(pairHead);
+
+  pairCard.appendChild(
+    el(
+      "div",
+      "muted",
+      "供 iOS / Android / HarmonyOS 手机与平板/PC 扫码直连本机 emo-daemon。密钥、配对码与消息正文仅驻留内存，绝不落盘。"
+    )
+  );
+
+  const pairControls = el("div", "row-between");
+  pairControls.style.marginTop = "11px";
+
+  const lanLabel = el("label", "pair-lan-toggle");
+  const lanCb = document.createElement("input");
+  lanCb.type = "checkbox";
+  lanCb.checked = pairAllowLan;
+  lanCb.disabled = pairBusy;
+  lanCb.setAttribute("data-pair-lan", "true");
+  lanCb.onchange = () => { pairAllowLan = lanCb.checked; };
+  lanLabel.appendChild(lanCb);
+  lanLabel.appendChild(el("span", "", "允许局域网扫码（0.0.0.0）"));
+  pairControls.appendChild(lanLabel);
+
+  const pairBtns = el("div", "row-inline");
+  if (!isPairingActive) {
+    const startBtn = el("button", "btn primary sm", pairBusy ? "开启中…" : "开启扫码配对");
+    startBtn.disabled = pairBusy;
+    startBtn.setAttribute("data-pair-start", "true");
+    startBtn.onclick = () => startMobilePairing();
+    pairBtns.appendChild(startBtn);
+  } else {
+    if (!activePairing) {
+      const regenBtn = el("button", "btn primary sm", pairBusy ? "生成中…" : "开启扫码配对");
+      regenBtn.disabled = pairBusy;
+      regenBtn.setAttribute("data-pair-start", "true");
+      regenBtn.onclick = () => startMobilePairing();
+      pairBtns.appendChild(regenBtn);
+    }
+    const stopBtn = el("button", "btn danger sm", pairBusy ? "停止中…" : "停止监听");
+    stopBtn.disabled = pairBusy;
+    stopBtn.setAttribute("data-pair-stop", "true");
+    stopBtn.onclick = () => stopMobilePairing();
+    pairBtns.appendChild(stopBtn);
+  }
+  pairControls.appendChild(pairBtns);
+  pairCard.appendChild(pairControls);
+
+  if (activePairing && activePairing.active) {
+    const pBody = el("div", "pair-body");
+    pBody.setAttribute("data-pair-active", "true");
+
+    const qrBox = el("div", "pair-qr-box");
+    qrBox.setAttribute("data-pair-qr", "true");
+    const qrSvgNode = buildPairQrNode(activePairing);
+    if (qrSvgNode) qrBox.appendChild(qrSvgNode);
+    pBody.appendChild(qrBox);
+
+    const meta = el("div", "pair-meta");
+
+    const kvCode = el("div", "pair-kv");
+    kvCode.appendChild(el("div", "pair-kv-label", "一次性配对码（单次有效）"));
+    const codeVal = el("div", "pair-kv-val", activePairing.code || "—");
+    codeVal.setAttribute("data-pair-code", "true");
+    kvCode.appendChild(codeVal);
+    meta.appendChild(kvCode);
+
+    const mGrid = el("div", "pair-meta-grid");
+    const kvBind = el("div", "pair-kv");
+    kvBind.appendChild(el("div", "pair-kv-label", "临时监听地址"));
+    const bindVal = el("div", "pair-kv-val", activePairing.bind_addr || ml.bound_addr || "—");
+    bindVal.setAttribute("data-pair-bind", "true");
+    kvBind.appendChild(bindVal);
+    mGrid.appendChild(kvBind);
+
+    const kvExp = el("div", "pair-kv");
+    kvExp.appendChild(el("div", "pair-kv-label", "剩余有效期"));
+    const expVal = el("div", "pair-kv-val", formatPairCountdown(activePairing.expires_at_ms));
+    expVal.setAttribute("data-pair-countdown", "true");
+    kvExp.appendChild(expVal);
+    mGrid.appendChild(kvExp);
+    meta.appendChild(mGrid);
+
+    if (activePairing.key_fingerprint) {
+      const kvFp = el("div", "pair-kv");
+      kvFp.appendChild(el("div", "pair-kv-label", "X25519 公钥指纹"));
+      kvFp.appendChild(el("div", "pair-kv-val", activePairing.key_fingerprint));
+      meta.appendChild(kvFp);
+    }
+
+    const pActs = el("div", "row-inline");
+    pActs.style.marginTop = "2px";
+    const copyBtn = el("button", "btn sm", "复制配对 URI");
+    copyBtn.setAttribute("data-pair-copy", "true");
+    copyBtn.onclick = async () => {
+      try {
+        await copyTextSafe(activePairing.uri || "");
+        showToast("已复制配对 URI");
+      } catch (e) {
+        showToast("复制失败: " + e.message, true);
+      }
+    };
+    pActs.appendChild(copyBtn);
+
+    const refreshQrBtn = el("button", "btn ghost sm", "刷新二维码");
+    refreshQrBtn.disabled = pairBusy;
+    refreshQrBtn.onclick = () => startMobilePairing();
+    pActs.appendChild(refreshQrBtn);
+
+    meta.appendChild(pActs);
+    pBody.appendChild(meta);
+    pairCard.appendChild(pBody);
+  } else if (daemonListening) {
+    const extInfo = el(
+      "div",
+      "muted",
+      "当前已在 " + (ml.bound_addr || "本机") + " 开启 E2EE 监听；点击「开启扫码配对」可立即展示新二维码，或点击「停止监听」关闭端口。"
+    );
+    extInfo.style.marginTop = "10px";
+    pairCard.appendChild(extInfo);
+  }
+
+  inner.appendChild(pairCard);
+
   // Active Interactive Auth Challenge Slot (QR / Fields / OAuth)
   if (activeAuth) {
     const box = el("div", "qr-panel");
@@ -3479,6 +3771,10 @@ function renderAll() {
 async function refresh() {
   try {
     latestState = await api("/api/state");
+    const ml = latestState && latestState.daemon && latestState.daemon.mobile_listener;
+    if (activePairing && ml && ml.listening === false) {
+      activePairing = null;
+    }
     if (!selectedChat && (latestState.roster || []).length > 0) {
       selectedChat = {
         channel_id: latestState.roster[0].channel_id,
@@ -3493,6 +3789,11 @@ async function refresh() {
 
 refresh();
 setInterval(refresh, 3000);
+setInterval(() => {
+  if (!activePairing || !activePairing.expires_at_ms) return;
+  const node = document.querySelector("[data-pair-countdown]");
+  if (node) node.textContent = formatPairCountdown(activePairing.expires_at_ms);
+}, 1000);
 </script>
 </body>
 </html>

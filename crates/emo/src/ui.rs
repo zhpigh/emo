@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use emo_core::{constant_time_eq, generate_hex_token};
-use emo_daemon::{EmoHome, IpcClient};
+use emo_daemon::{EmoHome, IpcClient, render_qr};
 use emo_proto::{
     Actor, GoalBudget, GoalStepSpec, IpcCommand, PluginConversationKind, ResponderPolicy,
     ResponderScope, Visibility,
@@ -1332,6 +1332,142 @@ async fn handle_http(
             .await
         }
 
+        // ---- Mobile & HarmonyOS E2EE QR Pairing ----
+        ("POST", "/api/pair/start") => {
+            let req_body: Value = if body_bytes.is_empty() {
+                json!({})
+            } else {
+                match serde_json::from_slice(&body_bytes) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                            .await;
+                    }
+                }
+            };
+            let bind = match req_body.get("bind") {
+                None | Some(Value::Null) => "127.0.0.1:0".to_string(),
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        "127.0.0.1:0".to_string()
+                    } else {
+                        trimmed.to_string()
+                    }
+                }
+                Some(_) => {
+                    return write_json(
+                        &mut write_half,
+                        400,
+                        &json!({"error": "invalid `bind`: expected string"}),
+                    )
+                    .await;
+                }
+            };
+            let endpoint = req_body
+                .get("endpoint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let relay = req_body
+                .get("relay")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let device_name = req_body
+                .get("device_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let ttl_ms = req_body.get("ttl_ms").and_then(Value::as_u64);
+
+            let listener_resp = match client
+                .call(IpcCommand::PairStartListener { bind: Some(bind) })
+                .await
+            {
+                Ok(v) => v,
+                Err(err) => return write_daemon_err(&mut write_half, err).await,
+            };
+
+            let offer = match client
+                .call(IpcCommand::PairCreate {
+                    endpoint,
+                    relay,
+                    device_name,
+                    ttl_ms,
+                })
+                .await
+            {
+                Ok(v) => v,
+                Err(err) => return write_daemon_err(&mut write_half, err).await,
+            };
+
+            let uri = offer["uri"].as_str().unwrap_or("");
+            let rendered = match render_qr(uri) {
+                Ok(qr) => qr,
+                Err(err) => {
+                    return write_json(
+                        &mut write_half,
+                        500,
+                        &json!({"error": format!("failed to render QR code: {err}")}),
+                    )
+                    .await;
+                }
+            };
+            let code = uri
+                .split_once('?')
+                .and_then(|(_, q)| parse_query_params(Some(q)).remove("code"))
+                .unwrap_or_default();
+            let bind_addr = offer["bound_addr"]
+                .as_str()
+                .or_else(|| listener_resp["bound_addr"].as_str())
+                .unwrap_or("");
+            let expires_at_ms = offer["expires_at_ms"].as_u64().unwrap_or(0);
+            let active = offer["listening"]
+                .as_bool()
+                .or_else(|| listener_resp["listening"].as_bool())
+                .unwrap_or(true);
+
+            write_json(
+                &mut write_half,
+                200,
+                &json!({
+                    "ok": true,
+                    "active": active,
+                    "uri": uri,
+                    "code": code,
+                    "bind_addr": bind_addr,
+                    "expires_at_ms": expires_at_ms,
+                    "qr_svg": rendered.svg,
+                    "qr_viewbox_size": rendered.viewbox_size,
+                    "qr_svg_path": rendered.svg_path,
+                    "key_fingerprint": offer["key_fingerprint"].as_str().unwrap_or(""),
+                    "pairing_id": offer["pairing_id"],
+                    "endpoint": offer["endpoint"],
+                    "ttl_ms": offer["ttl_ms"],
+                }),
+            )
+            .await
+        }
+        ("POST", "/api/pair/stop") => match client.call(IpcCommand::PairStopListener).await {
+            Ok(resp) => {
+                write_json(
+                    &mut write_half,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "active": false,
+                        "stopped": resp["stopped"].as_bool().unwrap_or(false),
+                    }),
+                )
+                .await
+            }
+            Err(err) => write_daemon_err(&mut write_half, err).await,
+        },
+
         _ => write_json(&mut write_half, 404, &json!({"error": "not found"})).await,
     }
 }
@@ -1343,7 +1479,16 @@ async fn forward_ipc<W: AsyncWriteExt + Unpin>(
 ) -> Result<(), String> {
     match client.call(cmd).await {
         Ok(data) => write_json(writer, 200, &data).await,
-        Err(emo_daemon::DaemonError::Ipc { code, message }) => {
+        Err(err) => write_daemon_err(writer, err).await,
+    }
+}
+
+async fn write_daemon_err<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    err: emo_daemon::DaemonError,
+) -> Result<(), String> {
+    match err {
+        emo_daemon::DaemonError::Ipc { code, message } => {
             let status = match code.as_str() {
                 "invalid_input" | "invalid_request" => 400,
                 "forbidden" | "unauthorized" => 403,
@@ -1357,7 +1502,7 @@ async fn forward_ipc<W: AsyncWriteExt + Unpin>(
             )
             .await
         }
-        Err(err) => write_json(writer, 502, &json!({"error": err.to_string()})).await,
+        other => write_json(writer, 502, &json!({"error": other.to_string()})).await,
     }
 }
 
@@ -1447,6 +1592,7 @@ async fn write_response<W: AsyncWriteExt + Unpin>(
         404 => "Not Found",
         409 => "Conflict",
         413 => "Payload Too Large",
+        500 => "Internal Server Error",
         502 => "Bad Gateway",
         _ => "Error",
     };
