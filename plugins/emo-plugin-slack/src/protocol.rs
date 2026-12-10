@@ -1,19 +1,23 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use emo_proto::{
-    Envelope, HostToPlugin, MAX_FRAME_BYTES, MessageKind, PROTOCOL_VERSION, PluginToHost,
+    AuthChallengeKind, AuthFieldSpec, Envelope, HostToPlugin, MAX_FRAME_BYTES, MessageKind,
+    PROTOCOL_VERSION, PluginActionSpec, PluginToHost,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, watch};
 
-use crate::config::SlackConfig;
+use crate::config::{
+    ENV_APP_TOKEN, ENV_BOT_TOKEN, ENV_MODE, ENV_USER_TOKEN, SlackConfig, SlackMode,
+};
+use crate::desktop::{DesktopAdapter, detect_local_desktop};
 use crate::gateway::{AppsNetConnector, HELLO_TIMEOUT, ReconnectBudget, SessionEvent};
-use crate::transport::{HttpTransport, parse_destination, valid_ts};
+use crate::transport::{Destination, HttpTransport, parse_destinations, valid_ts};
 
 pub const PLUGIN_ID: &str = "slack";
 pub const CHANNEL_ID: &str = "slack";
@@ -21,6 +25,64 @@ pub const DISPLAY_NAME: &str = "Slack";
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const SEEN_CAPACITY: usize = 2_048;
 const REPLY_CAPACITY: usize = 2_048;
+
+pub fn capabilities() -> Vec<String> {
+    vec![
+        "receive_text".to_owned(),
+        "send_text".to_owned(),
+        "auth_oauth".to_owned(),
+        "auth_discover".to_owned(),
+        "list_conversations".to_owned(),
+        "list_contacts".to_owned(),
+        "fetch_messages".to_owned(),
+    ]
+}
+
+pub fn action_specs() -> Vec<PluginActionSpec> {
+    vec![
+        PluginActionSpec {
+            name: "reaction_add".to_owned(),
+            description: "Add an emoji reaction to a Slack message".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["channel", "timestamp", "name"],
+                "properties": {
+                    "channel": { "type": "string" },
+                    "timestamp": { "type": "string" },
+                    "name": { "type": "string" }
+                }
+            }),
+            requires_approval: true,
+        },
+        PluginActionSpec {
+            name: "thread_reply".to_owned(),
+            description: "Reply directly to a Slack thread".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["conversation_id", "thread_ts", "text"],
+                "properties": {
+                    "conversation_id": { "type": "string" },
+                    "thread_ts": { "type": "string" },
+                    "text": { "type": "string" }
+                }
+            }),
+            requires_approval: true,
+        },
+        PluginActionSpec {
+            name: "channel_members".to_owned(),
+            description: "List member user IDs of a Slack channel".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["channel"],
+                "properties": {
+                    "channel": { "type": "string" },
+                    "limit": { "type": "integer" }
+                }
+            }),
+            requires_approval: false,
+        },
+    ]
+}
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
@@ -213,10 +275,16 @@ impl ReplyTargets {
     }
 }
 
+#[derive(Clone)]
+enum ActiveBackend {
+    Api(Arc<HttpTransport>),
+    Desktop(Arc<DesktopAdapter>),
+}
+
 struct SharedState {
     connected: AtomicBool,
     detail: Mutex<String>,
-    transport: Mutex<Option<Arc<HttpTransport>>>,
+    backend: Mutex<Option<ActiveBackend>>,
     replies: Mutex<ReplyTargets>,
     stop_tx: Mutex<Option<watch::Sender<bool>>>,
     gateway_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -227,7 +295,7 @@ impl SharedState {
         Self {
             connected: AtomicBool::new(false),
             detail: Mutex::new("disconnected".to_owned()),
-            transport: Mutex::new(None),
+            backend: Mutex::new(None),
             replies: Mutex::new(ReplyTargets::new()),
             stop_tx: Mutex::new(None),
             gateway_task: Mutex::new(None),
@@ -484,6 +552,7 @@ where
     });
 
     let state = Arc::new(SharedState::new());
+    let mut auth_draft: BTreeMap<String, String> = BTreeMap::new();
     let mut lines = BufReader::new(reader);
     let mut buf = Vec::new();
 
@@ -516,32 +585,142 @@ where
                         plugin_id: PLUGIN_ID.to_owned(),
                         channel_id: CHANNEL_ID.to_owned(),
                         display_name: DISPLAY_NAME.to_owned(),
-                        capabilities: vec!["receive_text".to_owned(), "send_text".to_owned()],
-                        actions: Vec::new(),
+                        capabilities: capabilities(),
+                        actions: action_specs(),
                     },
                 )
                 .await;
             }
             HostToPlugin::Connect { config, .. } => {
                 stop_gateway_task(&state).await;
+                *state.backend.lock().await = None;
 
-                match SlackConfig::from_env_and_connect_config(&config).and_then(|cfg| {
-                    let transport = HttpTransport::new(cfg.clone())?;
-                    let connector = AppsNetConnector::new(cfg.clone())?;
-                    Ok((cfg, Arc::new(transport), connector))
-                }) {
-                    Ok((cfg, transport, connector)) => {
-                        *state.transport.lock().await = Some(transport);
-                        let (stop_tx, stop_rx) = watch::channel(false);
-                        *state.stop_tx.lock().await = Some(stop_tx);
-                        let task = tokio::spawn(run_gateway_loop(
-                            connector,
-                            cfg,
-                            out_tx.clone(),
-                            Arc::clone(&state),
-                            stop_rx,
-                        ));
-                        *state.gateway_task.lock().await = Some(task);
+                let mode_raw = config
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| std::env::var(ENV_MODE).ok())
+                    .unwrap_or_default();
+                let mode = match SlackMode::parse(&mode_raw) {
+                    Ok(m) => m,
+                    Err(err) => {
+                        state.connected.store(false, Ordering::SeqCst);
+                        *state.detail.lock().await = err.clone();
+                        emit_frame(
+                            &out_tx,
+                            PluginToHost::Status {
+                                request_id: None,
+                                connected: false,
+                                detail: Some(err),
+                            },
+                        )
+                        .await;
+                        continue;
+                    }
+                };
+
+                let has_explicit_tokens = config.get("user_token").is_some()
+                    || config.get("app_token").is_some()
+                    || std::env::var(ENV_USER_TOKEN)
+                        .ok()
+                        .is_some_and(|v| !v.trim().is_empty())
+                    || (std::env::var(ENV_APP_TOKEN)
+                        .ok()
+                        .is_some_and(|v| !v.trim().is_empty())
+                        && std::env::var(ENV_BOT_TOKEN)
+                            .ok()
+                            .is_some_and(|v| !v.trim().is_empty()));
+
+                let prefer_desktop = match mode {
+                    SlackMode::Desktop => true,
+                    SlackMode::UserApi => false,
+                    SlackMode::Auto => !has_explicit_tokens,
+                };
+
+                if prefer_desktop {
+                    let probe_override = config.get("desktop_available").and_then(Value::as_bool);
+                    let det = detect_local_desktop(probe_override).await;
+                    if det.detected && det.signed_in {
+                        *state.backend.lock().await =
+                            Some(ActiveBackend::Desktop(Arc::new(DesktopAdapter::new())));
+                        state.connected.store(true, Ordering::SeqCst);
+                        let detail = "connected (desktop: Slack)".to_owned();
+                        *state.detail.lock().await = detail.clone();
+                        emit_frame(
+                            &out_tx,
+                            PluginToHost::Status {
+                                request_id: None,
+                                connected: true,
+                                detail: Some(detail),
+                            },
+                        )
+                        .await;
+                        continue;
+                    }
+                    if mode == SlackMode::Desktop {
+                        state.connected.store(false, Ordering::SeqCst);
+                        *state.detail.lock().await = det.detail.clone();
+                        emit_frame(
+                            &out_tx,
+                            PluginToHost::Status {
+                                request_id: None,
+                                connected: false,
+                                detail: Some(det.detail),
+                            },
+                        )
+                        .await;
+                        continue;
+                    }
+                }
+
+                match SlackConfig::from_env_and_connect_config(&config)
+                    .and_then(|cfg| HttpTransport::new(cfg.clone()).map(|t| (cfg, Arc::new(t))))
+                {
+                    Ok((cfg, transport)) => {
+                        *state.backend.lock().await = Some(ActiveBackend::Api(transport));
+                        if cfg.has_socket_mode() {
+                            match AppsNetConnector::new(cfg.clone()) {
+                                Ok(connector) => {
+                                    let (stop_tx, stop_rx) = watch::channel(false);
+                                    *state.stop_tx.lock().await = Some(stop_tx);
+                                    let task = tokio::spawn(run_gateway_loop(
+                                        connector,
+                                        cfg,
+                                        out_tx.clone(),
+                                        Arc::clone(&state),
+                                        stop_rx,
+                                    ));
+                                    *state.gateway_task.lock().await = Some(task);
+                                }
+                                Err(err) => {
+                                    state.connected.store(false, Ordering::SeqCst);
+                                    *state.detail.lock().await = err.clone();
+                                    emit_frame(
+                                        &out_tx,
+                                        PluginToHost::Status {
+                                            request_id: None,
+                                            connected: false,
+                                            detail: Some(err),
+                                        },
+                                    )
+                                    .await;
+                                }
+                            }
+                        } else {
+                            // Pure personal `xoxp-` user token mode
+                            state.connected.store(true, Ordering::SeqCst);
+                            let detail = "connected (user_token)".to_owned();
+                            *state.detail.lock().await = detail.clone();
+                            emit_frame(
+                                &out_tx,
+                                PluginToHost::Status {
+                                    request_id: None,
+                                    connected: true,
+                                    detail: Some(detail),
+                                },
+                            )
+                            .await;
+                        }
                     }
                     Err(err) => {
                         state.connected.store(false, Ordering::SeqCst);
@@ -606,70 +785,185 @@ where
                 emit_frame(&out_tx, PluginToHost::Shutdown { ok: true }).await;
                 break;
             }
-            HostToPlugin::AuthStart { request_id, .. }
-            | HostToPlugin::AuthPoll { request_id, .. } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::AuthError {
-                        request_id,
-                        error: "interactive auth not supported; configure required_env via secrets"
-                            .into(),
-                        retryable: false,
-                    },
-                )
-                .await;
+            HostToPlugin::AuthStart { request_id, params } => {
+                auth_draft.clear();
+                let reply = handle_slack_auth(request_id, &params, &mut auth_draft, true).await;
+                emit_frame(&out_tx, reply).await;
             }
-            HostToPlugin::ListConversations { request_id, .. } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::Conversations {
-                        request_id,
-                        conversations: Vec::new(),
-                        error: Some("list_conversations not supported".into()),
-                    },
-                )
-                .await;
+            HostToPlugin::AuthPoll {
+                request_id,
+                session_id: _,
+                params,
+            } => {
+                let reply = handle_slack_auth(request_id, &params, &mut auth_draft, false).await;
+                emit_frame(&out_tx, reply).await;
             }
-            HostToPlugin::ListContacts { request_id, .. } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::Contacts {
-                        request_id,
-                        contacts: Vec::new(),
-                        error: Some("list_contacts not supported".into()),
-                    },
-                )
-                .await;
+            HostToPlugin::ListConversations { request_id, limit } => {
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let backend = state.backend.lock().await.clone();
+                    let frame = match backend {
+                        Some(ActiveBackend::Api(api)) => {
+                            match api.list_conversations(limit).await {
+                                Ok(conversations) => PluginToHost::Conversations {
+                                    request_id,
+                                    conversations,
+                                    error: None,
+                                },
+                                Err(err) => PluginToHost::Conversations {
+                                    request_id,
+                                    conversations: Vec::new(),
+                                    error: Some(err),
+                                },
+                            }
+                        }
+                        Some(ActiveBackend::Desktop(desk)) => PluginToHost::Conversations {
+                            request_id,
+                            conversations: desk.list_conversations(limit).await,
+                            error: None,
+                        },
+                        None => PluginToHost::Conversations {
+                            request_id,
+                            conversations: Vec::new(),
+                            error: Some("Slack plugin is not connected".to_owned()),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
+            }
+            HostToPlugin::ListContacts {
+                request_id,
+                query,
+                limit,
+            } => {
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let backend = state.backend.lock().await.clone();
+                    let frame = match backend {
+                        Some(ActiveBackend::Api(api)) => {
+                            match api.list_contacts(query.as_deref(), limit).await {
+                                Ok(contacts) => PluginToHost::Contacts {
+                                    request_id,
+                                    contacts,
+                                    error: None,
+                                },
+                                Err(err) => PluginToHost::Contacts {
+                                    request_id,
+                                    contacts: Vec::new(),
+                                    error: Some(err),
+                                },
+                            }
+                        }
+                        Some(ActiveBackend::Desktop(desk)) => PluginToHost::Contacts {
+                            request_id,
+                            contacts: desk.list_contacts(query.as_deref(), limit).await,
+                            error: None,
+                        },
+                        None => PluginToHost::Contacts {
+                            request_id,
+                            contacts: Vec::new(),
+                            error: Some("Slack plugin is not connected".to_owned()),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
             HostToPlugin::FetchMessages {
                 request_id,
                 conversation_id,
-                ..
+                limit,
             } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::Messages {
-                        request_id,
-                        conversation_id,
-                        messages: Vec::new(),
-                        error: Some("fetch_messages not supported".into()),
-                    },
-                )
-                .await;
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let backend = state.backend.lock().await.clone();
+                    let frame = match backend {
+                        Some(ActiveBackend::Api(api)) => {
+                            match api.fetch_messages(&conversation_id, limit).await {
+                                Ok(messages) => PluginToHost::Messages {
+                                    request_id,
+                                    conversation_id,
+                                    messages,
+                                    error: None,
+                                },
+                                Err(err) => PluginToHost::Messages {
+                                    request_id,
+                                    conversation_id,
+                                    messages: Vec::new(),
+                                    error: Some(err),
+                                },
+                            }
+                        }
+                        Some(ActiveBackend::Desktop(desk)) => PluginToHost::Messages {
+                            request_id,
+                            conversation_id: conversation_id.clone(),
+                            messages: desk.fetch_messages(&conversation_id, limit).await,
+                            error: None,
+                        },
+                        None => PluginToHost::Messages {
+                            request_id,
+                            conversation_id,
+                            messages: Vec::new(),
+                            error: Some("Slack plugin is not connected".to_owned()),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
             HostToPlugin::InvokeAction {
-                request_id, action, ..
+                request_id,
+                action,
+                params,
             } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::ActionResult {
-                        request_id,
-                        ok: false,
-                        data: None,
-                        error: Some(format!("unknown action `{action}`")),
-                    },
-                )
-                .await;
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let normalized = action.trim().replace('.', "_");
+                    let backend = state.backend.lock().await.clone();
+                    let frame = match backend {
+                        Some(ActiveBackend::Api(api)) => {
+                            match api.invoke_action(&normalized, &params).await {
+                                Ok(data) => PluginToHost::ActionResult {
+                                    request_id,
+                                    ok: true,
+                                    data: Some(data),
+                                    error: None,
+                                },
+                                Err(err) => PluginToHost::ActionResult {
+                                    request_id,
+                                    ok: false,
+                                    data: None,
+                                    error: Some(err),
+                                },
+                            }
+                        }
+                        Some(ActiveBackend::Desktop(desk)) => {
+                            match desk.invoke_action(&normalized, &params).await {
+                                Ok(data) => PluginToHost::ActionResult {
+                                    request_id,
+                                    ok: true,
+                                    data: Some(data),
+                                    error: None,
+                                },
+                                Err(err) => PluginToHost::ActionResult {
+                                    request_id,
+                                    ok: false,
+                                    data: None,
+                                    error: Some(err),
+                                },
+                            }
+                        }
+                        None => PluginToHost::ActionResult {
+                            request_id,
+                            ok: false,
+                            data: None,
+                            error: Some("Slack plugin is not connected".to_owned()),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
         }
     }
@@ -695,39 +989,163 @@ async fn stop_gateway_task(state: &SharedState) {
     state.connected.store(false, Ordering::SeqCst);
 }
 
+async fn handle_slack_auth(
+    request_id: String,
+    params: &Value,
+    draft: &mut BTreeMap<String, String>,
+    allow_local_autodetect: bool,
+) -> PluginToHost {
+    if let Some(obj) = params.as_object() {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                draft.insert(k.clone(), s.to_owned());
+            }
+        }
+    }
+
+    let explicit_api = draft
+        .get("mode")
+        .or_else(|| draft.get(ENV_MODE))
+        .is_some_and(|m| m.eq_ignore_ascii_case("user_api") || m.eq_ignore_ascii_case("socket"))
+        || draft.contains_key("user_token")
+        || draft.contains_key(ENV_USER_TOKEN)
+        || draft.contains_key("app_token")
+        || draft.contains_key(ENV_APP_TOKEN);
+
+    if allow_local_autodetect && !explicit_api {
+        let probe_override = params.get("desktop_available").and_then(Value::as_bool);
+        let det = detect_local_desktop(probe_override).await;
+        if det.detected && det.signed_in {
+            let mut secrets = BTreeMap::new();
+            secrets.insert(ENV_MODE.to_owned(), "desktop".to_owned());
+            return PluginToHost::AuthComplete {
+                request_id,
+                secrets,
+                detail: Some(
+                    "Auto-detected signed-in local Slack.app — zero re-login required".to_owned(),
+                ),
+            };
+        }
+    }
+
+    let user_token = draft
+        .get("user_token")
+        .or_else(|| draft.get(ENV_USER_TOKEN))
+        .cloned();
+    let app_token = draft
+        .get("app_token")
+        .or_else(|| draft.get(ENV_APP_TOKEN))
+        .cloned();
+    let bot_token = draft
+        .get("bot_token")
+        .or_else(|| draft.get(ENV_BOT_TOKEN))
+        .cloned();
+
+    if user_token.is_none() && (app_token.is_none() || bot_token.is_none()) {
+        return PluginToHost::AuthChallenge {
+            request_id,
+            session_id: "slack_oauth_1".into(),
+            kind: AuthChallengeKind::Fields,
+            status: Some("needs_credentials".into()),
+            qr_url: None,
+            oauth_url: None,
+            fields: vec![
+                AuthFieldSpec {
+                    key: "user_token".into(),
+                    label: "Slack Personal User OAuth Token (xoxp-...)".into(),
+                    secret: true,
+                    required: false,
+                    default_value: None,
+                    placeholder: Some("xoxp-...".into()),
+                },
+                AuthFieldSpec {
+                    key: "app_token".into(),
+                    label: "Slack App-Level Socket Mode Token (xapp-..., optional)".into(),
+                    secret: true,
+                    required: false,
+                    default_value: None,
+                    placeholder: Some("xapp-...".into()),
+                },
+                AuthFieldSpec {
+                    key: "bot_token".into(),
+                    label: "Slack Bot Token (xoxb-..., optional)".into(),
+                    secret: true,
+                    required: false,
+                    default_value: None,
+                    placeholder: Some("xoxb-...".into()),
+                },
+            ],
+            detail: Some(
+                "No signed-in local Slack.app detected; provide a personal xoxp- User Token (or xapp-/xoxb- tokens)"
+                    .into(),
+            ),
+        };
+    }
+
+    let mut secrets = BTreeMap::new();
+    secrets.insert(ENV_MODE.to_owned(), "user_api".to_owned());
+    if let Some(ut) = user_token {
+        secrets.insert(ENV_USER_TOKEN.to_owned(), ut);
+    }
+    if let Some(at) = app_token {
+        secrets.insert(ENV_APP_TOKEN.to_owned(), at);
+    }
+    if let Some(bt) = bot_token {
+        secrets.insert(ENV_BOT_TOKEN.to_owned(), bt);
+    }
+    draft.clear();
+    PluginToHost::AuthComplete {
+        request_id,
+        secrets,
+        detail: Some("Configured Slack personal User Token / Socket Mode credentials".into()),
+    }
+}
+
 async fn handle_send(
     state: &SharedState,
     conversation_id: &str,
     text: &str,
     reply_to: Option<&str>,
 ) -> Result<(String, i64), String> {
-    let destination = parse_destination(conversation_id)?;
-    let thread_ts = match reply_to {
-        Some(reference) => {
-            let resolved = state
-                .replies
-                .lock()
-                .await
-                .get(reference, conversation_id)
-                .map(str::to_owned)
-                .unwrap_or_else(|| reference.to_owned());
-            if !valid_ts(&resolved) {
-                return Err("Slack reply_to must be a known event ID or timestamp".to_owned());
+    let destinations = parse_destinations(conversation_id)?;
+    let thread_ts = if destinations.len() == 1 {
+        match reply_to {
+            Some(reference) => {
+                let resolved = state
+                    .replies
+                    .lock()
+                    .await
+                    .get(reference, conversation_id)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| reference.to_owned());
+                if !valid_ts(&resolved) {
+                    return Err("Slack reply_to must be a known event ID or timestamp".to_owned());
+                }
+                Some(resolved)
             }
-            Some(resolved)
+            None => None,
         }
-        None => None,
+    } else {
+        None
     };
-    let transport = state
-        .transport
+    let backend = state
+        .backend
         .lock()
         .await
         .clone()
         .ok_or_else(|| "Slack plugin is not connected".to_owned())?;
-    let ts = transport
-        .send_text(destination, text, thread_ts.as_deref())
-        .await?;
-    Ok((ts, now_unix_ms()))
+    match backend {
+        ActiveBackend::Api(api) => {
+            let ts = api
+                .send_text_multi(&destinations, text, thread_ts.as_deref())
+                .await?;
+            Ok((ts, now_unix_ms()))
+        }
+        ActiveBackend::Desktop(desk) => {
+            let ids: Vec<String> = destinations.iter().map(Destination::canonical_id).collect();
+            desk.send_text(&ids, text, thread_ts.as_deref()).await
+        }
+    }
 }
 
 async fn read_bounded_line<R: AsyncBufRead + Unpin>(

@@ -5,27 +5,89 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use emo_proto::{
     AuthChallengeKind, AuthFieldSpec, Envelope, HostToPlugin, MAX_FRAME_BYTES, MessageKind,
-    PROTOCOL_VERSION, PluginToHost,
+    MessageView, PROTOCOL_VERSION, PluginActionSpec, PluginContact, PluginContactKind,
+    PluginConversation, PluginConversationKind, PluginToHost,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, watch};
 use zeroize::Zeroizing;
 
-use crate::config::{EmailConfig, ReconnectBudgetConfig};
-use crate::discovery::{
-    MailEndpoint, ProviderId, SecurityMode, discover_email, is_valid_email_address,
+use crate::config::{
+    ENV_ADDRESS, ENV_CREDENTIAL, ENV_MODE, EmailConfig, EmailMode, ReconnectBudgetConfig,
 };
-use crate::imap::poll_mailbox;
-use crate::mime::{ParsedEmail, format_rfc5322_message, generate_message_id, parse_raw_email};
-use crate::smtp::send_message;
+use crate::discovery::{
+    MailEndpoint, ProviderId, SecurityMode, discover_email_with_dns, is_valid_email_address,
+};
+use crate::imap::{
+    archive_message, fetch_recent_mailbox, list_folders, mark_message_read, wait_idle_or_poll,
+};
+use crate::local_mail::{LocalMailAdapter, LocalMailKind, detect_local_mail};
+use crate::mime::{
+    ParsedEmail, format_rfc5322_message_multi, generate_message_id, parse_raw_email,
+};
+use crate::smtp::send_message_multi;
 
 pub const PLUGIN_ID: &str = "email";
 pub const CHANNEL_ID: &str = "email";
 pub const DISPLAY_NAME: &str = "邮件";
 const MAX_THREADS: usize = 2_048;
 const SEEN_CAPACITY: usize = 4_096;
+
+pub fn capabilities() -> Vec<String> {
+    vec![
+        "receive_text".to_owned(),
+        "send_text".to_owned(),
+        "auth_discover".to_owned(),
+        "list_conversations".to_owned(),
+        "list_contacts".to_owned(),
+        "fetch_messages".to_owned(),
+    ]
+}
+
+pub fn action_specs() -> Vec<PluginActionSpec> {
+    vec![
+        PluginActionSpec {
+            name: "folder_list".to_owned(),
+            description: "List IMAP mailbox folders on the personal email account".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+            requires_approval: false,
+        },
+        PluginActionSpec {
+            name: "message_mark_read".to_owned(),
+            description: "Mark an email message as read (\\Seen) via IMAP UID STORE".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["uid"],
+                "properties": {
+                    "uid": { "type": "integer" },
+                    "folder": { "type": "string" }
+                }
+            }),
+            requires_approval: true,
+        },
+        PluginActionSpec {
+            name: "message_archive".to_owned(),
+            description:
+                "Archive an email message to the Archive folder via IMAP UID COPY + EXPUNGE"
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["uid"],
+                "properties": {
+                    "uid": { "type": "integer" },
+                    "folder": { "type": "string" },
+                    "archive_folder": { "type": "string" }
+                }
+            }),
+            requires_approval: true,
+        },
+    ]
+}
 
 pub fn hash_value(input: &str) -> String {
     let mut hasher = Sha256::new();
@@ -57,15 +119,19 @@ pub fn now_unix_ms() -> i64 {
 #[derive(Clone)]
 struct ThreadContext {
     reply_address: Zeroizing<String>,
+    participants: Vec<Zeroizing<String>>,
     subject: Zeroizing<String>,
     last_message_id: String,
     references: Vec<String>,
+    unread_count: u32,
+    last_activity_ms: i64,
 }
 
 /// Memory-only bounded thread index (zero disk persistence).
 struct ThreadIndex {
     entries: HashMap<String, ThreadContext>,
     order: VecDeque<String>,
+    correspondents: HashSet<String>,
 }
 
 impl ThreadIndex {
@@ -73,10 +139,11 @@ impl ThreadIndex {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            correspondents: HashSet::new(),
         }
     }
 
-    fn record(&mut self, thread_id: &str, parsed: &ParsedEmail) {
+    fn record(&mut self, thread_id: &str, parsed: &ParsedEmail, is_seen: bool, self_addr: &str) {
         let mut refs = parsed.references.clone();
         if let Some(in_reply) = &parsed.in_reply_to
             && !refs.iter().any(|r| r == in_reply)
@@ -86,11 +153,40 @@ impl ThreadIndex {
         if !refs.iter().any(|r| r == &parsed.message_id) {
             refs.push(parsed.message_id.clone());
         }
+
+        let mut participants = vec![parsed.from.clone()];
+        for addr in parsed.to.iter().chain(parsed.cc.iter()) {
+            if !participants.iter().any(|p| p.as_str() == addr.as_str()) {
+                participants.push(addr.clone());
+            }
+        }
+        for addr in &participants {
+            if !addr.as_str().eq_ignore_ascii_case(self_addr)
+                && self.correspondents.len() < MAX_THREADS
+            {
+                self.correspondents.insert(addr.as_str().to_owned());
+            }
+        }
+
+        let prev_unread = self
+            .entries
+            .get(thread_id)
+            .map(|c| c.unread_count)
+            .unwrap_or(0);
+        let unread_count = if is_seen {
+            prev_unread
+        } else {
+            prev_unread.saturating_add(1)
+        };
+
         let ctx = ThreadContext {
             reply_address: parsed.from.clone(),
+            participants,
             subject: parsed.subject.clone(),
             last_message_id: parsed.message_id.clone(),
             references: refs,
+            unread_count,
+            last_activity_ms: now_unix_ms(),
         };
         if self.entries.insert(thread_id.to_owned(), ctx).is_none() {
             self.order.push_back(thread_id.to_owned());
@@ -104,6 +200,59 @@ impl ThreadIndex {
 
     fn get(&self, thread_id: &str) -> Option<ThreadContext> {
         self.entries.get(thread_id).cloned()
+    }
+
+    fn conversations(&self, limit: Option<usize>) -> Vec<PluginConversation> {
+        let max = limit.unwrap_or(50).min(200);
+        self.order
+            .iter()
+            .rev()
+            .filter_map(|id| {
+                let ctx = self.entries.get(id)?;
+                let title = if ctx.subject.trim().is_empty() {
+                    ctx.reply_address.as_str().to_owned()
+                } else {
+                    ctx.subject.as_str().to_owned()
+                };
+                let kind = if ctx.participants.len() > 2 {
+                    PluginConversationKind::Group
+                } else {
+                    PluginConversationKind::Direct
+                };
+                Some(PluginConversation {
+                    conversation_id: id.clone(),
+                    title,
+                    kind,
+                    unread_count: ctx.unread_count,
+                    last_activity_ms: Some(ctx.last_activity_ms),
+                })
+            })
+            .take(max)
+            .collect()
+    }
+
+    fn contacts(&self, query: Option<&str>, limit: Option<usize>) -> Vec<PluginContact> {
+        let max = limit.unwrap_or(100).min(500);
+        let needle = query.map(|q| q.trim().to_ascii_lowercase());
+        let mut addrs: Vec<&String> = self.correspondents.iter().collect();
+        addrs.sort();
+        addrs
+            .into_iter()
+            .filter(|addr| match &needle {
+                Some(q) if !q.is_empty() => addr.to_ascii_lowercase().contains(q),
+                _ => true,
+            })
+            .take(max)
+            .map(|addr| {
+                let display = addr.split('@').next().unwrap_or(addr).to_owned();
+                PluginContact {
+                    contact_id: format!("mailto:{addr}"),
+                    display_name: display,
+                    kind: PluginContactKind::Friend,
+                    handle: Some(addr.clone()),
+                }
+            })
+            .collect()
     }
 }
 
@@ -174,6 +323,7 @@ struct SharedState {
     connected: AtomicBool,
     detail: Mutex<String>,
     config: Mutex<Option<EmailConfig>>,
+    local_mail: Mutex<Option<Arc<LocalMailAdapter>>>,
     threads: Mutex<ThreadIndex>,
     out_seq: AtomicU64,
     stop_tx: Mutex<Option<watch::Sender<bool>>>,
@@ -186,6 +336,7 @@ impl SharedState {
             connected: AtomicBool::new(false),
             detail: Mutex::new("disconnected".to_owned()),
             config: Mutex::new(None),
+            local_mail: Mutex::new(None),
             threads: Mutex::new(ThreadIndex::new()),
             out_seq: AtomicU64::new(0),
             stop_tx: Mutex::new(None),
@@ -215,12 +366,8 @@ async fn run_poll_loop(
         }
 
         let poll_res = {
-            let fut = poll_mailbox(&config, last_seen_uid);
-            tokio::pin!(fut);
-            tokio::select! {
-                _ = stop.changed() => None,
-                res = &mut fut => Some(res),
-            }
+            let res = wait_idle_or_poll(&config, last_seen_uid, &mut stop).await;
+            if *stop.borrow() { None } else { Some(res) }
         };
         let Some(poll_res) = poll_res else {
             break;
@@ -252,7 +399,12 @@ async fn run_poll_loop(
                     let fallback_id = format!("imap-uid-{}", fetched.uid);
                     if let Some(parsed) = parse_raw_email(&fetched.raw_rfc5322, &fallback_id) {
                         let thread_id = derive_thread_id(&parsed);
-                        state.threads.lock().await.record(&thread_id, &parsed);
+                        state.threads.lock().await.record(
+                            &thread_id,
+                            &parsed,
+                            fetched.is_seen,
+                            config.address(),
+                        );
                         let envelope = Envelope {
                             source: CHANNEL_ID.to_owned(),
                             conversation_id: thread_id,
@@ -284,9 +436,11 @@ async fn run_poll_loop(
                     last_seen_uid = Some(outcome.highest_uid);
                 }
 
-                tokio::select! {
-                    _ = stop.changed() => break,
-                    _ = tokio::time::sleep(config.poll_interval()) => {}
+                if !outcome.supports_idle {
+                    tokio::select! {
+                        _ = stop.changed() => break,
+                        _ = tokio::time::sleep(config.poll_interval()) => {}
+                    }
                 }
             }
             Err(err) => {
@@ -387,18 +541,89 @@ where
                         plugin_id: PLUGIN_ID.to_owned(),
                         channel_id: CHANNEL_ID.to_owned(),
                         display_name: DISPLAY_NAME.to_owned(),
-                        capabilities: vec![
-                            "receive_text".to_owned(),
-                            "send_text".to_owned(),
-                            "auth_discover".to_owned(),
-                        ],
-                        actions: Vec::new(),
+                        capabilities: capabilities(),
+                        actions: action_specs(),
                     },
                 )
                 .await;
             }
             HostToPlugin::Connect { config, .. } => {
                 stop_poll_task(&state).await;
+                *state.local_mail.lock().await = None;
+                *state.config.lock().await = None;
+
+                let mode_raw = config
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| std::env::var(ENV_MODE).ok())
+                    .unwrap_or_default();
+                let mode = match EmailMode::parse(&mode_raw) {
+                    Ok(m) => m,
+                    Err(err) => {
+                        state.connected.store(false, Ordering::SeqCst);
+                        *state.detail.lock().await = err.clone();
+                        emit_frame(
+                            &out_tx,
+                            PluginToHost::Status {
+                                request_id: None,
+                                connected: false,
+                                detail: Some(err),
+                            },
+                        )
+                        .await;
+                        continue;
+                    }
+                };
+
+                let has_imap_creds = std::env::var(ENV_ADDRESS)
+                    .ok()
+                    .is_some_and(|v| !v.trim().is_empty())
+                    && std::env::var(ENV_CREDENTIAL)
+                        .ok()
+                        .is_some_and(|v| !v.trim().is_empty());
+                let prefer_local = match mode {
+                    EmailMode::LocalMail | EmailMode::LarkMail | EmailMode::Outlook => true,
+                    EmailMode::ImapSmtp => false,
+                    EmailMode::Auto => !has_imap_creds,
+                };
+
+                if prefer_local {
+                    let probe_override = parse_local_mail_override(&config);
+                    let detected = if let Some(over) = probe_override {
+                        detect_local_mail(Some(over)).await
+                    } else {
+                        match mode {
+                            EmailMode::LocalMail => {
+                                detect_local_mail(Some(Some(LocalMailKind::AppleMail))).await
+                            }
+                            EmailMode::LarkMail => {
+                                detect_local_mail(Some(Some(LocalMailKind::LarkCliMail))).await
+                            }
+                            EmailMode::Outlook => {
+                                detect_local_mail(Some(Some(LocalMailKind::MicrosoftOutlook))).await
+                            }
+                            _ => detect_local_mail(None).await,
+                        }
+                    };
+                    if let Some(kind) = detected.kind {
+                        let adapter = Arc::new(LocalMailAdapter::new(kind));
+                        *state.local_mail.lock().await = Some(adapter);
+                        state.connected.store(true, Ordering::SeqCst);
+                        let detail = format!("connected ({})", kind.display_name());
+                        *state.detail.lock().await = detail.clone();
+                        emit_frame(
+                            &out_tx,
+                            PluginToHost::Status {
+                                request_id: None,
+                                connected: true,
+                                detail: Some(detail),
+                            },
+                        )
+                        .await;
+                        continue;
+                    }
+                }
 
                 match EmailConfig::from_env_and_connect_config(&config) {
                     Ok(cfg) => {
@@ -478,7 +703,7 @@ where
             }
             HostToPlugin::AuthStart { request_id, params } => {
                 auth_draft.clear();
-                let reply = handle_email_auth(request_id, &params, &mut auth_draft);
+                let reply = handle_email_auth(request_id, &params, &mut auth_draft, true).await;
                 emit_frame(&out_tx, reply).await;
             }
             HostToPlugin::AuthPoll {
@@ -486,60 +711,100 @@ where
                 session_id: _,
                 params,
             } => {
-                let reply = handle_email_auth(request_id, &params, &mut auth_draft);
+                let reply = handle_email_auth(request_id, &params, &mut auth_draft, false).await;
                 emit_frame(&out_tx, reply).await;
             }
-            HostToPlugin::ListConversations { request_id, .. } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::Conversations {
-                        request_id,
-                        conversations: Vec::new(),
-                        error: Some("list_conversations not supported".into()),
-                    },
-                )
-                .await;
+            HostToPlugin::ListConversations { request_id, limit } => {
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let frame = match handle_list_conversations(&state, limit).await {
+                        Ok(conversations) => PluginToHost::Conversations {
+                            request_id,
+                            conversations,
+                            error: None,
+                        },
+                        Err(err) => PluginToHost::Conversations {
+                            request_id,
+                            conversations: Vec::new(),
+                            error: Some(err),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
-            HostToPlugin::ListContacts { request_id, .. } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::Contacts {
-                        request_id,
-                        contacts: Vec::new(),
-                        error: Some("list_contacts not supported".into()),
-                    },
-                )
-                .await;
+            HostToPlugin::ListContacts {
+                request_id,
+                query,
+                limit,
+            } => {
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let frame = match handle_list_contacts(&state, query.as_deref(), limit).await {
+                        Ok(contacts) => PluginToHost::Contacts {
+                            request_id,
+                            contacts,
+                            error: None,
+                        },
+                        Err(err) => PluginToHost::Contacts {
+                            request_id,
+                            contacts: Vec::new(),
+                            error: Some(err),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
             HostToPlugin::FetchMessages {
                 request_id,
                 conversation_id,
-                ..
+                limit,
             } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::Messages {
-                        request_id,
-                        conversation_id,
-                        messages: Vec::new(),
-                        error: Some("fetch_messages not supported".into()),
-                    },
-                )
-                .await;
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let frame = match handle_fetch_messages(&state, &conversation_id, limit).await {
+                        Ok(messages) => PluginToHost::Messages {
+                            request_id,
+                            conversation_id,
+                            messages,
+                            error: None,
+                        },
+                        Err(err) => PluginToHost::Messages {
+                            request_id,
+                            conversation_id,
+                            messages: Vec::new(),
+                            error: Some(err),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
             HostToPlugin::InvokeAction {
-                request_id, action, ..
+                request_id,
+                action,
+                params,
             } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::ActionResult {
-                        request_id,
-                        ok: false,
-                        data: None,
-                        error: Some(format!("unknown action `{action}`")),
-                    },
-                )
-                .await;
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let frame = match handle_invoke_action(&state, &action, &params).await {
+                        Ok(data) => PluginToHost::ActionResult {
+                            request_id,
+                            ok: true,
+                            data: Some(data),
+                            error: None,
+                        },
+                        Err(err) => PluginToHost::ActionResult {
+                            request_id,
+                            ok: false,
+                            data: None,
+                            error: Some(err),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
         }
     }
@@ -557,10 +822,28 @@ fn security_mode_str(mode: SecurityMode) -> &'static str {
     }
 }
 
-fn handle_email_auth(
+fn parse_local_mail_override(params: &Value) -> Option<Option<LocalMailKind>> {
+    if let Some(raw) = params.get("local_mail_detected") {
+        if raw.is_null() || raw == &Value::Bool(false) {
+            return Some(None);
+        }
+        if let Some(s) = raw.as_str() {
+            return Some(match s {
+                "apple_mail" | "local_mail" | "mail_app" => Some(LocalMailKind::AppleMail),
+                "lark_mail" | "lark_cli" => Some(LocalMailKind::LarkCliMail),
+                "outlook" => Some(LocalMailKind::MicrosoftOutlook),
+                _ => None,
+            });
+        }
+    }
+    None
+}
+
+async fn handle_email_auth(
     request_id: String,
     params: &Value,
     draft: &mut BTreeMap<String, String>,
+    allow_local_autodetect: bool,
 ) -> PluginToHost {
     if let Some(obj) = params.as_object() {
         for (k, v) in obj {
@@ -579,6 +862,30 @@ fn handle_email_auth(
         .get("address")
         .or_else(|| draft.get("EMO_EMAIL_ADDRESS"))
         .cloned();
+    let explicit_imap = draft
+        .get("mode")
+        .or_else(|| draft.get(ENV_MODE))
+        .is_some_and(|m| m.eq_ignore_ascii_case("imap_smtp") || m.eq_ignore_ascii_case("imap"));
+
+    // Priority 1: Zero-perception local mail reuse (Mail.app / lark-cli mail / Outlook)
+    // when no email address or explicit imap_smtp mode was provided.
+    if allow_local_autodetect && address.is_none() && !explicit_imap {
+        let probe_override = parse_local_mail_override(params);
+        let det = detect_local_mail(probe_override).await;
+        if let Some(kind) = det.kind {
+            let mut secrets = BTreeMap::new();
+            secrets.insert(ENV_MODE.to_owned(), kind.as_str().to_owned());
+            return PluginToHost::AuthComplete {
+                request_id,
+                secrets,
+                detail: Some(format!(
+                    "Auto-detected {} — zero re-login required",
+                    kind.display_name()
+                )),
+            };
+        }
+    }
+
     let Some(address) = address else {
         return PluginToHost::AuthChallenge {
             request_id,
@@ -628,7 +935,11 @@ fn handle_email_auth(
         None => None,
     };
 
-    let discovery = match discover_email(&address, explicit_provider) {
+    let enable_dns = params
+        .get("enable_dns")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let discovery = match discover_email_with_dns(&address, explicit_provider, enable_dns).await {
         Ok(d) => d,
         Err(err) => {
             return PluginToHost::AuthError {
@@ -872,12 +1183,257 @@ async fn stop_poll_task(state: &SharedState) {
     state.connected.store(false, Ordering::SeqCst);
 }
 
+async fn hydrate_recent_if_needed(
+    state: &SharedState,
+    config: &EmailConfig,
+    limit: usize,
+) -> Result<(), String> {
+    let fetched = fetch_recent_mailbox(config, limit).await?;
+    let mut threads = state.threads.lock().await;
+    for msg in fetched {
+        let fallback_id = format!("imap-uid-{}", msg.uid);
+        if let Some(parsed) = parse_raw_email(&msg.raw_rfc5322, &fallback_id) {
+            let thread_id = derive_thread_id(&parsed);
+            threads.record(&thread_id, &parsed, msg.is_seen, config.address());
+        }
+    }
+    Ok(())
+}
+
+async fn handle_list_conversations(
+    state: &SharedState,
+    limit: Option<usize>,
+) -> Result<Vec<PluginConversation>, String> {
+    if let Some(local) = state.local_mail.lock().await.clone() {
+        return Ok(local.list_conversations(limit).await);
+    }
+    let config = state
+        .config
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "email plugin is not connected".to_owned())?;
+    let existing = state.threads.lock().await.conversations(limit);
+    if !existing.is_empty() {
+        return Ok(existing);
+    }
+    let _ = hydrate_recent_if_needed(state, &config, limit.unwrap_or(20)).await;
+    Ok(state.threads.lock().await.conversations(limit))
+}
+
+async fn handle_list_contacts(
+    state: &SharedState,
+    query: Option<&str>,
+    limit: Option<usize>,
+) -> Result<Vec<PluginContact>, String> {
+    if let Some(local) = state.local_mail.lock().await.clone() {
+        return Ok(local.list_contacts(query, limit).await);
+    }
+    let config = state
+        .config
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "email plugin is not connected".to_owned())?;
+    let existing = state.threads.lock().await.contacts(query, limit);
+    if !existing.is_empty() {
+        return Ok(existing);
+    }
+    let _ = hydrate_recent_if_needed(state, &config, 32).await;
+    Ok(state.threads.lock().await.contacts(query, limit))
+}
+
+async fn handle_fetch_messages(
+    state: &SharedState,
+    conversation_id: &str,
+    limit: Option<usize>,
+) -> Result<Vec<MessageView>, String> {
+    if let Some(local) = state.local_mail.lock().await.clone() {
+        return Ok(local.fetch_messages(conversation_id, limit).await);
+    }
+    let config = state
+        .config
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "email plugin is not connected".to_owned())?;
+    let max = limit.unwrap_or(20).min(32);
+    let fetched = fetch_recent_mailbox(&config, 32).await?;
+    let filter_addr = conversation_id
+        .strip_prefix("mailto:")
+        .map(|s| s.trim().to_ascii_lowercase());
+    let mut out = Vec::new();
+    let mut seq = 1u64;
+
+    for msg in fetched {
+        let fallback_id = format!("imap-uid-{}", msg.uid);
+        let Some(parsed) = parse_raw_email(&msg.raw_rfc5322, &fallback_id) else {
+            continue;
+        };
+        let thread_id = derive_thread_id(&parsed);
+        state
+            .threads
+            .lock()
+            .await
+            .record(&thread_id, &parsed, msg.is_seen, config.address());
+
+        let matches = if conversation_id.starts_with("thread:") {
+            thread_id == conversation_id
+        } else if let Some(ref addr) = filter_addr {
+            parsed.from.as_str().eq_ignore_ascii_case(addr)
+                || parsed
+                    .to
+                    .iter()
+                    .any(|t| t.as_str().eq_ignore_ascii_case(addr))
+        } else {
+            conversation_id.eq_ignore_ascii_case(config.folder())
+                || conversation_id == "folder:INBOX"
+        };
+        if !matches {
+            continue;
+        }
+        let envelope = Envelope {
+            source: CHANNEL_ID.to_owned(),
+            conversation_id: thread_id,
+            message_id: parsed.message_id.clone(),
+            timestamp_ms: now_unix_ms(),
+            sender_hash: hash_sender(parsed.from.as_str()),
+            kind: MessageKind::Text,
+            size: parsed.text.len(),
+            reply_to: parsed.in_reply_to.clone(),
+            mentions: Vec::new(),
+        };
+        if envelope.validate().is_ok() {
+            out.push(MessageView {
+                seq,
+                envelope,
+                text: Some(parsed.text.as_str().to_owned()),
+            });
+            seq += 1;
+            if out.len() >= max {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn handle_invoke_action(
+    state: &SharedState,
+    raw_action: &str,
+    params: &Value,
+) -> Result<Value, String> {
+    let action = raw_action.trim().replace('.', "_");
+    if let Some(local) = state.local_mail.lock().await.clone() {
+        return local.invoke_action(&action, params).await;
+    }
+    let config = state
+        .config
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "email plugin is not connected".to_owned())?;
+    match action.as_str() {
+        "folder_list" => {
+            let folders = list_folders(&config).await?;
+            Ok(json!({ "folders": folders }))
+        }
+        "message_mark_read" => {
+            let uid = params
+                .get("uid")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|v| *v >= 1)
+                .ok_or_else(|| "message_mark_read requires positive integer `uid`".to_owned())?;
+            let folder = params
+                .get("folder")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(config.folder());
+            mark_message_read(&config, folder, uid).await?;
+            Ok(json!({ "folder": folder, "uid": uid, "marked_read": true }))
+        }
+        "message_archive" => {
+            let uid = params
+                .get("uid")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|v| *v >= 1)
+                .ok_or_else(|| "message_archive requires positive integer `uid`".to_owned())?;
+            let folder = params
+                .get("folder")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(config.folder());
+            let archive_folder = params
+                .get("archive_folder")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Archive");
+            archive_message(&config, folder, uid, archive_folder).await?;
+            Ok(json!({
+                "folder": folder,
+                "archive_folder": archive_folder,
+                "uid": uid,
+                "archived": true
+            }))
+        }
+        other => Err(format!("unknown action `{other}`")),
+    }
+}
+
+/// Parses single/multi/CC email destinations:
+/// - `mailto:a@x.com` or `a@x.com`
+/// - `mailto:a@x.com,b@y.com;cc=c@z.com,d@w.com`
+/// - `multi:a@x.com,b@y.com`
+pub fn parse_email_recipients(raw: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("mailto:")
+        .or_else(|| raw.trim().strip_prefix("multi:"))
+        .unwrap_or(raw.trim());
+    let (to_part, cc_part) = match trimmed
+        .split_once(";cc=")
+        .or_else(|| trimmed.split_once("?cc="))
+    {
+        Some((t, c)) => (t, Some(c)),
+        None => (trimmed, None),
+    };
+    let mut to = Vec::new();
+    for item in to_part.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_valid_email_address(item) {
+            return Err(
+                "email destination must be a known thread:<id> or valid mailto:<address[,address][;cc=address]>"
+                    .to_owned(),
+            );
+        }
+        to.push(item.to_ascii_lowercase());
+    }
+    if to.is_empty() || to.len() > 32 {
+        return Err("email requires 1..=32 To recipients".to_owned());
+    }
+    let mut cc = Vec::new();
+    if let Some(cc_raw) = cc_part {
+        for item in cc_raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !is_valid_email_address(item) {
+                return Err("email CC recipient address is invalid".to_owned());
+            }
+            cc.push(item.to_ascii_lowercase());
+        }
+    }
+    Ok((to, cc))
+}
+
 async fn handle_send(
     state: &SharedState,
     conversation_id: &str,
     text: &str,
     reply_to: Option<&str>,
 ) -> Result<(String, i64), String> {
+    if let Some(local) = state.local_mail.lock().await.clone() {
+        let (to, cc) = parse_email_recipients(conversation_id)?;
+        return local.send_text(&to, &cc, text, reply_to).await;
+    }
     let config = state
         .config
         .lock()
@@ -885,53 +1441,48 @@ async fn handle_send(
         .clone()
         .ok_or_else(|| "email plugin is not connected".to_owned())?;
 
-    let (recipient, subject, in_reply_to, references) = if conversation_id.starts_with("thread:") {
-        let ctx = state
-            .threads
-            .lock()
-            .await
-            .get(conversation_id)
-            .ok_or_else(|| "unknown email thread conversation_id".to_owned())?;
-        let subj = if ctx.subject.is_empty() {
-            "Re: (no subject)".to_owned()
-        } else if ctx.subject.to_ascii_lowercase().starts_with("re:") {
-            ctx.subject.as_str().to_owned()
+    let (to_addrs, cc_addrs, subject, in_reply_to, references) =
+        if conversation_id.starts_with("thread:") {
+            let ctx = state
+                .threads
+                .lock()
+                .await
+                .get(conversation_id)
+                .ok_or_else(|| "unknown email thread conversation_id".to_owned())?;
+            let subj = if ctx.subject.is_empty() {
+                "Re: (no subject)".to_owned()
+            } else if ctx.subject.to_ascii_lowercase().starts_with("re:") {
+                ctx.subject.as_str().to_owned()
+            } else {
+                format!("Re: {}", ctx.subject.as_str())
+            };
+            let reply_id = reply_to
+                .map(str::to_owned)
+                .unwrap_or(ctx.last_message_id.clone());
+            (
+                vec![ctx.reply_address.as_str().to_owned()],
+                Vec::new(),
+                Zeroizing::new(subj),
+                Some(reply_id),
+                ctx.references,
+            )
         } else {
-            format!("Re: {}", ctx.subject.as_str())
+            let (to, cc) = parse_email_recipients(conversation_id)?;
+            (
+                to,
+                cc,
+                Zeroizing::new("Message from emo".to_owned()),
+                reply_to.map(str::to_owned),
+                Vec::new(),
+            )
         };
-        let reply_id = reply_to
-            .map(str::to_owned)
-            .unwrap_or(ctx.last_message_id.clone());
-        (
-            ctx.reply_address,
-            Zeroizing::new(subj),
-            Some(reply_id),
-            ctx.references,
-        )
-    } else {
-        let raw_addr = conversation_id
-            .strip_prefix("mailto:")
-            .unwrap_or(conversation_id)
-            .trim();
-        if !is_valid_email_address(raw_addr) {
-            return Err(
-                "email destination must be a known thread:<id> or valid mailto:<address>"
-                    .to_owned(),
-            );
-        }
-        (
-            Zeroizing::new(raw_addr.to_ascii_lowercase()),
-            Zeroizing::new("Message from emo".to_owned()),
-            reply_to.map(str::to_owned),
-            Vec::new(),
-        )
-    };
 
     let seq = state.out_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let msg_id = generate_message_id(config.address(), seq);
-    let rfc5322 = format_rfc5322_message(
+    let rfc5322 = format_rfc5322_message_multi(
         config.address(),
-        recipient.as_str(),
+        &to_addrs,
+        &cc_addrs,
         subject.as_str(),
         &msg_id,
         in_reply_to.as_deref(),
@@ -939,7 +1490,13 @@ async fn handle_send(
         text,
     )?;
 
-    send_message(&config, recipient.as_str(), &rfc5322).await?;
+    let mut all_rcpts = to_addrs;
+    for addr in cc_addrs {
+        if !all_rcpts.contains(&addr) {
+            all_rcpts.push(addr);
+        }
+    }
+    send_message_multi(&config, &all_rcpts, &rfc5322).await?;
     Ok((msg_id, now_unix_ms()))
 }
 

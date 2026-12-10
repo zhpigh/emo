@@ -186,6 +186,23 @@ fn manifest_passes_validation() {
     assert_eq!(manifest.id, "feishu");
     assert_eq!(manifest.channel_id, "feishu");
     assert_eq!(manifest.display_name, "飞书");
+    assert!(manifest.required_env.is_empty());
+    for cap in [
+        "receive_text",
+        "send_text",
+        "auth_oauth",
+        "auth_discover",
+        "list_conversations",
+        "list_contacts",
+        "fetch_messages",
+    ] {
+        assert!(manifest.capabilities.iter().any(|c| c == cap));
+    }
+    let actions: Vec<&str> = manifest.actions.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(actions, vec!["doc_read", "doc_create", "calendar_list"]);
+    assert!(!manifest.actions[0].requires_approval);
+    assert!(manifest.actions[1].requires_approval);
+    assert!(!manifest.actions[2].requires_approval);
 }
 
 #[tokio::test]
@@ -578,6 +595,300 @@ async fn bounded_reconnect_budget_exhausts_on_transient_endpoint_failures() {
         })
         .await;
     let _ = proc.finish_and_collect_stderr().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn feishu_personal_user_oauth_zero_relogin_pull_multi_send_and_extensions() {
+    const USER_TOKEN: &str = "u-feishu_personal_token_canary_8831";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let domain = format!("http://{addr}");
+
+    let sent_calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let sent_srv = Arc::clone(&sent_calls);
+    let saw_user_auth = Arc::new(AtomicUsize::new(0));
+    let auth_srv = Arc::clone(&saw_user_auth);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let sent = Arc::clone(&sent_srv);
+            let auth_cnt = Arc::clone(&auth_srv);
+            tokio::spawn(async move {
+                let Some(req) = read_http_request(&mut stream).await else {
+                    return;
+                };
+                if req
+                    .headers
+                    .get("authorization")
+                    .is_some_and(|v| v == &format!("Bearer {USER_TOKEN}"))
+                {
+                    auth_cnt.fetch_add(1, Ordering::SeqCst);
+                }
+                let path = req.target.as_str();
+                let is_post = !req.body.is_empty();
+                if path.starts_with("/open-apis/im/v1/chats") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "code": 0,
+                            "data": {
+                                "items": [
+                                    { "chat_id": "oc_grp_1", "name": "Product Team", "chat_mode": "group", "unread_count": 3 },
+                                    { "chat_id": "oc_dm_1", "name": "Alice", "chat_mode": "p2p", "unread_count": 1 }
+                                ]
+                            }
+                        }),
+                    )
+                    .await;
+                } else if path.starts_with("/open-apis/contact/v3/users") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "code": 0,
+                            "data": {
+                                "items": [
+                                    { "open_id": "ou_alice_1", "name": "Alice Wang", "email": "alice@feishu.cn" }
+                                ]
+                            }
+                        }),
+                    )
+                    .await;
+                } else if !is_post && path.starts_with("/open-apis/im/v1/messages") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "code": 0,
+                            "data": {
+                                "items": [
+                                    {
+                                        "message_id": "om_hist_1",
+                                        "create_time": "1700000000000",
+                                        "sender": { "id": "ou_alice_1" },
+                                        "body": { "content": "{\"text\":\"hello feishu history\"}" }
+                                    }
+                                ]
+                            }
+                        }),
+                    )
+                    .await;
+                } else if is_post && path.starts_with("/open-apis/im/v1/messages") {
+                    let body: Value = serde_json::from_str(&req.body).unwrap_or(json!({}));
+                    let mut g = sent.lock().await;
+                    g.push((path.to_owned(), body));
+                    let idx = g.len();
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "code": 0, "data": { "message_id": format!("om_sent_{idx}") } }),
+                    )
+                    .await;
+                } else if path == "/open-apis/docx/v1/documents/doxcn_123/raw_content" {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "code": 0, "data": { "content": "# Q4 Plan\nShip personal parity." } }),
+                    )
+                    .await;
+                } else if is_post && path == "/open-apis/docx/v1/documents" {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "code": 0, "data": { "document": { "document_id": "doxcn_new_9", "title": "Spec" } } }),
+                    )
+                    .await;
+                } else if path.starts_with("/open-apis/calendar/v4/calendars") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "code": 0, "data": { "calendar_list": [{ "calendar_id": "cal_primary", "summary": "Personal" }] } }),
+                    )
+                    .await;
+                } else {
+                    write_http_json(&mut stream, "404 Not Found", &json!({ "code": 404 })).await;
+                }
+            });
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut proc = PluginProc::spawn(
+        &[
+            ("EMO_FEISHU_USER_ACCESS_TOKEN", USER_TOKEN),
+            ("EMO_FEISHU_DOMAIN", &domain),
+        ],
+        home.path(),
+        tmp.path(),
+    );
+
+    // 1. Hello advertises all capabilities + 3 actions
+    proc.send(&HostToPlugin::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        host_version: "0.2.0".into(),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::Hello {
+            capabilities,
+            actions,
+            ..
+        } => {
+            assert!(capabilities.iter().any(|c| c == "list_contacts"));
+            assert!(capabilities.iter().any(|c| c == "list_conversations"));
+            assert!(capabilities.iter().any(|c| c == "fetch_messages"));
+            assert_eq!(actions.len(), 3);
+        }
+        other => panic!("expected Hello, got {other:?}"),
+    }
+
+    // 2. Zero-relogin Priority 1 (`lark-cli` detected) completes AuthStart immediately
+    proc.send(&HostToPlugin::AuthStart {
+        request_id: "auth-local".into(),
+        params: json!({ "local_detected": "local_cli" }),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::AuthComplete {
+            secrets, detail, ..
+        } => {
+            assert_eq!(
+                secrets.get("EMO_FEISHU_MODE").map(String::as_str),
+                Some("local_cli")
+            );
+            assert!(detail.unwrap().contains("zero re-login"));
+        }
+        other => panic!("expected local_cli AuthComplete, got {other:?}"),
+    }
+
+    // 3. Connect in pure User OAuth mode (no bot app_id/app_secret needed!)
+    proc.send(&HostToPlugin::Connect {
+        channel_id: "feishu".into(),
+        config: json!({ "mode": "oauth_api" }),
+    })
+    .await;
+    let _ = proc
+        .recv_until(Duration::from_secs(5), |f| {
+            matches!(
+                f,
+                PluginToHost::Status {
+                    connected: true,
+                    ..
+                }
+            )
+        })
+        .await;
+
+    // 4. ListConversations
+    proc.send(&HostToPlugin::ListConversations {
+        request_id: "c1".into(),
+        limit: Some(20),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::Conversations {
+            conversations,
+            error,
+            ..
+        } => {
+            assert!(error.is_none());
+            assert_eq!(conversations.len(), 2);
+            assert_eq!(conversations[0].conversation_id, "oc_grp_1");
+        }
+        other => panic!("expected Conversations, got {other:?}"),
+    }
+
+    // 5. ListContacts (contacts + groups)
+    proc.send(&HostToPlugin::ListContacts {
+        request_id: "ct1".into(),
+        query: None,
+        limit: Some(20),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::Contacts {
+            contacts, error, ..
+        } => {
+            assert!(error.is_none());
+            assert_eq!(contacts.len(), 3);
+        }
+        other => panic!("expected Contacts, got {other:?}"),
+    }
+
+    // 6. FetchMessages (in-memory, validated Envelope)
+    proc.send(&HostToPlugin::FetchMessages {
+        request_id: "m1".into(),
+        conversation_id: "oc_grp_1".into(),
+        limit: Some(10),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::Messages {
+            messages, error, ..
+        } => {
+            assert!(error.is_none());
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].envelope.validate().is_ok());
+            assert_eq!(messages[0].text.as_deref(), Some("hello feishu history"));
+        }
+        other => panic!("expected Messages, got {other:?}"),
+    }
+
+    // 7. Send multi-target (user open_id + group chat_id)
+    proc.send(&HostToPlugin::Send {
+        request_id: "s1".into(),
+        conversation_id: "multi:user:ou_alice_1,group:oc_grp_1".into(),
+        text: "hello personal feishu".into(),
+        reply_to: None,
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::SendResult { ok, message_id, .. } => {
+            assert!(ok);
+            assert_eq!(message_id.as_deref(), Some("om_sent_1,om_sent_2"));
+        }
+        other => panic!("expected SendResult, got {other:?}"),
+    }
+    assert_eq!(sent_calls.lock().await.len(), 2);
+
+    // 8. Unique Feishu extension actions: doc.read, doc_create, calendar_list
+    for (rid, act, params) in [
+        ("a1", "doc.read", json!({ "document_id": "doxcn_123" })),
+        ("a2", "doc_create", json!({ "title": "Spec" })),
+        ("a3", "calendar.list", json!({ "limit": 10 })),
+    ] {
+        proc.send(&HostToPlugin::InvokeAction {
+            request_id: rid.into(),
+            action: act.into(),
+            params,
+        })
+        .await;
+        match proc.recv(Duration::from_secs(5)).await {
+            PluginToHost::ActionResult { ok, data, .. } => {
+                assert!(ok, "action {act} failed");
+                assert!(data.is_some());
+            }
+            other => panic!("expected ActionResult for {act}, got {other:?}"),
+        }
+    }
+
+    assert!(saw_user_auth.load(Ordering::SeqCst) >= 7);
+
+    proc.send(&HostToPlugin::Shutdown { reason: None }).await;
+    let _ = proc
+        .recv_until(Duration::from_secs(5), |f| {
+            matches!(f, PluginToHost::Shutdown { ok: true })
+        })
+        .await;
+    let stderr = proc.finish_and_collect_stderr().await;
+    assert!(!stderr.contains(USER_TOKEN));
+    assert!(!stderr.contains("hello feishu history"));
     server.abort();
 }
 

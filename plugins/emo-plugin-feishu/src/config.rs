@@ -13,6 +13,8 @@ pub const PLUGIN_ID: &str = "feishu";
 pub const CHANNEL_ID: &str = "feishu";
 pub const DISPLAY_NAME: &str = "飞书";
 
+pub const ENV_MODE: &str = "EMO_FEISHU_MODE";
+pub const ENV_USER_ACCESS_TOKEN: &str = "EMO_FEISHU_USER_ACCESS_TOKEN";
 pub const ENV_APP_ID: &str = "EMO_FEISHU_APP_ID";
 pub const ENV_APP_SECRET: &str = "EMO_FEISHU_APP_SECRET";
 pub const ENV_DOMAIN: &str = "EMO_FEISHU_DOMAIN";
@@ -24,6 +26,28 @@ pub const ENV_RECONNECT_MAX_MS: &str = "EMO_FEISHU_RECONNECT_MAX_MS";
 pub const DEFAULT_DOMAIN: &str = "https://open.feishu.cn";
 pub const MAX_CREDENTIAL_BYTES: usize = 4_096;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeishuMode {
+    Auto,
+    LocalCli,
+    Desktop,
+    OauthApi,
+}
+
+impl FeishuMode {
+    pub fn parse(raw: &str) -> Result<Self, ConfigError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "local_cli" | "lark_cli" | "cli" => Ok(Self::LocalCli),
+            "desktop" | "local_desktop" => Ok(Self::Desktop),
+            "oauth_api" | "oauth" | "api" | "native" => Ok(Self::OauthApi),
+            other => Err(ConfigError::Invalid(format!(
+                "invalid Feishu mode `{other}` (expected auto, local_cli, desktop, or oauth_api)"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("feishu configuration error: {0}")]
@@ -32,8 +56,10 @@ pub enum ConfigError {
 
 #[derive(Clone)]
 pub struct FeishuConfig {
+    pub mode: FeishuMode,
     pub app_id: String,
     pub app_secret: Zeroizing<String>,
+    pub user_access_token: Option<Zeroizing<String>>,
     pub domain: Url,
     pub bot_open_id: Option<String>,
     pub reconnect: ReconnectPolicy,
@@ -42,8 +68,13 @@ pub struct FeishuConfig {
 impl fmt::Debug for FeishuConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FeishuConfig")
+            .field("mode", &self.mode)
             .field("app_id_len", &self.app_id.len())
             .field("app_secret", &"<redacted>")
+            .field(
+                "user_access_token",
+                &self.user_access_token.as_ref().map(|_| "<redacted>"),
+            )
             .field("domain_host", &self.domain.host_str())
             .field("has_bot_open_id", &self.bot_open_id.is_some())
             .field("reconnect", &self.reconnect)
@@ -53,15 +84,31 @@ impl fmt::Debug for FeishuConfig {
 
 impl FeishuConfig {
     pub fn from_env_and_json(config_json: &Value) -> Result<Self, ConfigError> {
-        let app_id = read_opt_str(config_json, "app_id", &[ENV_APP_ID])
-            .ok_or_else(|| ConfigError::Invalid(format!("missing {ENV_APP_ID}")))?;
-        let app_secret = read_opt_str(config_json, "app_secret", &[ENV_APP_SECRET])
-            .ok_or_else(|| ConfigError::Invalid(format!("missing {ENV_APP_SECRET}")))?;
-        if app_id.is_empty() || app_id.len() > MAX_CREDENTIAL_BYTES {
+        let mode_raw = read_opt_str(config_json, "mode", &[ENV_MODE]).unwrap_or_default();
+        let mode = FeishuMode::parse(&mode_raw)?;
+
+        let app_id = read_opt_str(config_json, "app_id", &[ENV_APP_ID]).unwrap_or_default();
+        let app_secret =
+            read_opt_str(config_json, "app_secret", &[ENV_APP_SECRET]).unwrap_or_default();
+        let user_access_token =
+            read_opt_str(config_json, "user_access_token", &[ENV_USER_ACCESS_TOKEN])
+                .map(Zeroizing::new);
+
+        if user_access_token.is_none() && (app_id.is_empty() || app_secret.is_empty()) {
+            return Err(ConfigError::Invalid(format!(
+                "missing {ENV_USER_ACCESS_TOKEN} or {ENV_APP_ID}/{ENV_APP_SECRET}"
+            )));
+        }
+        if app_id.len() > MAX_CREDENTIAL_BYTES {
             return Err(ConfigError::Invalid("invalid app_id".into()));
         }
-        if app_secret.is_empty() || app_secret.len() > MAX_CREDENTIAL_BYTES {
+        if app_secret.len() > MAX_CREDENTIAL_BYTES {
             return Err(ConfigError::Invalid("invalid app_secret".into()));
+        }
+        if let Some(ref uat) = user_access_token
+            && (uat.is_empty() || uat.len() > MAX_CREDENTIAL_BYTES)
+        {
+            return Err(ConfigError::Invalid("invalid user_access_token".into()));
         }
 
         let domain_raw = read_opt_str(config_json, "domain", &[ENV_DOMAIN])
@@ -84,12 +131,18 @@ impl FeishuConfig {
         let reconnect = ReconnectPolicy::validated(max_attempts, base_ms, max_ms);
 
         Ok(Self {
+            mode,
             app_id,
             app_secret: Zeroizing::new(app_secret),
+            user_access_token,
             domain,
             bot_open_id,
             reconnect,
         })
+    }
+
+    pub fn has_app_credentials(&self) -> bool {
+        !self.app_id.is_empty() && !self.app_secret.is_empty()
     }
 
     pub fn is_loopback_domain(&self) -> bool {

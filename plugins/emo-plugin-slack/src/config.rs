@@ -5,6 +5,8 @@ use serde_json::Value;
 use url::Url;
 use zeroize::Zeroizing;
 
+pub const ENV_MODE: &str = "EMO_SLACK_MODE";
+pub const ENV_USER_TOKEN: &str = "EMO_SLACK_USER_TOKEN";
 pub const ENV_APP_TOKEN: &str = "EMO_SLACK_APP_TOKEN";
 pub const ENV_BOT_TOKEN: &str = "EMO_SLACK_BOT_TOKEN";
 pub const ENV_MAX_RECONNECT_ATTEMPTS: &str = "EMO_SLACK_MAX_RECONNECT_ATTEMPTS";
@@ -12,6 +14,26 @@ pub const OFFICIAL_API_BASE: &str = "https://slack.com/api";
 pub const DEFAULT_MAX_RECONNECT_ATTEMPTS: u32 = 10;
 pub const DEFAULT_INITIAL_BACKOFF_MS: u64 = 1_000;
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlackMode {
+    Auto,
+    Desktop,
+    UserApi,
+}
+
+impl SlackMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "desktop" | "local" | "local_desktop" => Ok(Self::Desktop),
+            "user_api" | "user" | "socket" | "native" => Ok(Self::UserApi),
+            other => Err(format!(
+                "invalid Slack mode `{other}` (expected auto, desktop, or user_api)"
+            )),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconnectBudgetConfig {
@@ -33,6 +55,8 @@ impl Default for ReconnectBudgetConfig {
 /// Credentials remain zeroized in memory and redacted in debug output.
 #[derive(Clone)]
 pub struct SlackConfig {
+    mode: SlackMode,
+    user_token: Option<Zeroizing<String>>,
     app_token: Zeroizing<String>,
     bot_token: Zeroizing<String>,
     api_base: String,
@@ -43,6 +67,8 @@ pub struct SlackConfig {
 impl SlackConfig {
     pub fn new(app_token: impl Into<String>, bot_token: impl Into<String>) -> Self {
         Self {
+            mode: SlackMode::UserApi,
+            user_token: None,
             app_token: Zeroizing::new(app_token.into()),
             bot_token: Zeroizing::new(bot_token.into()),
             api_base: OFFICIAL_API_BASE.to_owned(),
@@ -51,10 +77,48 @@ impl SlackConfig {
         }
     }
 
+    pub fn new_user_token(user_token: impl Into<String>) -> Self {
+        Self {
+            mode: SlackMode::UserApi,
+            user_token: Some(Zeroizing::new(user_token.into())),
+            app_token: Zeroizing::new(String::new()),
+            bot_token: Zeroizing::new(String::new()),
+            api_base: OFFICIAL_API_BASE.to_owned(),
+            loopback_mode: false,
+            reconnect: ReconnectBudgetConfig::default(),
+        }
+    }
+
+    pub fn with_user_token(mut self, user_token: impl Into<String>) -> Self {
+        self.user_token = Some(Zeroizing::new(user_token.into()));
+        self
+    }
+
     pub fn from_env_and_connect_config(connect_config: &Value) -> Result<Self, String> {
-        let app_token = read_required_env(ENV_APP_TOKEN)?;
-        let bot_token = read_required_env(ENV_BOT_TOKEN)?;
-        let mut cfg = Self::new(app_token, bot_token);
+        let mode_raw = read_opt_str(connect_config, "mode", ENV_MODE).unwrap_or_default();
+        let mode = SlackMode::parse(&mode_raw)?;
+
+        let user_token = read_opt_str(connect_config, "user_token", ENV_USER_TOKEN);
+        let app_token =
+            read_opt_str(connect_config, "app_token", ENV_APP_TOKEN).unwrap_or_default();
+        let bot_token =
+            read_opt_str(connect_config, "bot_token", ENV_BOT_TOKEN).unwrap_or_default();
+
+        if user_token.is_none() && (app_token.is_empty() || bot_token.is_empty()) {
+            return Err(format!(
+                "missing required Slack token ({ENV_USER_TOKEN} or {ENV_APP_TOKEN} + {ENV_BOT_TOKEN})"
+            ));
+        }
+
+        let mut cfg = Self {
+            mode,
+            user_token: user_token.map(Zeroizing::new),
+            app_token: Zeroizing::new(app_token),
+            bot_token: Zeroizing::new(bot_token),
+            api_base: OFFICIAL_API_BASE.to_owned(),
+            loopback_mode: false,
+            reconnect: ReconnectBudgetConfig::default(),
+        };
 
         if let Ok(raw) = std::env::var(ENV_MAX_RECONNECT_ATTEMPTS)
             && !raw.trim().is_empty()
@@ -94,6 +158,27 @@ impl SlackConfig {
         Ok(cfg)
     }
 
+    pub fn mode(&self) -> SlackMode {
+        self.mode
+    }
+
+    pub fn user_token(&self) -> Option<&str> {
+        self.user_token.as_ref().map(|s| s.as_str())
+    }
+
+    pub fn has_socket_mode(&self) -> bool {
+        !self.app_token.is_empty()
+    }
+
+    /// Prefers personal `xoxp-` user token over `xoxb-` bot token for Web API calls.
+    pub fn api_token(&self) -> &str {
+        self.user_token
+            .as_ref()
+            .map(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.bot_token.as_str())
+    }
+
     pub fn app_token(&self) -> &str {
         &self.app_token
     }
@@ -115,8 +200,20 @@ impl SlackConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        validate_token(self.app_token(), ENV_APP_TOKEN, "xapp-")?;
-        validate_token(self.bot_token(), ENV_BOT_TOKEN, "xoxb-")?;
+        if let Some(ut) = self.user_token() {
+            validate_token(ut, ENV_USER_TOKEN, "xoxp-")?;
+        }
+        if !self.app_token.is_empty() {
+            validate_token(self.app_token(), ENV_APP_TOKEN, "xapp-")?;
+        }
+        if !self.bot_token.is_empty() {
+            validate_token(self.bot_token(), ENV_BOT_TOKEN, "xoxb-")?;
+        }
+        if self.user_token.is_none() && (self.app_token.is_empty() || self.bot_token.is_empty()) {
+            return Err(format!(
+                "Slack requires {ENV_USER_TOKEN} (`xoxp-`) or {ENV_APP_TOKEN} + {ENV_BOT_TOKEN}"
+            ));
+        }
         if self.reconnect.max_attempts == 0 {
             return Err("Slack max_reconnect_attempts must be >= 1".to_owned());
         }
@@ -127,6 +224,11 @@ impl SlackConfig {
 impl fmt::Debug for SlackConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SlackConfig")
+            .field("mode", &self.mode)
+            .field(
+                "user_token",
+                &self.user_token.as_ref().map(|_| "<redacted>"),
+            )
             .field("app_token", &"<redacted>")
             .field("bot_token", &"<redacted>")
             .field("api_base", &self.api_base)
@@ -136,14 +238,22 @@ impl fmt::Debug for SlackConfig {
     }
 }
 
-fn read_required_env(name: &str) -> Result<String, String> {
-    match std::env::var(name) {
-        Ok(val) if !val.is_empty() => Ok(val),
-        Ok(_) | Err(std::env::VarError::NotPresent) => {
-            Err(format!("missing required environment variable {name}"))
-        }
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} must contain valid Unicode")),
+fn read_opt_str(config_json: &Value, key: &str, env_key: &str) -> Option<String> {
+    if let Some(val) = config_json
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(val.to_owned());
     }
+    if let Ok(val) = std::env::var(env_key) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
 }
 
 fn validate_token(token: &str, name: &str, prefix: &str) -> Result<(), String> {

@@ -18,8 +18,21 @@ pub async fn send_message(
     recipient: &str,
     rfc5322_dot_stuffed: &[u8],
 ) -> Result<(), String> {
-    if !is_valid_email_address(recipient) {
-        return Err("SMTP recipient address is invalid".to_owned());
+    send_message_multi(config, &[recipient.to_owned()], rfc5322_dot_stuffed).await
+}
+
+pub async fn send_message_multi(
+    config: &EmailConfig,
+    recipients: &[String],
+    rfc5322_dot_stuffed: &[u8],
+) -> Result<(), String> {
+    if recipients.is_empty() || recipients.len() > 64 {
+        return Err("SMTP requires 1..=64 recipients".to_owned());
+    }
+    for recipient in recipients {
+        if !is_valid_email_address(recipient) {
+            return Err("SMTP recipient address is invalid".to_owned());
+        }
     }
     let tls_cfg = build_client_config(config.test_ca_pem())?;
     let endpoint = config.smtp();
@@ -76,9 +89,11 @@ pub async fn send_message(
     write_smtp_line(reader.get_mut(), mail_from.as_bytes()).await?;
     expect_code(&mut reader, 250).await?;
 
-    let rcpt_to = Zeroizing::new(format!("RCPT TO:<{recipient}>"));
-    write_smtp_line(reader.get_mut(), rcpt_to.as_bytes()).await?;
-    expect_code(&mut reader, 250).await?;
+    for recipient in recipients {
+        let rcpt_to = Zeroizing::new(format!("RCPT TO:<{recipient}>"));
+        write_smtp_line(reader.get_mut(), rcpt_to.as_bytes()).await?;
+        expect_code(&mut reader, 250).await?;
+    }
 
     write_smtp_line(reader.get_mut(), b"DATA").await?;
     expect_code(&mut reader, 354).await?;

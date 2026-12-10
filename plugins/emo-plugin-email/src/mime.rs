@@ -14,6 +14,8 @@ const MAX_REFERENCE_IDS: usize = 32;
 #[derive(Clone)]
 pub struct ParsedEmail {
     pub from: Zeroizing<String>,
+    pub to: Vec<Zeroizing<String>>,
+    pub cc: Vec<Zeroizing<String>>,
     pub subject: Zeroizing<String>,
     pub message_id: String,
     pub in_reply_to: Option<String>,
@@ -43,6 +45,14 @@ pub fn parse_raw_email(raw: &[u8], fallback_id: &str) -> Option<ParsedEmail> {
         return None;
     }
 
+    let to = headers
+        .get("to")
+        .map(|v| extract_all_addresses(v))
+        .unwrap_or_default();
+    let cc = headers
+        .get("cc")
+        .map(|v| extract_all_addresses(v))
+        .unwrap_or_default();
     let subject = headers.get("subject").cloned().unwrap_or_default();
     let message_id = headers
         .get("message-id")
@@ -73,6 +83,8 @@ pub fn parse_raw_email(raw: &[u8], fallback_id: &str) -> Option<ParsedEmail> {
 
     Some(ParsedEmail {
         from: Zeroizing::new(from.to_ascii_lowercase()),
+        to,
+        cc,
         subject: Zeroizing::new(subject),
         message_id,
         in_reply_to,
@@ -124,6 +136,24 @@ fn extract_first_address(header_val: &str) -> Option<String> {
         return Some(addr.trim().to_owned());
     }
     Some(first.to_owned())
+}
+
+fn extract_all_addresses(header_val: &str) -> Vec<Zeroizing<String>> {
+    let mut out = Vec::new();
+    for segment in header_val.split(',').take(32) {
+        let trimmed = segment.trim();
+        let raw = if let Some((_, rest)) = trimmed.rsplit_once('<')
+            && let Some((addr, _)) = rest.split_once('>')
+        {
+            addr.trim()
+        } else {
+            trimmed
+        };
+        if is_valid_email_address(raw) {
+            out.push(Zeroizing::new(raw.to_ascii_lowercase()));
+        }
+    }
+    out
 }
 
 pub fn parse_message_ids(value: &str) -> Vec<String> {
@@ -284,7 +314,7 @@ pub fn generate_message_id(from_address: &str, seq: u64) -> String {
 }
 
 /// Build an RFC 5322 plain-text UTF-8 message ready for SMTP `DATA` with
-/// RFC 5321 dot-stuffing applied.
+/// RFC 5321 dot-stuffing applied (single recipient convenience wrapper).
 pub fn format_rfc5322_message(
     from: &str,
     to: &str,
@@ -294,8 +324,38 @@ pub fn format_rfc5322_message(
     references: &[String],
     body_text: &str,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
-    if !is_valid_email_address(from) || !is_valid_email_address(to) {
+    format_rfc5322_message_multi(
+        from,
+        &[to.to_owned()],
+        &[],
+        subject,
+        message_id,
+        in_reply_to,
+        references,
+        body_text,
+    )
+}
+
+/// Build an RFC 5322 plain-text UTF-8 message supporting single/multiple `To`
+/// and optional `Cc` recipients with RFC 5321 dot-stuffing applied.
+#[allow(clippy::too_many_arguments)]
+pub fn format_rfc5322_message_multi(
+    from: &str,
+    to: &[String],
+    cc: &[String],
+    subject: &str,
+    message_id: &str,
+    in_reply_to: Option<&str>,
+    references: &[String],
+    body_text: &str,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    if !is_valid_email_address(from) || to.is_empty() {
         return Err("email sender or recipient address is invalid".to_owned());
+    }
+    for addr in to.iter().chain(cc.iter()) {
+        if !is_valid_email_address(addr) {
+            return Err("email recipient address is invalid".to_owned());
+        }
     }
     if body_text.is_empty() || body_text.len() > MAX_BODY_BYTES {
         return Err("email body is empty or exceeds size limit".to_owned());
@@ -303,10 +363,23 @@ pub fn format_rfc5322_message(
 
     let safe_subject = sanitize_header_value(subject);
     let safe_msg_id = sanitize_header_value(message_id);
+    let to_header = to
+        .iter()
+        .map(|a| format!("<{a}>"))
+        .collect::<Vec<_>>()
+        .join(", ");
 
     let mut out = Zeroizing::new(Vec::with_capacity(body_text.len() + 512));
     out.extend_from_slice(format!("From: <{from}>\r\n").as_bytes());
-    out.extend_from_slice(format!("To: <{to}>\r\n").as_bytes());
+    out.extend_from_slice(format!("To: {to_header}\r\n").as_bytes());
+    if !cc.is_empty() {
+        let cc_header = cc
+            .iter()
+            .map(|a| format!("<{a}>"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.extend_from_slice(format!("Cc: {cc_header}\r\n").as_bytes());
+    }
     out.extend_from_slice(format!("Subject: {safe_subject}\r\n").as_bytes());
     out.extend_from_slice(format!("Message-ID: <{safe_msg_id}>\r\n").as_bytes());
     if let Some(reply_id) = in_reply_to {

@@ -1,6 +1,10 @@
-//! Standalone Telegram Bot API Channel Plugin Protocol v1 binary.
-//! Connects outbound via official Bot API long polling (`getUpdates`) and
-//! `sendMessage`. Never persists message bodies or logs bot token URLs.
+//! Standalone Telegram Personal Account Channel Plugin Protocol v1 binary.
+//!
+//! Priority 1 (`mode=auto` default): zero-relogin detection of a signed-in local
+//! `Telegram.app` / `Telegram Lite.app` desktop client.
+//! Priority 2 (`mtproto`): official open-source Telegram Personal MTProto User API
+//! (`grammers-client`) with QR or phone+code/2FA login and auth-key-only 0600 session
+//! storage (zero message bodies on disk).
 
 use tokio::io::{BufReader, stdin, stdout};
 

@@ -8,6 +8,7 @@
 
 pub mod config;
 pub mod frame;
+pub mod local;
 pub mod reconnect;
 pub mod runtime;
 pub mod transport;

@@ -100,16 +100,41 @@ fn manifest_validates_against_plugin_contract() {
     assert_eq!(manifest.channel_id, "slack");
     assert_eq!(manifest.display_name, "Slack");
     assert_eq!(manifest.protocol_version, PROTOCOL_VERSION);
+    assert!(manifest.required_env.is_empty());
     assert!(
         manifest
-            .required_env
+            .optional_env
+            .contains(&"EMO_SLACK_USER_TOKEN".to_owned())
+    );
+    assert!(
+        manifest
+            .optional_env
             .contains(&"EMO_SLACK_APP_TOKEN".to_owned())
     );
     assert!(
         manifest
-            .required_env
+            .optional_env
             .contains(&"EMO_SLACK_BOT_TOKEN".to_owned())
     );
+    for cap in [
+        "receive_text",
+        "send_text",
+        "auth_oauth",
+        "auth_discover",
+        "list_conversations",
+        "list_contacts",
+        "fetch_messages",
+    ] {
+        assert!(manifest.capabilities.iter().any(|c| c == cap));
+    }
+    let actions: Vec<&str> = manifest.actions.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(
+        actions,
+        vec!["reaction_add", "thread_reply", "channel_members"]
+    );
+    assert!(manifest.actions[0].requires_approval);
+    assert!(manifest.actions[1].requires_approval);
+    assert!(!manifest.actions[2].requires_approval);
 }
 
 #[tokio::test]
@@ -467,5 +492,320 @@ async fn bounded_reconnect_budget_exhausts_cleanly() {
         PluginToHost::Shutdown { ok: true }
     );
     let _ = child.wait().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn personal_xoxp_user_token_zero_relogin_pull_multi_send_and_extensions() {
+    const USER_TOKEN: &str = "xoxp-personal-user-canary-5521";
+    let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+
+    let sent_calls = Arc::new(Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+    let sent_srv = Arc::clone(&sent_calls);
+    let saw_user_auth = Arc::new(AtomicUsize::new(0));
+    let auth_srv = Arc::clone(&saw_user_auth);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = api_listener.accept().await else {
+                break;
+            };
+            let sent = Arc::clone(&sent_srv);
+            let auth_cnt = Arc::clone(&auth_srv);
+            tokio::spawn(async move {
+                let Some((_method, path, auth, body)) = read_http_request(&mut stream).await else {
+                    return;
+                };
+                if auth.contains(&format!("Bearer {USER_TOKEN}")) {
+                    auth_cnt.fetch_add(1, Ordering::SeqCst);
+                }
+                if path.starts_with("/api/conversations.list") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "ok": true,
+                            "channels": [
+                                { "id": "C100", "name": "general", "is_channel": true, "unread_count_display": 2 },
+                                { "id": "D200", "user": "U_ALICE", "is_im": true, "unread_count_display": 1 }
+                            ]
+                        })
+                        .to_string(),
+                    )
+                    .await;
+                } else if path.starts_with("/api/users.list") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "ok": true,
+                            "members": [
+                                { "id": "U_ALICE", "name": "alice", "real_name": "Alice Kim", "deleted": false, "is_bot": false },
+                                { "id": "U_BOT", "name": "bot", "real_name": "Bot", "deleted": false, "is_bot": true }
+                            ]
+                        })
+                        .to_string(),
+                    )
+                    .await;
+                } else if path.starts_with("/api/conversations.history") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "ok": true,
+                            "messages": [
+                                { "ts": "1700000000.000100", "user": "U_ALICE", "text": "hello slack history" }
+                            ]
+                        })
+                        .to_string(),
+                    )
+                    .await;
+                } else if path == "/api/conversations.open" {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "ok": true, "channel": { "id": "D_OPENED_1" } }).to_string(),
+                    )
+                    .await;
+                } else if path == "/api/chat.postMessage" {
+                    let parsed: serde_json::Value =
+                        serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+                    let mut g = sent.lock().await;
+                    g.push((path, parsed));
+                    let idx = g.len();
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "ok": true, "ts": format!("170000000{idx}.000100") }).to_string(),
+                    )
+                    .await;
+                } else if path == "/api/reactions.add" {
+                    write_http_json(&mut stream, "200 OK", &json!({ "ok": true }).to_string())
+                        .await;
+                } else if path.starts_with("/api/conversations.members") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "ok": true, "members": ["U_ALICE", "U_BOB"] }).to_string(),
+                    )
+                    .await;
+                } else {
+                    write_http_json(
+                        &mut stream,
+                        "404 Not Found",
+                        &json!({ "ok": false, "error": "not_found" }).to_string(),
+                    )
+                    .await;
+                }
+            });
+        }
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_emo-plugin-slack"))
+        .env_clear()
+        .env("EMO_SLACK_USER_TOKEN", USER_TOKEN)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    // 1. Hello handshake verifies capabilities + 3 extension actions
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            host_version: "0.2.0".into(),
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::Hello {
+            capabilities,
+            actions,
+            ..
+        } => {
+            assert!(capabilities.iter().any(|c| c == "list_contacts"));
+            assert!(capabilities.iter().any(|c| c == "list_conversations"));
+            assert!(capabilities.iter().any(|c| c == "fetch_messages"));
+            assert_eq!(actions.len(), 3);
+        }
+        other => panic!("expected Hello, got {other:?}"),
+    }
+
+    // 2. Zero-relogin Priority 1 desktop auto-detection
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::AuthStart {
+            request_id: "sl-auto".into(),
+            params: json!({ "desktop_available": true }),
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::AuthComplete {
+            secrets, detail, ..
+        } => {
+            assert_eq!(
+                secrets.get("EMO_SLACK_MODE").map(String::as_str),
+                Some("desktop")
+            );
+            assert!(detail.unwrap().contains("zero re-login"));
+        }
+        other => panic!("expected desktop AuthComplete, got {other:?}"),
+    }
+
+    // 3. Connect in pure personal xoxp- user token mode (no xapp- required!)
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::Connect {
+            channel_id: "slack".into(),
+            config: json!({
+                "mode": "user_api",
+                "api_base": format!("http://127.0.0.1:{}/api", api_addr.port())
+            }),
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::Status {
+            connected: true, ..
+        } => {}
+        other => panic!("expected connected Status, got {other:?}"),
+    }
+
+    // 4. ListConversations, ListContacts, FetchMessages
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::ListConversations {
+            request_id: "c1".into(),
+            limit: Some(10),
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::Conversations {
+            conversations,
+            error,
+            ..
+        } => {
+            assert!(error.is_none());
+            assert_eq!(conversations.len(), 2);
+        }
+        other => panic!("expected Conversations, got {other:?}"),
+    }
+
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::ListContacts {
+            request_id: "ct1".into(),
+            query: Some("Kim".into()),
+            limit: Some(10),
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::Contacts {
+            contacts, error, ..
+        } => {
+            assert!(error.is_none());
+            assert_eq!(contacts.len(), 1);
+            assert_eq!(contacts[0].contact_id, "user:U_ALICE");
+        }
+        other => panic!("expected Contacts, got {other:?}"),
+    }
+
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::FetchMessages {
+            request_id: "m1".into(),
+            conversation_id: "channel:C100".into(),
+            limit: Some(10),
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::Messages {
+            messages, error, ..
+        } => {
+            assert!(error.is_none());
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].envelope.validate().is_ok());
+            assert_eq!(messages[0].text.as_deref(), Some("hello slack history"));
+        }
+        other => panic!("expected Messages, got {other:?}"),
+    }
+
+    // 5. Send multi-target (channel + user DM opened automatically via conversations.open)
+    send_frame(
+        &mut stdin,
+        &HostToPlugin::Send {
+            request_id: "s1".into(),
+            conversation_id: "multi:channel:C100,user:U_ALICE".into(),
+            text: "hello personal slack".into(),
+            reply_to: None,
+        },
+    )
+    .await;
+    match recv_frame(&mut stdout).await {
+        PluginToHost::SendResult { ok, message_id, .. } => {
+            assert!(ok);
+            assert!(message_id.unwrap().contains(','));
+        }
+        other => panic!("expected SendResult, got {other:?}"),
+    }
+    assert_eq!(sent_calls.lock().await.len(), 2);
+
+    // 6. Unique extension actions: reaction.add, thread_reply, channel.members
+    for (rid, act, params) in [
+        (
+            "a1",
+            "reaction.add",
+            json!({ "channel": "channel:C100", "timestamp": "1700000000.000100", "name": "thumbsup" }),
+        ),
+        (
+            "a2",
+            "thread_reply",
+            json!({ "conversation_id": "channel:C100", "thread_ts": "1700000000.000100", "text": "thread answer" }),
+        ),
+        (
+            "a3",
+            "channel.members",
+            json!({ "channel": "channel:C100" }),
+        ),
+    ] {
+        send_frame(
+            &mut stdin,
+            &HostToPlugin::InvokeAction {
+                request_id: rid.into(),
+                action: act.into(),
+                params,
+            },
+        )
+        .await;
+        match recv_frame(&mut stdout).await {
+            PluginToHost::ActionResult { ok, data, .. } => {
+                assert!(ok, "action {act} failed");
+                assert!(data.is_some());
+            }
+            other => panic!("expected ActionResult for {act}, got {other:?}"),
+        }
+    }
+
+    assert!(saw_user_auth.load(Ordering::SeqCst) >= 8);
+
+    send_frame(&mut stdin, &HostToPlugin::Shutdown { reason: None }).await;
+    assert_eq!(
+        recv_frame(&mut stdout).await,
+        PluginToHost::Shutdown { ok: true }
+    );
+    drop(stdin);
+    let output = child.wait_with_output().await.unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains(USER_TOKEN));
+    assert!(!stderr.contains("hello slack history"));
     server.abort();
 }
