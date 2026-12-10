@@ -13,6 +13,9 @@ pub const PLUGIN_ID: &str = "dingtalk";
 pub const CHANNEL_ID: &str = "dingtalk";
 pub const DISPLAY_NAME: &str = "钉钉";
 
+pub const ENV_MODE: &str = "EMO_DINGTALK_MODE";
+pub const ENV_USER_ACCESS_TOKEN: &str = "EMO_DINGTALK_USER_ACCESS_TOKEN";
+pub const ENV_UNION_ID: &str = "EMO_DINGTALK_UNION_ID";
 pub const ENV_CLIENT_ID: &str = "EMO_DINGTALK_CLIENT_ID";
 pub const ENV_CLIENT_SECRET: &str = "EMO_DINGTALK_CLIENT_SECRET";
 pub const ENV_ROBOT_CODE: &str = "EMO_DINGTALK_ROBOT_CODE";
@@ -24,6 +27,26 @@ pub const ENV_RECONNECT_MAX_MS: &str = "EMO_DINGTALK_RECONNECT_MAX_MS";
 pub const DEFAULT_API_BASE: &str = "https://api.dingtalk.com";
 pub const MAX_CREDENTIAL_BYTES: usize = 4_096;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DingTalkMode {
+    Auto,
+    Desktop,
+    OauthApi,
+}
+
+impl DingTalkMode {
+    pub fn parse(raw: &str) -> Result<Self, ConfigError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "desktop" | "local" | "local_desktop" => Ok(Self::Desktop),
+            "oauth_api" | "oauth" | "stream" | "native" => Ok(Self::OauthApi),
+            other => Err(ConfigError::Invalid(format!(
+                "invalid DingTalk mode `{other}` (expected auto, desktop, or oauth_api)"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("dingtalk configuration error: {0}")]
@@ -32,8 +55,11 @@ pub enum ConfigError {
 
 #[derive(Clone)]
 pub struct DingTalkConfig {
+    pub mode: DingTalkMode,
     pub client_id: String,
     pub client_secret: Zeroizing<String>,
+    pub user_access_token: Option<Zeroizing<String>>,
+    pub union_id: Option<String>,
     pub robot_code: String,
     pub api_base: Url,
     pub reconnect: ReconnectPolicy,
@@ -42,8 +68,14 @@ pub struct DingTalkConfig {
 impl fmt::Debug for DingTalkConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DingTalkConfig")
+            .field("mode", &self.mode)
             .field("client_id_len", &self.client_id.len())
             .field("client_secret", &"<redacted>")
+            .field(
+                "user_access_token",
+                &self.user_access_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("has_union_id", &self.union_id.is_some())
             .field("robot_code_len", &self.robot_code.len())
             .field("api_base_host", &self.api_base.host_str())
             .field("reconnect", &self.reconnect)
@@ -53,15 +85,33 @@ impl fmt::Debug for DingTalkConfig {
 
 impl DingTalkConfig {
     pub fn from_env_and_json(config_json: &Value) -> Result<Self, ConfigError> {
-        let client_id = read_opt_str(config_json, "client_id", &[ENV_CLIENT_ID])
-            .ok_or_else(|| ConfigError::Invalid(format!("missing {ENV_CLIENT_ID}")))?;
-        let client_secret = read_opt_str(config_json, "client_secret", &[ENV_CLIENT_SECRET])
-            .ok_or_else(|| ConfigError::Invalid(format!("missing {ENV_CLIENT_SECRET}")))?;
-        if client_id.is_empty() || client_id.len() > MAX_CREDENTIAL_BYTES {
+        let mode_raw = read_opt_str(config_json, "mode", &[ENV_MODE]).unwrap_or_default();
+        let mode = DingTalkMode::parse(&mode_raw)?;
+
+        let client_id =
+            read_opt_str(config_json, "client_id", &[ENV_CLIENT_ID]).unwrap_or_default();
+        let client_secret =
+            read_opt_str(config_json, "client_secret", &[ENV_CLIENT_SECRET]).unwrap_or_default();
+        let user_access_token =
+            read_opt_str(config_json, "user_access_token", &[ENV_USER_ACCESS_TOKEN])
+                .map(Zeroizing::new);
+        let union_id = read_opt_str(config_json, "union_id", &[ENV_UNION_ID]);
+
+        if user_access_token.is_none() && (client_id.is_empty() || client_secret.is_empty()) {
+            return Err(ConfigError::Invalid(format!(
+                "missing {ENV_USER_ACCESS_TOKEN} or {ENV_CLIENT_ID}/{ENV_CLIENT_SECRET}"
+            )));
+        }
+        if client_id.len() > MAX_CREDENTIAL_BYTES {
             return Err(ConfigError::Invalid("invalid client_id".into()));
         }
-        if client_secret.is_empty() || client_secret.len() > MAX_CREDENTIAL_BYTES {
+        if client_secret.len() > MAX_CREDENTIAL_BYTES {
             return Err(ConfigError::Invalid("invalid client_secret".into()));
+        }
+        if let Some(ref uat) = user_access_token
+            && (uat.is_empty() || uat.len() > MAX_CREDENTIAL_BYTES)
+        {
+            return Err(ConfigError::Invalid("invalid user_access_token".into()));
         }
 
         let robot_code = read_opt_str(config_json, "robot_code", &[ENV_ROBOT_CODE])
@@ -85,12 +135,19 @@ impl DingTalkConfig {
         let reconnect = ReconnectPolicy::validated(max_attempts, base_ms, max_ms);
 
         Ok(Self {
+            mode,
             client_id,
             client_secret: Zeroizing::new(client_secret),
+            user_access_token,
+            union_id,
             robot_code,
             api_base,
             reconnect,
         })
+    }
+
+    pub fn has_stream_credentials(&self) -> bool {
+        !self.client_id.is_empty() && !self.client_secret.is_empty()
     }
 
     pub fn is_loopback_api(&self) -> bool {

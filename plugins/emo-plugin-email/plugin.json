@@ -6,9 +6,20 @@
   "version": "0.2.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-email",
-  "capabilities": ["receive_text", "send_text", "auth_discover"],
-  "required_env": ["EMO_EMAIL_ADDRESS", "EMO_EMAIL_CREDENTIAL"],
+  "capabilities": [
+    "receive_text",
+    "send_text",
+    "auth_discover",
+    "list_conversations",
+    "list_contacts",
+    "fetch_messages"
+  ],
+  "required_env": [],
   "optional_env": [
+    "EMO_EMAIL_MODE",
+    "EMO_EMAIL_AUTO_LAUNCH",
+    "EMO_EMAIL_ADDRESS",
+    "EMO_EMAIL_CREDENTIAL",
     "EMO_EMAIL_AUTH_MODE",
     "EMO_EMAIL_PROVIDER",
     "EMO_EMAIL_IMAP_HOST",
@@ -20,5 +31,43 @@
     "EMO_EMAIL_FOLDER",
     "EMO_EMAIL_POLL_MS",
     "EMO_EMAIL_MAX_RECONNECT_ATTEMPTS"
+  ],
+  "actions": [
+    {
+      "name": "folder_list",
+      "description": "List mailbox folders on the personal email account",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "requires_approval": false
+    },
+    {
+      "name": "message_mark_read",
+      "description": "Mark an email message as read (\\Seen)",
+      "input_schema": {
+        "type": "object",
+        "required": ["uid"],
+        "properties": {
+          "uid": { "type": "integer" },
+          "folder": { "type": "string" }
+        }
+      },
+      "requires_approval": true
+    },
+    {
+      "name": "message_archive",
+      "description": "Archive an email message to the Archive folder",
+      "input_schema": {
+        "type": "object",
+        "required": ["uid"],
+        "properties": {
+          "uid": { "type": "integer" },
+          "folder": { "type": "string" },
+          "archive_folder": { "type": "string" }
+        }
+      },
+      "requires_approval": true
+    }
   ]
 }

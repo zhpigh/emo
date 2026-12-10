@@ -8,6 +8,7 @@ use crate::discovery::{
     MailEndpoint, ProviderId, SecurityMode, discover_email, is_valid_email_address,
 };
 
+pub const ENV_MODE: &str = "EMO_EMAIL_MODE";
 pub const ENV_ADDRESS: &str = "EMO_EMAIL_ADDRESS";
 pub const ENV_CREDENTIAL: &str = "EMO_EMAIL_CREDENTIAL";
 pub const ENV_AUTH_MODE: &str = "EMO_EMAIL_AUTH_MODE";
@@ -26,6 +27,30 @@ pub const DEFAULT_POLL_MS: u64 = 15_000;
 pub const DEFAULT_MAX_RECONNECT_ATTEMPTS: u32 = 10;
 pub const DEFAULT_INITIAL_BACKOFF_MS: u64 = 1_000;
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 60_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailMode {
+    Auto,
+    LocalMail,
+    LarkMail,
+    Outlook,
+    ImapSmtp,
+}
+
+impl EmailMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "local_mail" | "apple_mail" | "mail_app" => Ok(Self::LocalMail),
+            "lark_mail" | "lark_cli" | "feishu_mail" => Ok(Self::LarkMail),
+            "outlook" | "microsoft_outlook" => Ok(Self::Outlook),
+            "imap_smtp" | "imap" | "native" => Ok(Self::ImapSmtp),
+            other => Err(format!(
+                "invalid EMO_EMAIL_MODE `{other}` (expected auto, local_mail, lark_mail, outlook, or imap_smtp)"
+            )),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthMode {

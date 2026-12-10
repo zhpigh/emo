@@ -18,8 +18,11 @@ pub enum ProviderId {
     Icloud,
     QqMail,
     TencentExmail,
+    FeishuMail,
+    AliyunEnterprise,
     Netease163,
     Netease126,
+    NeteaseYeah,
     NeteaseEnterprise,
     Fastmail,
     Yahoo,
@@ -36,8 +39,11 @@ impl ProviderId {
             Self::Icloud => "icloud",
             Self::QqMail => "qq-mail",
             Self::TencentExmail => "tencent-exmail",
+            Self::FeishuMail => "feishu-mail",
+            Self::AliyunEnterprise => "aliyun-enterprise",
             Self::Netease163 => "netease-163",
             Self::Netease126 => "netease-126",
+            Self::NeteaseYeah => "netease-yeah",
             Self::NeteaseEnterprise => "netease-enterprise",
             Self::Fastmail => "fastmail",
             Self::Yahoo => "yahoo",
@@ -50,14 +56,19 @@ impl ProviderId {
     pub fn from_name(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "gmail" => Some(Self::Gmail),
-            "outlook" | "microsoft-365-outlook" | "exchange" | "office365" => {
+            "outlook" | "microsoft-365-outlook" | "exchange" | "office365" | "m365" => {
                 Some(Self::Microsoft365Outlook)
             }
             "icloud" => Some(Self::Icloud),
             "qq" | "qq-mail" => Some(Self::QqMail),
-            "exmail" | "tencent-exmail" => Some(Self::TencentExmail),
-            "163" | "netease-163" => Some(Self::Netease163),
+            "exmail" | "wecom-exmail" | "tencent-exmail" => Some(Self::TencentExmail),
+            "feishu" | "feishu-mail" | "lark" | "lark-mail" => Some(Self::FeishuMail),
+            "aliyun" | "qiye-aliyun" | "aliyun-enterprise" | "dingtalk-mail" => {
+                Some(Self::AliyunEnterprise)
+            }
+            "163" | "netease-163" | "mailmaster" => Some(Self::Netease163),
             "126" | "netease-126" => Some(Self::Netease126),
+            "yeah" | "netease-yeah" => Some(Self::NeteaseYeah),
             "qiye-163" | "netease-enterprise" => Some(Self::NeteaseEnterprise),
             "fastmail" => Some(Self::Fastmail),
             "yahoo" => Some(Self::Yahoo),
@@ -124,6 +135,7 @@ pub struct ProviderProfile {
 pub enum DiscoverySource {
     ExplicitProvider,
     LocalRegistry,
+    DnsMxSrv,
     GenericFallback,
 }
 
@@ -226,9 +238,21 @@ pub fn profile_for_provider(id: ProviderId) -> ProviderProfile {
         },
         ProviderId::TencentExmail => ProviderProfile {
             id,
-            display_name: "腾讯企业邮箱".to_owned(),
+            display_name: "企业微信邮箱 / 腾讯企业邮箱".to_owned(),
             imap: Some(ep("imap.exmail.qq.com", 993, SecurityMode::ImplicitTls)),
             smtp: Some(ep("smtp.exmail.qq.com", 465, SecurityMode::ImplicitTls)),
+        },
+        ProviderId::FeishuMail => ProviderProfile {
+            id,
+            display_name: "飞书邮箱 (Feishu Mail)".to_owned(),
+            imap: Some(ep("imap.feishu.cn", 993, SecurityMode::ImplicitTls)),
+            smtp: Some(ep("smtp.feishu.cn", 465, SecurityMode::ImplicitTls)),
+        },
+        ProviderId::AliyunEnterprise => ProviderProfile {
+            id,
+            display_name: "钉钉 / 阿里企业邮箱".to_owned(),
+            imap: Some(ep("imap.qiye.aliyun.com", 993, SecurityMode::ImplicitTls)),
+            smtp: Some(ep("smtp.qiye.aliyun.com", 465, SecurityMode::ImplicitTls)),
         },
         ProviderId::Netease163 => ProviderProfile {
             id,
@@ -241,6 +265,12 @@ pub fn profile_for_provider(id: ProviderId) -> ProviderProfile {
             display_name: "网易 126 邮箱".to_owned(),
             imap: Some(ep("imap.126.com", 993, SecurityMode::ImplicitTls)),
             smtp: Some(ep("smtp.126.com", 465, SecurityMode::ImplicitTls)),
+        },
+        ProviderId::NeteaseYeah => ProviderProfile {
+            id,
+            display_name: "网易 yeah.net 邮箱".to_owned(),
+            imap: Some(ep("imap.yeah.net", 993, SecurityMode::ImplicitTls)),
+            smtp: Some(ep("smtp.yeah.net", 465, SecurityMode::ImplicitTls)),
         },
         ProviderId::NeteaseEnterprise => ProviderProfile {
             id,
@@ -295,6 +325,9 @@ pub fn provider_for_domain(domain: &str) -> Option<ProviderId> {
         "qq.com" | "foxmail.com" => Some(ProviderId::QqMail),
         "163.com" => Some(ProviderId::Netease163),
         "126.com" => Some(ProviderId::Netease126),
+        "yeah.net" => Some(ProviderId::NeteaseYeah),
+        "feishu.cn" | "larksuite.com" => Some(ProviderId::FeishuMail),
+        "aliyun.com" | "dingtalk.com" => Some(ProviderId::AliyunEnterprise),
         "fastmail.com" | "fastmail.fm" => Some(ProviderId::Fastmail),
         "yahoo.com" | "ymail.com" | "rocketmail.com" => Some(ProviderId::Yahoo),
         "zoho.com" => Some(ProviderId::Zoho),
@@ -304,11 +337,188 @@ pub fn provider_for_domain(domain: &str) -> Option<ProviderId> {
         _ if d == "exmail.qq.com" || d.ends_with(".exmail.qq.com") => {
             Some(ProviderId::TencentExmail)
         }
+        _ if d == "qiye.aliyun.com" || d.ends_with(".qiye.aliyun.com") => {
+            Some(ProviderId::AliyunEnterprise)
+        }
         _ if d == "qiye.163.com" || d.ends_with(".qiye.163.com") => {
             Some(ProviderId::NeteaseEnterprise)
         }
         _ => None,
     }
+}
+
+/// Maps DNS MX hostnames for custom corporate domains to known hosted mail providers.
+pub fn infer_provider_from_mx_records(mx_hosts: &[&str]) -> Option<ProviderId> {
+    for raw in mx_hosts {
+        let host = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            continue;
+        }
+        if host.ends_with("feishu.cn") || host.ends_with("larksuite.com") {
+            return Some(ProviderId::FeishuMail);
+        }
+        if host.ends_with("exmail.qq.com")
+            || host.ends_with("mxbiz1.qq.com")
+            || host.ends_with("mxbiz2.qq.com")
+        {
+            return Some(ProviderId::TencentExmail);
+        }
+        if host.ends_with("mxhichina.com")
+            || host.ends_with("qiye.aliyun.com")
+            || host.ends_with("aliyun.com")
+        {
+            return Some(ProviderId::AliyunEnterprise);
+        }
+        if host.ends_with("qiye.163.com") || host.ends_with("ym.163.com") {
+            return Some(ProviderId::NeteaseEnterprise);
+        }
+        if host.ends_with("google.com") || host.ends_with("googlemail.com") {
+            return Some(ProviderId::Gmail);
+        }
+        if host.ends_with("protection.outlook.com")
+            || host.ends_with("outlook.com")
+            || host.ends_with("hotmail.com")
+        {
+            return Some(ProviderId::Microsoft365Outlook);
+        }
+        if host.ends_with("icloud.com") || host.ends_with("me.com") {
+            return Some(ProviderId::Icloud);
+        }
+        if host.ends_with("fastmail.com") || host.ends_with("messagingengine.com") {
+            return Some(ProviderId::Fastmail);
+        }
+        if host.ends_with("zoho.com") {
+            return Some(ProviderId::Zoho);
+        }
+    }
+    None
+}
+
+/// Parses a `dig +short SRV` line (`priority weight port target.`) into a `MailEndpoint`.
+pub fn parse_srv_endpoint(line: &str, security: SecurityMode) -> Option<MailEndpoint> {
+    let mut parts = line.split_whitespace();
+    let _priority: u16 = parts.next()?.parse().ok()?;
+    let _weight: u16 = parts.next()?.parse().ok()?;
+    let port: u16 = parts.next()?.parse().ok()?;
+    let host = parts.next()?.trim_end_matches('.').to_ascii_lowercase();
+    let ep = MailEndpoint {
+        host,
+        port,
+        security,
+    };
+    ep.validate().ok()?;
+    Some(ep)
+}
+
+/// Asynchronous discovery combining built-in provider table + optional DNS MX/SRV lookup
+/// (RFC 6186 `_imaps._tcp` / `_submissions._tcp` / `_submission._tcp` + MX provider inference).
+pub async fn discover_email_with_dns(
+    address: &str,
+    explicit_provider: Option<ProviderId>,
+    enable_dns: bool,
+) -> Result<DiscoveryResult, String> {
+    let base = discover_email(address, explicit_provider)?;
+    if !enable_dns || base.source != DiscoverySource::GenericFallback {
+        return Ok(base);
+    }
+
+    // 1. Try DNS MX provider inference for hosted custom domains (Feishu Mail, WeCom Exmail,
+    //    Aliyun/DingTalk Enterprise, NetEase Enterprise, Google Workspace, M365).
+    if let Some(mx_hosts) = query_dns_mx(&base.domain).await {
+        let refs: Vec<&str> = mx_hosts.iter().map(String::as_str).collect();
+        if let Some(provider) = infer_provider_from_mx_records(&refs) {
+            return Ok(DiscoveryResult {
+                masked_address: base.masked_address,
+                domain: base.domain,
+                provider,
+                source: DiscoverySource::DnsMxSrv,
+                profile: profile_for_provider(provider),
+            });
+        }
+    }
+
+    // 2. Try RFC 6186 SRV records (`_imaps._tcp.<domain>` and `_submissions._tcp.<domain>`).
+    let imap = query_dns_srv(
+        &format!("_imaps._tcp.{}", base.domain),
+        SecurityMode::ImplicitTls,
+    )
+    .await
+    .or(query_dns_srv(
+        &format!("_imap._tcp.{}", base.domain),
+        SecurityMode::StartTls,
+    )
+    .await);
+    let smtp = query_dns_srv(
+        &format!("_submissions._tcp.{}", base.domain),
+        SecurityMode::ImplicitTls,
+    )
+    .await
+    .or(query_dns_srv(
+        &format!("_submission._tcp.{}", base.domain),
+        SecurityMode::StartTls,
+    )
+    .await);
+    if imap.is_some() || smtp.is_some() {
+        return Ok(DiscoveryResult {
+            masked_address: base.masked_address,
+            domain: base.domain,
+            provider: ProviderId::GenericImapSmtp,
+            source: DiscoverySource::DnsMxSrv,
+            profile: ProviderProfile {
+                id: ProviderId::GenericImapSmtp,
+                display_name: "Discovered via DNS SRV".to_owned(),
+                imap,
+                smtp,
+            },
+        });
+    }
+
+    Ok(base)
+}
+
+async fn query_dns_mx(domain: &str) -> Option<Vec<String>> {
+    if !is_valid_domain(domain) {
+        return None;
+    }
+    let fut = tokio::process::Command::new("dig")
+        .args(["+time=2", "+tries=1", "+short", "MX", domain])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let hosts: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .map(|h| h.trim_end_matches('.').to_owned())
+        .filter(|h| !h.is_empty())
+        .collect();
+    (!hosts.is_empty()).then_some(hosts)
+}
+
+async fn query_dns_srv(record: &str, security: SecurityMode) -> Option<MailEndpoint> {
+    let fut = tokio::process::Command::new("dig")
+        .args(["+time=2", "+tries=1", "+short", "SRV", record])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| parse_srv_endpoint(l, security))
 }
 
 pub fn discover_email(

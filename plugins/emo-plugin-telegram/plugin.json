@@ -6,7 +6,67 @@
   "version": "0.2.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-telegram",
-  "capabilities": ["receive_text", "send_text"],
-  "required_env": ["EMO_TELEGRAM_BOT_TOKEN"],
-  "optional_env": ["EMO_TELEGRAM_MAX_RECONNECT_ATTEMPTS"]
+  "capabilities": [
+    "receive_text",
+    "send_text",
+    "auth_qr",
+    "auth_discover",
+    "list_conversations",
+    "list_contacts",
+    "fetch_messages"
+  ],
+  "required_env": [],
+  "optional_env": [
+    "EMO_TELEGRAM_MODE",
+    "EMO_TELEGRAM_AUTO_LAUNCH",
+    "EMO_TELEGRAM_API_ID",
+    "EMO_TELEGRAM_API_HASH",
+    "EMO_TELEGRAM_SESSION",
+    "EMO_TELEGRAM_SESSION_FILE",
+    "EMO_TELEGRAM_MAX_RECONNECT_ATTEMPTS"
+  ],
+  "actions": [
+    {
+      "name": "message_react",
+      "description": "React to a Telegram message with an emoji (personal account)",
+      "input_schema": {
+        "type": "object",
+        "required": ["conversation_id", "message_id", "emoji"],
+        "properties": {
+          "conversation_id": { "type": "string" },
+          "message_id": { "type": "integer" },
+          "emoji": { "type": "string" }
+        }
+      },
+      "requires_approval": true
+    },
+    {
+      "name": "chat_pin",
+      "description": "Pin a message in a Telegram chat, group, or channel",
+      "input_schema": {
+        "type": "object",
+        "required": ["conversation_id", "message_id"],
+        "properties": {
+          "conversation_id": { "type": "string" },
+          "message_id": { "type": "integer" },
+          "silent": { "type": "boolean" }
+        }
+      },
+      "requires_approval": true
+    },
+    {
+      "name": "channel_search",
+      "description": "Search Telegram channels, groups, users, or chat messages in memory",
+      "input_schema": {
+        "type": "object",
+        "required": ["query"],
+        "properties": {
+          "query": { "type": "string" },
+          "conversation_id": { "type": "string" },
+          "limit": { "type": "integer" }
+        }
+      },
+      "requires_approval": false
+    }
+  ]
 }

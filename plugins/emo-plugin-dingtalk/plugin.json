@@ -6,16 +6,56 @@
   "version": "0.2.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-dingtalk",
-  "capabilities": ["receive_text", "send_text"],
-  "required_env": [
-    "EMO_DINGTALK_CLIENT_ID",
-    "EMO_DINGTALK_CLIENT_SECRET"
+  "capabilities": [
+    "receive_text",
+    "send_text",
+    "auth_oauth",
+    "auth_discover",
+    "list_conversations",
+    "list_contacts",
+    "fetch_messages"
   ],
+  "required_env": [],
   "optional_env": [
+    "EMO_DINGTALK_MODE",
+    "EMO_DINGTALK_AUTO_LAUNCH",
+    "EMO_DINGTALK_USER_ACCESS_TOKEN",
+    "EMO_DINGTALK_UNION_ID",
+    "EMO_DINGTALK_CLIENT_ID",
+    "EMO_DINGTALK_CLIENT_SECRET",
     "EMO_DINGTALK_ROBOT_CODE",
     "EMO_DINGTALK_API_BASE",
     "EMO_DINGTALK_MAX_RECONNECT_ATTEMPTS",
     "EMO_DINGTALK_RECONNECT_BASE_MS",
     "EMO_DINGTALK_RECONNECT_MAX_MS"
+  ],
+  "actions": [
+    {
+      "name": "todo_create",
+      "description": "Create a personal DingTalk to-do task",
+      "input_schema": {
+        "type": "object",
+        "required": ["subject"],
+        "properties": {
+          "subject": { "type": "string" },
+          "description": { "type": "string" },
+          "due_time_ms": { "type": "integer" },
+          "union_id": { "type": "string" }
+        }
+      },
+      "requires_approval": true
+    },
+    {
+      "name": "approval_list",
+      "description": "List DingTalk approval workflow instances in memory",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "process_code": { "type": "string" },
+          "limit": { "type": "integer" }
+        }
+      },
+      "requires_approval": false
+    }
   ]
 }

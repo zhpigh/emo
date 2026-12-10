@@ -1,78 +1,218 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use emo_proto::{
-    Envelope, HostToPlugin, MAX_FRAME_BYTES, MessageKind, PROTOCOL_VERSION, PluginToHost,
+    AuthChallengeKind, AuthFieldSpec, HostToPlugin, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    PluginActionSpec, PluginToHost,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, watch};
+use zeroize::Zeroizing;
 
-use crate::config::{ReconnectBudgetConfig, TelegramConfig};
-use crate::transport::{HttpTransport, MAX_TEXT_CHARS, TransportError};
+use crate::config::{
+    ENV_API_HASH, ENV_API_ID, ENV_MODE, ENV_SESSION, MAX_TEXT_CHARS, ReconnectBudgetConfig,
+    TelegramConfig, TelegramMode, validate_api_hash, validate_loopback_addr,
+};
+use crate::desktop::{DesktopAdapter, detect_local_desktop};
+use crate::mtproto::{MtprotoAuthFlow, MtprotoClient, format_qr_login_url};
+use crate::session::AuthKeySession;
+use crate::transport::{LoopbackBackend, TelegramBackend};
 
 pub const PLUGIN_ID: &str = "telegram";
 pub const CHANNEL_ID: &str = "telegram";
 pub const DISPLAY_NAME: &str = "Telegram";
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
-pub const SEEN_CAPACITY: usize = 2_048;
+pub const MAX_MULTI_TARGETS: usize = 32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChatTarget {
-    pub chat_id: i64,
-    pub message_thread_id: Option<i64>,
+pub fn capabilities() -> Vec<String> {
+    vec![
+        "receive_text".to_owned(),
+        "send_text".to_owned(),
+        "auth_qr".to_owned(),
+        "auth_discover".to_owned(),
+        "list_conversations".to_owned(),
+        "list_contacts".to_owned(),
+        "fetch_messages".to_owned(),
+    ]
 }
 
-pub fn conversation_id(chat_id: i64, message_thread_id: Option<i64>) -> String {
-    match message_thread_id {
-        Some(topic) => format!("chat:{chat_id}:topic:{topic}"),
-        None => format!("chat:{chat_id}"),
+pub fn action_specs() -> Vec<PluginActionSpec> {
+    vec![
+        PluginActionSpec {
+            name: "message_react".to_owned(),
+            description: "React to a Telegram message with an emoji (personal account)".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["conversation_id", "message_id", "emoji"],
+                "properties": {
+                    "conversation_id": { "type": "string" },
+                    "message_id": { "type": "integer" },
+                    "emoji": { "type": "string" }
+                }
+            }),
+            requires_approval: true,
+        },
+        PluginActionSpec {
+            name: "chat_pin".to_owned(),
+            description: "Pin a message in a Telegram chat, group, or channel".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["conversation_id", "message_id"],
+                "properties": {
+                    "conversation_id": { "type": "string" },
+                    "message_id": { "type": "integer" },
+                    "silent": { "type": "boolean" }
+                }
+            }),
+            requires_approval: true,
+        },
+        PluginActionSpec {
+            name: "channel_search".to_owned(),
+            description: "Search Telegram channels, groups, users, or chat messages in memory"
+                .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string" },
+                    "conversation_id": { "type": "string" },
+                    "limit": { "type": "integer" }
+                }
+            }),
+            requires_approval: false,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TelegramTarget {
+    User(i64),
+    Group(i64),
+    Channel(i64),
+    Chat {
+        chat_id: i64,
+        message_thread_id: Option<i64>,
+    },
+    Username(String),
+}
+
+impl TelegramTarget {
+    pub fn canonical_id(&self) -> String {
+        match self {
+            Self::User(id) => format!("user:{id}"),
+            Self::Group(id) => format!("group:{id}"),
+            Self::Channel(id) => format!("channel:{id}"),
+            Self::Chat {
+                chat_id,
+                message_thread_id: Some(topic),
+            } => format!("chat:{chat_id}:topic:{topic}"),
+            Self::Chat {
+                chat_id,
+                message_thread_id: None,
+            } => format!("chat:{chat_id}"),
+            Self::Username(u) => format!("@{u}"),
+        }
+    }
+
+    pub fn parse_single(raw: &str) -> Result<Self, String> {
+        let s = raw.trim();
+        let invalid = || format!("invalid Telegram target `{s}`");
+        if s.is_empty() || s.len() > 256 {
+            return Err(invalid());
+        }
+        if let Some(rest) = s.strip_prefix('@') {
+            if rest.len() >= 3
+                && rest.len() <= 64
+                && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return Ok(Self::Username(rest.to_owned()));
+            }
+            return Err(invalid());
+        }
+        if let Some(rest) = s.strip_prefix("user:") {
+            let id = rest.parse::<i64>().map_err(|_| invalid())?;
+            if id <= 0 {
+                return Err(invalid());
+            }
+            return Ok(Self::User(id));
+        }
+        if let Some(rest) = s.strip_prefix("group:") {
+            let id = rest.parse::<i64>().map_err(|_| invalid())?;
+            if id == 0 {
+                return Err(invalid());
+            }
+            return Ok(Self::Group(id));
+        }
+        if let Some(rest) = s.strip_prefix("channel:") {
+            let id = rest.parse::<i64>().map_err(|_| invalid())?;
+            if id == 0 {
+                return Err(invalid());
+            }
+            return Ok(Self::Channel(id));
+        }
+        if let Some(rest) = s.strip_prefix("chat:") {
+            let (chat_raw, topic_raw) = match rest.split_once(":topic:") {
+                Some((c, t)) => (c, Some(t)),
+                None => (rest, None),
+            };
+            let chat_id = chat_raw.parse::<i64>().map_err(|_| invalid())?;
+            let message_thread_id = topic_raw
+                .map(|raw| raw.parse::<i64>().map_err(|_| invalid()))
+                .transpose()?
+                .filter(|topic| *topic > 0);
+            if chat_id == 0 || topic_raw.is_some() != message_thread_id.is_some() {
+                return Err(invalid());
+            }
+            return Ok(Self::Chat {
+                chat_id,
+                message_thread_id,
+            });
+        }
+        Err(invalid())
+    }
+
+    /// Parses single target (`user:1`, `group:-2`, `channel:-1003`, `chat:42`, `@alice`)
+    /// or multi-target (`multi:user:1,group:-2` or `user:1,group:-2`).
+    pub fn parse_targets(conversation_id: &str) -> Result<Vec<Self>, String> {
+        let trimmed = conversation_id.trim();
+        let body = trimmed.strip_prefix("multi:").unwrap_or(trimmed);
+        let parts: Vec<&str> = body
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() || parts.len() > MAX_MULTI_TARGETS {
+            return Err("Telegram target list must contain 1..=32 targets".to_owned());
+        }
+        let mut out = Vec::with_capacity(parts.len());
+        for part in parts {
+            out.push(Self::parse_single(part)?);
+        }
+        Ok(out)
     }
 }
 
-pub fn message_reference(chat_id: i64, message_thread_id: Option<i64>, message_id: i64) -> String {
-    format!(
-        "{}:{message_id}",
-        conversation_id(chat_id, message_thread_id)
-    )
-}
-
-pub fn parse_chat_target(conversation: &str) -> Result<ChatTarget, String> {
-    let invalid = || "invalid Telegram conversation_id".to_owned();
-    let rest = conversation.strip_prefix("chat:").ok_or_else(invalid)?;
-    let (chat_raw, topic_raw) = match rest.split_once(":topic:") {
-        Some((c, t)) => (c, Some(t)),
-        None => (rest, None),
-    };
-    let chat_id = chat_raw.parse::<i64>().map_err(|_| invalid())?;
-    let message_thread_id = topic_raw
-        .map(|raw| raw.parse::<i64>().map_err(|_| invalid()))
-        .transpose()?
-        .filter(|topic| *topic > 0);
-    if chat_id == 0 || topic_raw.is_some() != message_thread_id.is_some() {
-        return Err(invalid());
+pub fn parse_reply_message_id(reference: &str, conversation: &str) -> Result<i32, String> {
+    let invalid = || "invalid Telegram reply_to reference".to_owned();
+    let trimmed = reference.trim();
+    if let Ok(direct) = trimmed.parse::<i32>()
+        && direct > 0
+    {
+        return Ok(direct);
     }
-    Ok(ChatTarget {
-        chat_id,
-        message_thread_id,
-    })
-}
-
-pub fn parse_message_ref(reference: &str, conversation: &str) -> Result<i64, String> {
-    let invalid = || "invalid Telegram reply reference".to_owned();
-    parse_chat_target(conversation).map_err(|_| invalid())?;
-    let (prefix, raw) = reference.rsplit_once(':').ok_or_else(invalid)?;
+    let (prefix, raw) = trimmed.rsplit_once(':').ok_or_else(invalid)?;
     if prefix != conversation {
         return Err(invalid());
     }
-    let message_id = raw.parse::<i64>().map_err(|_| invalid())?;
-    if message_id <= 0 {
+    let msg_id = raw.parse::<i32>().map_err(|_| invalid())?;
+    if msg_id <= 0 {
         return Err(invalid());
     }
-    Ok(message_id)
+    Ok(msg_id)
 }
 
 pub fn hash_sender(raw_sender: &str) -> String {
@@ -88,142 +228,7 @@ pub fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Normalize text messages from a Bot API `message` update.
-pub fn parse_update(update: &Value) -> Option<(Envelope, String)> {
-    let message = update.get("message")?;
-    let chat_type = message.pointer("/chat/type").and_then(Value::as_str)?;
-    if !matches!(chat_type, "private" | "group" | "supergroup") {
-        return None;
-    }
-    let chat_id = message.pointer("/chat/id").and_then(Value::as_i64)?;
-    if chat_id == 0 {
-        return None;
-    }
-    let message_id = message.get("message_id").and_then(Value::as_i64)?;
-    if message_id <= 0 {
-        return None;
-    }
-    let message_thread_id = match message.get("message_thread_id") {
-        Some(value) => Some(value.as_i64().filter(|id| *id > 0)?),
-        None => None,
-    };
-
-    // Anonymous administrators and channel senders carry `sender_chat` even
-    // when Telegram supplies a synthetic bot-shaped `from`.
-    let raw_sender = if let Some(sender_chat) = message.get("sender_chat") {
-        let sender_chat_id = sender_chat.get("id").and_then(Value::as_i64)?;
-        if sender_chat_id == 0 {
-            return None;
-        }
-        format!("sender-chat:{sender_chat_id}")
-    } else {
-        if message.pointer("/from/is_bot").and_then(Value::as_bool) == Some(true) {
-            return None;
-        }
-        message
-            .pointer("/from/id")
-            .and_then(Value::as_i64)?
-            .to_string()
-    };
-
-    let text = message.get("text").and_then(Value::as_str)?;
-    if text.is_empty() || text.len() > MAX_MESSAGE_BYTES {
-        return None;
-    }
-
-    let timestamp_ms = message
-        .get("date")
-        .and_then(Value::as_i64)
-        .and_then(|seconds| seconds.checked_mul(1_000))
-        .unwrap_or_else(now_unix_ms);
-
-    let conv_id = conversation_id(chat_id, message_thread_id);
-    let reply_to = message
-        .pointer("/reply_to_message/message_id")
-        .and_then(Value::as_i64)
-        .filter(|id| *id > 0)
-        .map(|id| message_reference(chat_id, message_thread_id, id));
-    let envelope_id = message_reference(chat_id, message_thread_id, message_id);
-    let mentions = parse_mentions(text, message.get("entities"));
-
-    let envelope = Envelope {
-        source: CHANNEL_ID.to_owned(),
-        conversation_id: conv_id,
-        message_id: envelope_id,
-        timestamp_ms,
-        sender_hash: hash_sender(&raw_sender),
-        kind: MessageKind::Text,
-        size: text.len(),
-        reply_to,
-        mentions,
-    };
-    envelope.validate().ok()?;
-    Some((envelope, text.to_owned()))
-}
-
-fn parse_mentions(text: &str, entities: Option<&Value>) -> Vec<String> {
-    entities
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|entity| {
-            match entity.get("type").and_then(Value::as_str)? {
-                "text_mention" => {
-                    return entity
-                        .pointer("/user/id")
-                        .and_then(Value::as_i64)
-                        .map(|id| id.to_string());
-                }
-                "mention" => {}
-                _ => return None,
-            }
-            let start = entity.get("offset").and_then(Value::as_u64)? as usize;
-            let length = entity.get("length").and_then(Value::as_u64)? as usize;
-            let end = start.checked_add(length)?;
-            let utf16: Vec<u16> = text.encode_utf16().collect();
-            let slice = utf16.get(start..end)?;
-            String::from_utf16(slice)
-                .ok()
-                .filter(|value| value.starts_with('@'))
-        })
-        .collect()
-}
-
-pub struct SeenIds {
-    ids: HashSet<i64>,
-    order: VecDeque<i64>,
-}
-
-impl Default for SeenIds {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SeenIds {
-    pub fn new() -> Self {
-        Self {
-            ids: HashSet::new(),
-            order: VecDeque::new(),
-        }
-    }
-
-    /// Returns `true` if `id` was already seen.
-    pub fn insert(&mut self, id: i64) -> bool {
-        if !self.ids.insert(id) {
-            return true;
-        }
-        self.order.push_back(id);
-        while self.order.len() > SEEN_CAPACITY {
-            if let Some(old) = self.order.pop_front() {
-                self.ids.remove(&old);
-            }
-        }
-        false
-    }
-}
-
-/// Tracks bounded consecutive reconnect/poll failures with exponential backoff.
+/// Tracks bounded consecutive reconnect failures with exponential backoff.
 #[derive(Debug, Clone)]
 pub struct ReconnectBudget {
     config: ReconnectBudgetConfig,
@@ -242,8 +247,6 @@ impl ReconnectBudget {
         self.consecutive_failures = 0;
     }
 
-    /// Records a failure. Returns `Some(delay)` if another attempt is within
-    /// budget, or `None` once the bounded retry budget is exhausted.
     pub fn record_failure(&mut self, override_delay: Option<Duration>) -> Option<Duration> {
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         if self.consecutive_failures >= self.config.max_attempts {
@@ -268,12 +271,25 @@ impl ReconnectBudget {
     }
 }
 
+enum AuthState {
+    Draft {
+        fields: BTreeMap<String, String>,
+    },
+    Mtproto(Box<MtprotoAuthFlow>),
+    Loopback {
+        backend: Arc<LoopbackBackend>,
+        api_id: i32,
+        api_hash: Zeroizing<String>,
+        method: String,
+    },
+}
+
 struct SharedState {
     connected: AtomicBool,
     detail: Mutex<String>,
-    transport: Mutex<Option<Arc<HttpTransport>>>,
+    backend: Mutex<Option<TelegramBackend>>,
     stop_tx: Mutex<Option<watch::Sender<bool>>>,
-    poll_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    bg_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl SharedState {
@@ -281,137 +297,15 @@ impl SharedState {
         Self {
             connected: AtomicBool::new(false),
             detail: Mutex::new("disconnected".to_owned()),
-            transport: Mutex::new(None),
+            backend: Mutex::new(None),
             stop_tx: Mutex::new(None),
-            poll_task: Mutex::new(None),
+            bg_task: Mutex::new(None),
         }
     }
 }
 
 async fn emit_frame(tx: &mpsc::Sender<PluginToHost>, frame: PluginToHost) {
     let _ = tx.send(frame).await;
-}
-
-async fn run_poll_loop(
-    transport: Arc<HttpTransport>,
-    config: TelegramConfig,
-    out_tx: mpsc::Sender<PluginToHost>,
-    state: Arc<SharedState>,
-    mut stop: watch::Receiver<bool>,
-) {
-    let mut offset: Option<i64> = None;
-    let mut seen = SeenIds::new();
-    let mut budget = ReconnectBudget::new(config.reconnect());
-    let mut was_connected = false;
-
-    loop {
-        if *stop.borrow() {
-            break;
-        }
-        let poll_fut = transport.get_updates(offset, config.long_poll_seconds());
-        tokio::pin!(poll_fut);
-        let result = tokio::select! {
-            _ = stop.changed() => break,
-            res = &mut poll_fut => res,
-        };
-
-        match result {
-            Ok(updates) => {
-                budget.record_success();
-                if !was_connected {
-                    was_connected = true;
-                    state.connected.store(true, Ordering::SeqCst);
-                    *state.detail.lock().await = "connected".to_owned();
-                    emit_frame(
-                        &out_tx,
-                        PluginToHost::Status {
-                            request_id: None,
-                            connected: true,
-                            detail: Some("connected".to_owned()),
-                        },
-                    )
-                    .await;
-                }
-
-                let next_offset = updates
-                    .iter()
-                    .filter_map(|u| u.get("update_id").and_then(Value::as_i64))
-                    .filter(|id| *id >= 0)
-                    .max()
-                    .and_then(|id| id.checked_add(1));
-
-                for update in updates {
-                    let Some(update_id) = update.get("update_id").and_then(Value::as_i64) else {
-                        continue;
-                    };
-                    if seen.insert(update_id) {
-                        continue;
-                    }
-                    if let Some((envelope, text)) = parse_update(&update) {
-                        let send_fut = out_tx.send(PluginToHost::Inbound { envelope, text });
-                        tokio::select! {
-                            _ = stop.changed() => {
-                                state.connected.store(false, Ordering::SeqCst);
-                                return;
-                            }
-                            res = send_fut => {
-                                if res.is_err() {
-                                    state.connected.store(false, Ordering::SeqCst);
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(next) = next_offset {
-                    offset = Some(next);
-                }
-            }
-            Err(err) => {
-                was_connected = false;
-                state.connected.store(false, Ordering::SeqCst);
-                let retry_override = match err {
-                    TransportError::RateLimited { retry_after } => Some(retry_after),
-                    _ => None,
-                };
-                match budget.record_failure(retry_override) {
-                    Some(delay) => {
-                        let detail = format!("reconnecting: {err}");
-                        *state.detail.lock().await = detail.clone();
-                        emit_frame(
-                            &out_tx,
-                            PluginToHost::Status {
-                                request_id: None,
-                                connected: false,
-                                detail: Some(detail),
-                            },
-                        )
-                        .await;
-                        tokio::select! {
-                            _ = stop.changed() => break,
-                            _ = tokio::time::sleep(delay) => {}
-                        }
-                    }
-                    None => {
-                        let detail = "reconnect_budget_exhausted".to_owned();
-                        *state.detail.lock().await = detail.clone();
-                        emit_frame(
-                            &out_tx,
-                            PluginToHost::Status {
-                                request_id: None,
-                                connected: false,
-                                detail: Some(detail),
-                            },
-                        )
-                        .await;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    state.connected.store(false, Ordering::SeqCst);
 }
 
 pub async fn run_protocol<R, W>(reader: R, mut writer: W) -> std::io::Result<()>
@@ -436,6 +330,7 @@ where
     });
 
     let state = Arc::new(SharedState::new());
+    let mut auth_state: Option<AuthState> = None;
     let mut lines = BufReader::new(reader);
     let mut buf = Vec::new();
 
@@ -468,46 +363,15 @@ where
                         plugin_id: PLUGIN_ID.to_owned(),
                         channel_id: CHANNEL_ID.to_owned(),
                         display_name: DISPLAY_NAME.to_owned(),
-                        capabilities: vec!["receive_text".to_owned(), "send_text".to_owned()],
-                        actions: Vec::new(),
+                        capabilities: capabilities(),
+                        actions: action_specs(),
                     },
                 )
                 .await;
             }
             HostToPlugin::Connect { config, .. } => {
-                // Stop any existing poll loop before starting a fresh one.
-                stop_poll_task(&state).await;
-
-                match TelegramConfig::from_env_and_connect_config(&config)
-                    .and_then(|cfg| HttpTransport::new(cfg.clone()).map(|t| (cfg, Arc::new(t))))
-                {
-                    Ok((cfg, transport)) => {
-                        *state.transport.lock().await = Some(Arc::clone(&transport));
-                        let (stop_tx, stop_rx) = watch::channel(false);
-                        *state.stop_tx.lock().await = Some(stop_tx);
-                        let task = tokio::spawn(run_poll_loop(
-                            transport,
-                            cfg,
-                            out_tx.clone(),
-                            Arc::clone(&state),
-                            stop_rx,
-                        ));
-                        *state.poll_task.lock().await = Some(task);
-                    }
-                    Err(err) => {
-                        state.connected.store(false, Ordering::SeqCst);
-                        *state.detail.lock().await = err.clone();
-                        emit_frame(
-                            &out_tx,
-                            PluginToHost::Status {
-                                request_id: None,
-                                connected: false,
-                                detail: Some(err),
-                            },
-                        )
-                        .await;
-                    }
-                }
+                stop_bg_task(&state).await;
+                handle_connect(&state, &out_tx, &config).await;
             }
             HostToPlugin::Send {
                 request_id,
@@ -553,95 +417,849 @@ where
                 .await;
             }
             HostToPlugin::Shutdown { .. } => {
-                stop_poll_task(&state).await;
+                stop_bg_task(&state).await;
                 emit_frame(&out_tx, PluginToHost::Shutdown { ok: true }).await;
                 break;
             }
-            HostToPlugin::AuthStart { request_id, .. }
-            | HostToPlugin::AuthPoll { request_id, .. } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::AuthError {
-                        request_id,
-                        error: "interactive auth not supported; configure required_env via secrets"
-                            .into(),
-                        retryable: false,
-                    },
-                )
-                .await;
+            HostToPlugin::AuthStart { request_id, params } => {
+                let (next_state, reply) = handle_auth_start(request_id, &params).await;
+                auth_state = next_state;
+                emit_frame(&out_tx, reply).await;
             }
-            HostToPlugin::ListConversations { request_id, .. } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::Conversations {
-                        request_id,
-                        conversations: Vec::new(),
-                        error: Some("list_conversations not supported".into()),
-                    },
-                )
-                .await;
+            HostToPlugin::AuthPoll {
+                request_id,
+                session_id,
+                params,
+            } => {
+                let (next_state, reply) =
+                    handle_auth_poll(auth_state.take(), request_id, session_id, &params).await;
+                auth_state = next_state;
+                emit_frame(&out_tx, reply).await;
             }
-            HostToPlugin::ListContacts { request_id, .. } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::Contacts {
-                        request_id,
-                        contacts: Vec::new(),
-                        error: Some("list_contacts not supported".into()),
-                    },
-                )
-                .await;
+            HostToPlugin::ListConversations { request_id, limit } => {
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let backend = state.backend.lock().await.clone();
+                    let frame = match backend {
+                        Some(b) => match b.list_conversations(limit).await {
+                            Ok(conversations) => PluginToHost::Conversations {
+                                request_id,
+                                conversations,
+                                error: None,
+                            },
+                            Err(err) => PluginToHost::Conversations {
+                                request_id,
+                                conversations: Vec::new(),
+                                error: Some(err),
+                            },
+                        },
+                        None => PluginToHost::Conversations {
+                            request_id,
+                            conversations: Vec::new(),
+                            error: Some("Telegram plugin is not connected".to_owned()),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
+            }
+            HostToPlugin::ListContacts {
+                request_id,
+                query,
+                limit,
+            } => {
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let backend = state.backend.lock().await.clone();
+                    let frame = match backend {
+                        Some(b) => match b.list_contacts(query.as_deref(), limit).await {
+                            Ok(contacts) => PluginToHost::Contacts {
+                                request_id,
+                                contacts,
+                                error: None,
+                            },
+                            Err(err) => PluginToHost::Contacts {
+                                request_id,
+                                contacts: Vec::new(),
+                                error: Some(err),
+                            },
+                        },
+                        None => PluginToHost::Contacts {
+                            request_id,
+                            contacts: Vec::new(),
+                            error: Some("Telegram plugin is not connected".to_owned()),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
             HostToPlugin::FetchMessages {
                 request_id,
                 conversation_id,
-                ..
+                limit,
             } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::Messages {
-                        request_id,
-                        conversation_id,
-                        messages: Vec::new(),
-                        error: Some("fetch_messages not supported".into()),
-                    },
-                )
-                .await;
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let backend = state.backend.lock().await.clone();
+                    let frame = match backend {
+                        Some(b) => match b.fetch_messages(&conversation_id, limit).await {
+                            Ok(messages) => PluginToHost::Messages {
+                                request_id,
+                                conversation_id,
+                                messages,
+                                error: None,
+                            },
+                            Err(err) => PluginToHost::Messages {
+                                request_id,
+                                conversation_id,
+                                messages: Vec::new(),
+                                error: Some(err),
+                            },
+                        },
+                        None => PluginToHost::Messages {
+                            request_id,
+                            conversation_id,
+                            messages: Vec::new(),
+                            error: Some("Telegram plugin is not connected".to_owned()),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
             HostToPlugin::InvokeAction {
-                request_id, action, ..
+                request_id,
+                action,
+                params,
             } => {
-                emit_frame(
-                    &out_tx,
-                    PluginToHost::ActionResult {
-                        request_id,
-                        ok: false,
-                        data: None,
-                        error: Some(format!("unknown action `{action}`")),
-                    },
-                )
-                .await;
+                let state = Arc::clone(&state);
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let normalized = normalize_action_name(&action);
+                    let backend = state.backend.lock().await.clone();
+                    let frame = match backend {
+                        Some(b) => match b.invoke_action(&normalized, &params).await {
+                            Ok(data) => PluginToHost::ActionResult {
+                                request_id,
+                                ok: true,
+                                data: Some(data),
+                                error: None,
+                            },
+                            Err(err) => PluginToHost::ActionResult {
+                                request_id,
+                                ok: false,
+                                data: None,
+                                error: Some(err),
+                            },
+                        },
+                        None => PluginToHost::ActionResult {
+                            request_id,
+                            ok: false,
+                            data: None,
+                            error: Some("Telegram plugin is not connected".to_owned()),
+                        },
+                    };
+                    emit_frame(&out_tx, frame).await;
+                });
             }
         }
     }
 
-    stop_poll_task(&state).await;
+    stop_bg_task(&state).await;
     drop(out_tx);
     let _ = writer_task.await;
     Ok(())
 }
 
-async fn stop_poll_task(state: &SharedState) {
+fn normalize_action_name(raw: &str) -> String {
+    raw.trim().replace('.', "_")
+}
+
+async fn handle_connect(
+    state: &Arc<SharedState>,
+    out_tx: &mpsc::Sender<PluginToHost>,
+    config_json: &Value,
+) {
+    let cfg = match TelegramConfig::from_env_and_connect_config(config_json) {
+        Ok(c) => c,
+        Err(err) => {
+            emit_disconnected(state, out_tx, err).await;
+            return;
+        }
+    };
+
+    // Loopback test backend (strictly 127.0.0.1, offline E2E only).
+    if let Some(addr) = cfg.loopback_addr() {
+        let lb = Arc::new(LoopbackBackend::new(addr));
+        *state.backend.lock().await = Some(TelegramBackend::Loopback(Arc::clone(&lb)));
+        let (stop_tx, stop_rx) = watch::channel(false);
+        *state.stop_tx.lock().await = Some(stop_tx);
+        let task = tokio::spawn(run_loopback_updates_loop(
+            lb,
+            cfg.reconnect(),
+            out_tx.clone(),
+            Arc::clone(state),
+            stop_rx,
+        ));
+        *state.bg_task.lock().await = Some(task);
+        return;
+    }
+
+    // Priority 1: Zero-relogin local Telegram.app desktop detection when mode=desktop
+    // or (mode=auto with no MTProto credentials configured).
+    let prefer_desktop = match cfg.mode() {
+        TelegramMode::Desktop => true,
+        TelegramMode::Mtproto => false,
+        TelegramMode::Auto => !cfg.has_mtproto_credentials(),
+    };
+
+    if prefer_desktop {
+        let detection = detect_local_desktop(cfg.desktop_probe_override()).await;
+        if detection.detected && detection.signed_in {
+            let app_name = detection.app_name.unwrap_or_else(|| "Telegram".to_owned());
+            let adapter = Arc::new(DesktopAdapter::new(app_name.clone()));
+            if cfg.desktop_probe_override().is_none() {
+                adapter.refresh_from_accessibility().await;
+            }
+            *state.backend.lock().await = Some(TelegramBackend::Desktop(adapter));
+            state.connected.store(true, Ordering::SeqCst);
+            let detail = format!("connected (desktop: {app_name})");
+            *state.detail.lock().await = detail.clone();
+            emit_frame(
+                out_tx,
+                PluginToHost::Status {
+                    request_id: None,
+                    connected: true,
+                    detail: Some(detail),
+                },
+            )
+            .await;
+            return;
+        }
+        if cfg.mode() == TelegramMode::Desktop {
+            emit_disconnected(
+                state,
+                out_tx,
+                format!("Telegram desktop mode requested but {}", detection.detail),
+            )
+            .await;
+            return;
+        }
+        if !cfg.has_mtproto_credentials() {
+            emit_disconnected(
+                state,
+                out_tx,
+                format!(
+                    "no signed-in local Telegram.app detected ({}) and {ENV_API_ID}/{ENV_API_HASH} not configured; run `emo connect telegram`",
+                    detection.detail
+                ),
+            )
+            .await;
+            return;
+        }
+    }
+
+    // Priority 2: Official Personal MTProto User API via grammers-client.
+    match MtprotoClient::connect_from_config(&cfg) {
+        Ok(mtproto) => {
+            let mtproto = Arc::new(mtproto);
+            *state.backend.lock().await = Some(TelegramBackend::Mtproto(Arc::clone(&mtproto)));
+            let (stop_tx, stop_rx) = watch::channel(false);
+            *state.stop_tx.lock().await = Some(stop_tx);
+            let task = tokio::spawn(run_mtproto_loop(
+                mtproto,
+                out_tx.clone(),
+                Arc::clone(state),
+                stop_rx,
+            ));
+            *state.bg_task.lock().await = Some(task);
+        }
+        Err(err) => {
+            emit_disconnected(state, out_tx, err).await;
+        }
+    }
+}
+
+async fn emit_disconnected(
+    state: &Arc<SharedState>,
+    out_tx: &mpsc::Sender<PluginToHost>,
+    detail: String,
+) {
+    state.connected.store(false, Ordering::SeqCst);
+    *state.detail.lock().await = detail.clone();
+    emit_frame(
+        out_tx,
+        PluginToHost::Status {
+            request_id: None,
+            connected: false,
+            detail: Some(detail),
+        },
+    )
+    .await;
+}
+
+async fn run_mtproto_loop(
+    client: Arc<MtprotoClient>,
+    out_tx: mpsc::Sender<PluginToHost>,
+    state: Arc<SharedState>,
+    stop: watch::Receiver<bool>,
+) {
+    match client.is_authorized().await {
+        Ok(true) => {
+            state.connected.store(true, Ordering::SeqCst);
+            let detail = "connected (mtproto personal account)".to_owned();
+            *state.detail.lock().await = detail.clone();
+            emit_frame(
+                &out_tx,
+                PluginToHost::Status {
+                    request_id: None,
+                    connected: true,
+                    detail: Some(detail),
+                },
+            )
+            .await;
+        }
+        Ok(false) => {
+            emit_disconnected(
+                &state,
+                &out_tx,
+                "Telegram MTProto session not authorized; run `emo connect telegram`".to_owned(),
+            )
+            .await;
+            return;
+        }
+        Err(err) => {
+            emit_disconnected(&state, &out_tx, err).await;
+            return;
+        }
+    }
+
+    if let Err(err) = client.run_update_stream(out_tx.clone(), stop).await {
+        emit_disconnected(&state, &out_tx, err).await;
+    } else {
+        state.connected.store(false, Ordering::SeqCst);
+    }
+}
+
+async fn run_loopback_updates_loop(
+    backend: Arc<LoopbackBackend>,
+    reconnect_cfg: ReconnectBudgetConfig,
+    out_tx: mpsc::Sender<PluginToHost>,
+    state: Arc<SharedState>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut cursor = 0u64;
+    let mut budget = ReconnectBudget::new(reconnect_cfg);
+    let mut was_connected = false;
+
+    loop {
+        if *stop.borrow() {
+            break;
+        }
+        let poll = backend.poll_updates(cursor, &out_tx, &mut stop).await;
+        match poll {
+            Ok(next) => {
+                budget.record_success();
+                cursor = next;
+                if !was_connected {
+                    was_connected = true;
+                    state.connected.store(true, Ordering::SeqCst);
+                    let detail = "connected (mtproto personal account)".to_owned();
+                    *state.detail.lock().await = detail.clone();
+                    emit_frame(
+                        &out_tx,
+                        PluginToHost::Status {
+                            request_id: None,
+                            connected: true,
+                            detail: Some(detail),
+                        },
+                    )
+                    .await;
+                }
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+            }
+            Err(err) => {
+                was_connected = false;
+                state.connected.store(false, Ordering::SeqCst);
+                match budget.record_failure(None) {
+                    Some(delay) => {
+                        let detail = format!("reconnecting: {err}");
+                        *state.detail.lock().await = detail.clone();
+                        emit_frame(
+                            &out_tx,
+                            PluginToHost::Status {
+                                request_id: None,
+                                connected: false,
+                                detail: Some(detail),
+                            },
+                        )
+                        .await;
+                        tokio::select! {
+                            _ = stop.changed() => break,
+                            _ = tokio::time::sleep(delay) => {}
+                        }
+                    }
+                    None => {
+                        emit_disconnected(&state, &out_tx, "reconnect_budget_exhausted".to_owned())
+                            .await;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    state.connected.store(false, Ordering::SeqCst);
+}
+
+async fn handle_auth_start(
+    request_id: String,
+    params: &Value,
+) -> (Option<AuthState>, PluginToHost) {
+    let mut fields = BTreeMap::new();
+    collect_auth_params(params, &mut fields);
+
+    let explicit_mode = fields
+        .get("mode")
+        .or_else(|| fields.get(ENV_MODE))
+        .map(|s| s.to_ascii_lowercase());
+    let has_explicit_mtproto = fields.contains_key("api_id")
+        || fields.contains_key(ENV_API_ID)
+        || fields.contains_key("loopback_addr")
+        || explicit_mode.as_deref() == Some("mtproto");
+
+    // Priority 1: Zero-relogin local Telegram.app desktop detection!
+    if !has_explicit_mtproto && explicit_mode.as_deref() != Some("mtproto") {
+        let probe_override = params.get("desktop_available").and_then(Value::as_bool);
+        let det = detect_local_desktop(probe_override).await;
+        if det.detected && det.signed_in {
+            let app = det.app_name.unwrap_or_else(|| "Telegram".to_owned());
+            let mut secrets = BTreeMap::new();
+            secrets.insert(ENV_MODE.to_owned(), "desktop".to_owned());
+            return (
+                None,
+                PluginToHost::AuthComplete {
+                    request_id,
+                    secrets,
+                    detail: Some(format!(
+                        "Auto-detected signed-in local {app}.app — zero re-login required"
+                    )),
+                },
+            );
+        }
+    }
+
+    advance_mtproto_auth_draft(request_id, "tg_auth_1".to_owned(), fields).await
+}
+
+async fn handle_auth_poll(
+    prev: Option<AuthState>,
+    request_id: String,
+    session_id: String,
+    params: &Value,
+) -> (Option<AuthState>, PluginToHost) {
+    match prev {
+        Some(AuthState::Draft { mut fields }) => {
+            collect_auth_params(params, &mut fields);
+            advance_mtproto_auth_draft(request_id, session_id, fields).await
+        }
+        Some(AuthState::Mtproto(flow)) => {
+            let (next, reply) = flow.poll(request_id, session_id, params).await;
+            (next.map(|f| AuthState::Mtproto(Box::new(f))), reply)
+        }
+        Some(AuthState::Loopback {
+            backend,
+            api_id,
+            api_hash,
+            method,
+        }) => {
+            poll_loopback_auth(
+                backend, api_id, api_hash, method, request_id, session_id, params,
+            )
+            .await
+        }
+        None => {
+            let mut fields = BTreeMap::new();
+            collect_auth_params(params, &mut fields);
+            advance_mtproto_auth_draft(request_id, session_id, fields).await
+        }
+    }
+}
+
+async fn advance_mtproto_auth_draft(
+    request_id: String,
+    session_id: String,
+    fields: BTreeMap<String, String>,
+) -> (Option<AuthState>, PluginToHost) {
+    let api_id_raw = fields
+        .get("api_id")
+        .or_else(|| fields.get(ENV_API_ID))
+        .cloned()
+        .or_else(|| std::env::var(ENV_API_ID).ok().filter(|s| !s.is_empty()));
+    let api_hash_raw = fields
+        .get("api_hash")
+        .or_else(|| fields.get(ENV_API_HASH))
+        .cloned()
+        .or_else(|| std::env::var(ENV_API_HASH).ok().filter(|s| !s.is_empty()));
+
+    let mut missing = Vec::new();
+    let parsed_api_id = match api_id_raw {
+        Some(raw) => match raw.trim().parse::<i32>() {
+            Ok(id) if id > 0 => Some(id),
+            _ => {
+                return (
+                    Some(AuthState::Draft { fields }),
+                    PluginToHost::AuthError {
+                        request_id,
+                        error: "api_id must be a positive integer".to_owned(),
+                        retryable: true,
+                    },
+                );
+            }
+        },
+        None => {
+            missing.push(AuthFieldSpec {
+                key: "api_id".to_owned(),
+                label: "Telegram API ID (from https://my.telegram.org)".to_owned(),
+                secret: false,
+                required: true,
+                default_value: None,
+                placeholder: Some("123456".to_owned()),
+            });
+            None
+        }
+    };
+    let validated_hash = match api_hash_raw {
+        Some(raw) => match validate_api_hash(&raw) {
+            Ok(()) => Some(Zeroizing::new(raw)),
+            Err(err) => {
+                return (
+                    Some(AuthState::Draft { fields }),
+                    PluginToHost::AuthError {
+                        request_id,
+                        error: err,
+                        retryable: true,
+                    },
+                );
+            }
+        },
+        None => {
+            missing.push(AuthFieldSpec {
+                key: "api_hash".to_owned(),
+                label: "Telegram API Hash".to_owned(),
+                secret: true,
+                required: true,
+                default_value: None,
+                placeholder: None,
+            });
+            None
+        }
+    };
+
+    if !missing.is_empty() {
+        missing.push(AuthFieldSpec {
+            key: "auth_method".to_owned(),
+            label: "Login Method (qr or phone)".to_owned(),
+            secret: false,
+            required: false,
+            default_value: Some("qr".to_owned()),
+            placeholder: Some("qr".to_owned()),
+        });
+        missing.push(AuthFieldSpec {
+            key: "phone".to_owned(),
+            label: "Phone Number (only if auth_method=phone, e.g. +14155550100)".to_owned(),
+            secret: false,
+            required: false,
+            default_value: None,
+            placeholder: Some("+14155550100".to_owned()),
+        });
+        return (
+            Some(AuthState::Draft { fields }),
+            PluginToHost::AuthChallenge {
+                request_id,
+                session_id,
+                kind: AuthChallengeKind::Fields,
+                status: Some("needs_credentials".to_owned()),
+                qr_url: None,
+                oauth_url: None,
+                fields: missing,
+                detail: Some(
+                    "No signed-in local Telegram.app detected; enter MTProto API credentials for QR or phone login"
+                        .to_owned(),
+                ),
+            },
+        );
+    }
+
+    let api_id = parsed_api_id.unwrap();
+    let api_hash = validated_hash.unwrap();
+    let phone = fields.get("phone").cloned().filter(|s| !s.is_empty());
+    let method = fields
+        .get("auth_method")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| {
+            if phone.is_some() {
+                "phone".to_owned()
+            } else {
+                "qr".to_owned()
+            }
+        });
+
+    // Offline deterministic E2E loopback auth path (strictly 127.0.0.1).
+    if let Some(raw_addr) = fields.get("loopback_addr") {
+        let addr = match validate_loopback_addr(raw_addr) {
+            Ok(a) => a,
+            Err(e) => {
+                return (
+                    None,
+                    PluginToHost::AuthError {
+                        request_id,
+                        error: e,
+                        retryable: false,
+                    },
+                );
+            }
+        };
+        let backend = Arc::new(LoopbackBackend::new(addr));
+        let start_resp = backend
+            .post_json(
+                "/mtproto/auth/start",
+                &json!({ "api_id": api_id, "method": method, "phone": phone }),
+            )
+            .await;
+        match start_resp {
+            Ok(val) => {
+                let kind = val.get("kind").and_then(Value::as_str).unwrap_or("qr");
+                if kind == "qr" {
+                    let token = val
+                        .get("qr_token")
+                        .and_then(Value::as_str)
+                        .unwrap_or("test-qr-token");
+                    return (
+                        Some(AuthState::Loopback {
+                            backend,
+                            api_id,
+                            api_hash,
+                            method,
+                        }),
+                        PluginToHost::AuthChallenge {
+                            request_id,
+                            session_id,
+                            kind: AuthChallengeKind::Qr,
+                            status: Some("scan_qr".to_owned()),
+                            qr_url: Some(format_qr_login_url(token.as_bytes())),
+                            oauth_url: None,
+                            fields: Vec::new(),
+                            detail: Some("Scan QR code in Telegram".to_owned()),
+                        },
+                    );
+                }
+                return (
+                    Some(AuthState::Loopback {
+                        backend,
+                        api_id,
+                        api_hash,
+                        method,
+                    }),
+                    PluginToHost::AuthChallenge {
+                        request_id,
+                        session_id,
+                        kind: AuthChallengeKind::Fields,
+                        status: Some("awaiting_code".to_owned()),
+                        qr_url: None,
+                        oauth_url: None,
+                        fields: vec![AuthFieldSpec {
+                            key: "code".to_owned(),
+                            label: "Telegram Login Code".to_owned(),
+                            secret: true,
+                            required: true,
+                            default_value: None,
+                            placeholder: Some("12345".to_owned()),
+                        }],
+                        detail: Some("Enter the login code sent to Telegram".to_owned()),
+                    },
+                );
+            }
+            Err(e) => {
+                return (
+                    None,
+                    PluginToHost::AuthError {
+                        request_id,
+                        error: e,
+                        retryable: true,
+                    },
+                );
+            }
+        }
+    }
+
+    if method == "phone" {
+        let Some(phone_num) = phone else {
+            return (
+                Some(AuthState::Draft { fields }),
+                PluginToHost::AuthChallenge {
+                    request_id,
+                    session_id,
+                    kind: AuthChallengeKind::Fields,
+                    status: Some("needs_phone".to_owned()),
+                    qr_url: None,
+                    oauth_url: None,
+                    fields: vec![AuthFieldSpec {
+                        key: "phone".to_owned(),
+                        label: "Phone Number (international format)".to_owned(),
+                        secret: false,
+                        required: true,
+                        default_value: None,
+                        placeholder: Some("+14155550100".to_owned()),
+                    }],
+                    detail: Some("Enter your personal Telegram phone number".to_owned()),
+                },
+            );
+        };
+        let (flow, frame) =
+            MtprotoAuthFlow::start_phone(request_id, session_id, api_id, api_hash, &phone_num)
+                .await;
+        (flow.map(|f| AuthState::Mtproto(Box::new(f))), frame)
+    } else {
+        let (flow, frame) =
+            MtprotoAuthFlow::start_qr(request_id, session_id, api_id, api_hash).await;
+        (flow.map(|f| AuthState::Mtproto(Box::new(f))), frame)
+    }
+}
+
+async fn poll_loopback_auth(
+    backend: Arc<LoopbackBackend>,
+    api_id: i32,
+    api_hash: Zeroizing<String>,
+    method: String,
+    request_id: String,
+    session_id: String,
+    params: &Value,
+) -> (Option<AuthState>, PluginToHost) {
+    let resp = backend
+        .post_json(
+            "/mtproto/auth/poll",
+            &json!({
+                "method": method,
+                "code": params.get("code"),
+                "password": params.get("password"),
+            }),
+        )
+        .await;
+    match resp {
+        Ok(val) => {
+            let status = val
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending");
+            match status {
+                "complete" => {
+                    let sess = AuthKeySession::new();
+                    let exported = sess.export_base64().unwrap_or_default();
+                    let mut secrets = BTreeMap::new();
+                    secrets.insert(ENV_MODE.to_owned(), "mtproto".to_owned());
+                    secrets.insert(ENV_API_ID.to_owned(), api_id.to_string());
+                    secrets.insert(ENV_API_HASH.to_owned(), api_hash.as_str().to_owned());
+                    secrets.insert(ENV_SESSION.to_owned(), exported.as_str().to_owned());
+                    (
+                        None,
+                        PluginToHost::AuthComplete {
+                            request_id,
+                            secrets,
+                            detail: Some(
+                                "Authenticated personal Telegram MTProto session".to_owned(),
+                            ),
+                        },
+                    )
+                }
+                "needs_2fa" => (
+                    Some(AuthState::Loopback {
+                        backend,
+                        api_id,
+                        api_hash,
+                        method,
+                    }),
+                    PluginToHost::AuthChallenge {
+                        request_id,
+                        session_id,
+                        kind: AuthChallengeKind::Fields,
+                        status: Some("awaiting_2fa".to_owned()),
+                        qr_url: None,
+                        oauth_url: None,
+                        fields: vec![AuthFieldSpec {
+                            key: "password".to_owned(),
+                            label: "Telegram 2FA Cloud Password".to_owned(),
+                            secret: true,
+                            required: true,
+                            default_value: None,
+                            placeholder: None,
+                        }],
+                        detail: Some("Two-factor authentication password required".to_owned()),
+                    },
+                ),
+                _ => (
+                    Some(AuthState::Loopback {
+                        backend,
+                        api_id,
+                        api_hash,
+                        method,
+                    }),
+                    PluginToHost::AuthChallenge {
+                        request_id,
+                        session_id,
+                        kind: AuthChallengeKind::Qr,
+                        status: Some("pending".to_owned()),
+                        qr_url: Some(format_qr_login_url(b"test-qr-token")),
+                        oauth_url: None,
+                        fields: Vec::new(),
+                        detail: Some("Waiting for QR scan confirmation".to_owned()),
+                    },
+                ),
+            }
+        }
+        Err(err) => (
+            None,
+            PluginToHost::AuthError {
+                request_id,
+                error: err,
+                retryable: true,
+            },
+        ),
+    }
+}
+
+fn collect_auth_params(params: &Value, out: &mut BTreeMap<String, String>) {
+    if let Some(obj) = params.as_object() {
+        for (k, v) in obj {
+            let s = match v {
+                Value::String(s) => s.trim().to_owned(),
+                Value::Number(n) => n.to_string(),
+                _ => continue,
+            };
+            if !s.is_empty() {
+                out.insert(k.clone(), s);
+            }
+        }
+    }
+}
+
+async fn stop_bg_task(state: &SharedState) {
     if let Some(stop_tx) = state.stop_tx.lock().await.take() {
         let _ = stop_tx.send(true);
     }
-    if let Some(mut handle) = state.poll_task.lock().await.take()
+    if let Some(mut handle) = state.bg_task.lock().await.take()
         && tokio::time::timeout(Duration::from_millis(400), &mut handle)
             .await
             .is_err()
     {
         handle.abort();
         let _ = handle.await;
+    }
+    if let Some(backend) = state.backend.lock().await.take() {
+        backend.disconnect().await;
     }
     state.connected.store(false, Ordering::SeqCst);
 }
@@ -652,25 +1270,26 @@ async fn handle_send(
     text: &str,
     reply_to: Option<&str>,
 ) -> Result<(String, i64), String> {
-    let target = parse_chat_target(conversation_id)?;
+    let targets = TelegramTarget::parse_targets(conversation_id)?;
     if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
         return Err("Telegram text must contain 1..=4096 Unicode characters".to_owned());
     }
-    let reply_id = reply_to
-        .map(|reference| parse_message_ref(reference, conversation_id))
-        .transpose()?;
-    let transport = state
-        .transport
+    let reply_msg_id = if targets.len() == 1 {
+        reply_to
+            .map(|r| parse_reply_message_id(r, conversation_id))
+            .transpose()?
+    } else {
+        None
+    };
+    let backend = state
+        .backend
         .lock()
         .await
         .clone()
         .ok_or_else(|| "Telegram plugin is not connected".to_owned())?;
-    let raw_id = transport
-        .send_text(target.chat_id, text, reply_id, target.message_thread_id)
+    backend
+        .send_text(&targets, text, reply_to, reply_msg_id)
         .await
-        .map_err(|e| e.to_string())?;
-    let msg_ref = format!("{conversation_id}:{raw_id}");
-    Ok((msg_ref, now_unix_ms()))
 }
 
 async fn read_bounded_line<R: AsyncBufRead + Unpin>(
@@ -712,62 +1331,60 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use emo_proto::PluginManifest;
 
     use super::*;
 
     #[test]
-    fn parses_private_forum_and_anonymous_admin_updates() {
-        let private = json!({
-            "update_id": 100,
-            "message": {
-                "message_id": 55,
-                "date": 1700000000,
-                "chat": {"id": 42, "type": "private"},
-                "from": {"id": 999, "is_bot": false},
-                "text": "hello @emo_bot",
-                "entities": [{"type": "mention", "offset": 6, "length": 8}]
-            }
-        });
-        let (env, text) = parse_update(&private).unwrap();
-        assert_eq!(env.source, "telegram");
-        assert_eq!(env.conversation_id, "chat:42");
-        assert_eq!(env.message_id, "chat:42:55");
-        assert_eq!(env.timestamp_ms, 1_700_000_000_000);
-        assert_eq!(env.mentions, vec!["@emo_bot"]);
-        assert!(env.sender_hash.starts_with("sha256:"));
-        assert!(!env.sender_hash.contains("999"));
-        assert_eq!(text, "hello @emo_bot");
+    fn manifest_passes_validation_and_declares_all_capabilities_and_actions() {
+        let raw = include_str!("../plugin.json");
+        let manifest: PluginManifest = serde_json::from_str(raw).unwrap();
+        manifest.validate().unwrap();
+        assert_eq!(manifest.id, "telegram");
+        assert!(manifest.required_env.is_empty());
+        for cap in [
+            "receive_text",
+            "send_text",
+            "auth_qr",
+            "auth_discover",
+            "list_conversations",
+            "list_contacts",
+            "fetch_messages",
+        ] {
+            assert!(manifest.capabilities.iter().any(|c| c == cap));
+        }
+        let names: Vec<&str> = manifest.actions.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["message_react", "chat_pin", "channel_search"]);
+        assert!(manifest.actions[0].requires_approval);
+        assert!(manifest.actions[1].requires_approval);
+        assert!(!manifest.actions[2].requires_approval);
+    }
 
-        let forum = json!({
-            "update_id": 101,
-            "message": {
-                "message_id": 77,
-                "message_thread_id": 17,
-                "date": 1700000010,
-                "chat": {"id": -100123, "type": "supergroup"},
-                "sender_chat": {"id": -100123},
-                "from": {"id": 1087968824, "is_bot": true},
-                "reply_to_message": {"message_id": 70},
-                "text": "topic announcement"
-            }
-        });
-        let (env, _) = parse_update(&forum).unwrap();
-        assert_eq!(env.conversation_id, "chat:-100123:topic:17");
-        assert_eq!(env.message_id, "chat:-100123:topic:17:77");
-        assert_eq!(env.reply_to.as_deref(), Some("chat:-100123:topic:17:70"));
-
-        let ordinary_bot = json!({
-            "update_id": 102,
-            "message": {
-                "message_id": 78,
-                "date": 1700000011,
-                "chat": {"id": 42, "type": "private"},
-                "from": {"id": 111, "is_bot": true},
-                "text": "ignore bot"
-            }
-        });
-        assert!(parse_update(&ordinary_bot).is_none());
+    #[test]
+    fn target_parser_supports_single_group_channel_username_and_multi() {
+        assert_eq!(
+            TelegramTarget::parse_targets("user:42").unwrap(),
+            vec![TelegramTarget::User(42)]
+        );
+        assert_eq!(
+            TelegramTarget::parse_targets("group:-999").unwrap(),
+            vec![TelegramTarget::Group(-999)]
+        );
+        assert_eq!(
+            TelegramTarget::parse_targets("channel:-10012345").unwrap(),
+            vec![TelegramTarget::Channel(-10012345)]
+        );
+        assert_eq!(
+            TelegramTarget::parse_targets("multi:user:42,group:-999,@alice_dev").unwrap(),
+            vec![
+                TelegramTarget::User(42),
+                TelegramTarget::Group(-999),
+                TelegramTarget::Username("alice_dev".to_owned()),
+            ]
+        );
+        assert!(TelegramTarget::parse_targets("").is_err());
+        assert!(TelegramTarget::parse_targets("user:0").is_err());
+        assert!(TelegramTarget::parse_targets("evil/path").is_err());
     }
 
     #[test]

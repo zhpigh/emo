@@ -7,6 +7,7 @@
 //! persisted to disk or written to logs.
 
 pub mod config;
+pub mod desktop;
 pub mod reconnect;
 pub mod runtime;
 pub mod stream;

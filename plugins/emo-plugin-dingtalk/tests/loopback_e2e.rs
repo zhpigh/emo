@@ -184,6 +184,22 @@ fn manifest_passes_validation() {
     assert_eq!(manifest.id, "dingtalk");
     assert_eq!(manifest.channel_id, "dingtalk");
     assert_eq!(manifest.display_name, "钉钉");
+    assert!(manifest.required_env.is_empty());
+    for cap in [
+        "receive_text",
+        "send_text",
+        "auth_oauth",
+        "auth_discover",
+        "list_conversations",
+        "list_contacts",
+        "fetch_messages",
+    ] {
+        assert!(manifest.capabilities.iter().any(|c| c == cap));
+    }
+    let actions: Vec<&str> = manifest.actions.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(actions, vec!["todo_create", "approval_list"]);
+    assert!(manifest.actions[0].requires_approval);
+    assert!(!manifest.actions[1].requires_approval);
 }
 
 #[tokio::test]
@@ -683,5 +699,283 @@ async fn permanent_auth_rejection_stops_without_retrying() {
         })
         .await;
     let _ = proc.finish_and_collect_stderr().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn dingtalk_personal_user_mode_zero_relogin_pull_multi_send_and_extensions() {
+    const USER_TOKEN: &str = "dt_user_oauth_canary_6642";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let api_base = format!("http://{addr}");
+
+    let sent_calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let sent_srv = Arc::clone(&sent_calls);
+    let saw_user_auth = Arc::new(AtomicUsize::new(0));
+    let auth_srv = Arc::clone(&saw_user_auth);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let sent = Arc::clone(&sent_srv);
+            let auth_cnt = Arc::clone(&auth_srv);
+            tokio::spawn(async move {
+                let Some(req) = read_http_request(&mut stream).await else {
+                    return;
+                };
+                if req
+                    .headers
+                    .get("x-acs-dingtalk-access-token")
+                    .is_some_and(|v| v == USER_TOKEN)
+                {
+                    auth_cnt.fetch_add(1, Ordering::SeqCst);
+                }
+                let path = req.target.as_str();
+                if path.starts_with("/v1.0/im/conversations/cid_grp_1/messages") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "messages": [
+                                {
+                                    "msgId": "dt_m1",
+                                    "senderId": "staff_alice",
+                                    "createAt": 1700000000000i64,
+                                    "text": "hello dingtalk history"
+                                }
+                            ]
+                        }),
+                    )
+                    .await;
+                } else if path.starts_with("/v1.0/im/conversations") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "conversations": [
+                                { "openConversationId": "cid_grp_1", "title": "Eng Group", "conversationType": "2", "unreadCount": 4 },
+                                { "openConversationId": "staff_alice", "title": "Alice", "conversationType": "1", "unreadCount": 1 }
+                            ]
+                        }),
+                    )
+                    .await;
+                } else if path.starts_with("/v1.0/contact/users") {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "users": [
+                                { "userId": "staff_alice", "name": "Alice Li", "email": "alice@dingtalk.com" },
+                                { "userId": "staff_bob", "name": "Bob Zhou", "email": "bob@dingtalk.com" }
+                            ]
+                        }),
+                    )
+                    .await;
+                } else if path == "/v1.0/robot/oToMessages/batchSend"
+                    || path == "/v1.0/robot/groupMessages/send"
+                {
+                    let body: Value = serde_json::from_str(&req.body).unwrap_or(json!({}));
+                    let mut g = sent.lock().await;
+                    g.push((path.to_owned(), body));
+                    let idx = g.len();
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "processQueryKey": format!("dt_sent_{idx}") }),
+                    )
+                    .await;
+                } else if path == "/v1.0/todo/users/union_me/tasks" {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "id": "todo_99", "subject": "Review PR" }),
+                    )
+                    .await;
+                } else if path == "/v1.0/workflow/processes/instanceIds/query" {
+                    write_http_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "result": { "list": ["proc_inst_1", "proc_inst_2"] } }),
+                    )
+                    .await;
+                } else {
+                    write_http_json(&mut stream, "404 Not Found", &json!({ "code": "404" })).await;
+                }
+            });
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut proc = PluginProc::spawn(
+        &[
+            ("EMO_DINGTALK_USER_ACCESS_TOKEN", USER_TOKEN),
+            ("EMO_DINGTALK_UNION_ID", "union_me"),
+            ("EMO_DINGTALK_API_BASE", &api_base),
+        ],
+        home.path(),
+        tmp.path(),
+    );
+
+    // 1. Hello handshake
+    proc.send(&HostToPlugin::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        host_version: "0.2.0".into(),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::Hello {
+            capabilities,
+            actions,
+            ..
+        } => {
+            assert!(capabilities.iter().any(|c| c == "list_contacts"));
+            assert!(capabilities.iter().any(|c| c == "list_conversations"));
+            assert!(capabilities.iter().any(|c| c == "fetch_messages"));
+            assert_eq!(actions.len(), 2);
+        }
+        other => panic!("expected Hello, got {other:?}"),
+    }
+
+    // 2. Zero-relogin Priority 1 desktop auto-detection
+    proc.send(&HostToPlugin::AuthStart {
+        request_id: "dt-auto".into(),
+        params: json!({ "desktop_available": true }),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::AuthComplete {
+            secrets, detail, ..
+        } => {
+            assert_eq!(
+                secrets.get("EMO_DINGTALK_MODE").map(String::as_str),
+                Some("desktop")
+            );
+            assert!(detail.unwrap().contains("zero re-login"));
+        }
+        other => panic!("expected desktop AuthComplete, got {other:?}"),
+    }
+
+    // 3. Connect in User OAuth mode
+    proc.send(&HostToPlugin::Connect {
+        channel_id: "dingtalk".into(),
+        config: json!({ "mode": "oauth_api" }),
+    })
+    .await;
+    let _ = proc
+        .recv_until(Duration::from_secs(5), |f| {
+            matches!(
+                f,
+                PluginToHost::Status {
+                    connected: true,
+                    ..
+                }
+            )
+        })
+        .await;
+
+    // 4. ListConversations, ListContacts, FetchMessages
+    proc.send(&HostToPlugin::ListConversations {
+        request_id: "c1".into(),
+        limit: Some(10),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::Conversations {
+            conversations,
+            error,
+            ..
+        } => {
+            assert!(error.is_none());
+            assert_eq!(conversations.len(), 2);
+        }
+        other => panic!("expected Conversations, got {other:?}"),
+    }
+
+    proc.send(&HostToPlugin::ListContacts {
+        request_id: "ct1".into(),
+        query: Some("Alice".into()),
+        limit: Some(10),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::Contacts {
+            contacts, error, ..
+        } => {
+            assert!(error.is_none());
+            assert_eq!(contacts.len(), 1);
+            assert_eq!(contacts[0].contact_id, "user:staff_alice");
+        }
+        other => panic!("expected Contacts, got {other:?}"),
+    }
+
+    proc.send(&HostToPlugin::FetchMessages {
+        request_id: "m1".into(),
+        conversation_id: "group:cid_grp_1".into(),
+        limit: Some(10),
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::Messages {
+            messages, error, ..
+        } => {
+            assert!(error.is_none());
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].envelope.validate().is_ok());
+            assert_eq!(messages[0].text.as_deref(), Some("hello dingtalk history"));
+        }
+        other => panic!("expected Messages, got {other:?}"),
+    }
+
+    // 5. Send multi-target (2 users batched + 1 group)
+    proc.send(&HostToPlugin::Send {
+        request_id: "s1".into(),
+        conversation_id: "multi:user:staff_alice,user:staff_bob,group:cid_grp_1".into(),
+        text: "hello multi dingtalk".into(),
+        reply_to: None,
+    })
+    .await;
+    match proc.recv(Duration::from_secs(5)).await {
+        PluginToHost::SendResult { ok, message_id, .. } => {
+            assert!(ok);
+            assert_eq!(message_id.as_deref(), Some("dt_sent_1,dt_sent_2"));
+        }
+        other => panic!("expected SendResult, got {other:?}"),
+    }
+    assert_eq!(sent_calls.lock().await.len(), 2);
+
+    // 6. Unique extension actions: todo.create, approval_list
+    for (rid, act, params) in [
+        ("a1", "todo.create", json!({ "subject": "Review PR" })),
+        ("a2", "approval_list", json!({ "limit": 10 })),
+    ] {
+        proc.send(&HostToPlugin::InvokeAction {
+            request_id: rid.into(),
+            action: act.into(),
+            params,
+        })
+        .await;
+        match proc.recv(Duration::from_secs(5)).await {
+            PluginToHost::ActionResult { ok, data, .. } => {
+                assert!(ok, "action {act} failed");
+                assert!(data.is_some());
+            }
+            other => panic!("expected ActionResult, got {other:?}"),
+        }
+    }
+
+    assert!(saw_user_auth.load(Ordering::SeqCst) >= 7);
+
+    proc.send(&HostToPlugin::Shutdown { reason: None }).await;
+    let _ = proc
+        .recv_until(Duration::from_secs(5), |f| {
+            matches!(f, PluginToHost::Shutdown { ok: true })
+        })
+        .await;
+    let stderr = proc.finish_and_collect_stderr().await;
+    assert!(!stderr.contains(USER_TOKEN));
+    assert!(!stderr.contains("hello dingtalk history"));
     server.abort();
 }
