@@ -1964,10 +1964,7 @@ mod tests {
     }
 
     /// Propose a delivery, and return the owner and the delivery id.
-    fn propose_delivery(
-        authority: &mut CollabAuthority,
-        owner: &ActorId,
-    ) -> (ActorId, DeliveryId) {
+    fn propose_delivery(authority: &mut CollabAuthority, owner: &ActorId) -> (ActorId, DeliveryId) {
         create_session(
             authority,
             owner,

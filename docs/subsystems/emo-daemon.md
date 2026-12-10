@@ -264,10 +264,20 @@ reference. The channel check runs first, so a disabled channel cannot be used
 to probe whether a contact reference is known.
 
 A delivery also requires the owner's explicit approval and the owner's
-explicit consumption of that approval before it can be sent. A single-use
-approval that was not consumed is refused. The channel's own per-send
-confirmation requirement still applies: a collaboration delivery is not a
-bypass of it.
+explicit consumption of that approval before it can be sent. The check that
+decides this runs **before** the channel adapter is called, and it decides
+the whole authorization at once: the delivery is approved, the owner
+consumed that approval, the approval is inside its TTL, and the body about
+to be sent still carries the digest the approval is bound to. An approval
+that was granted but never consumed is refused with `approval_required`, and
+an approval that already authorized a send is refused with
+`approval_replayed`; in both cases the message never reaches the channel.
+
+The approval authorizes exactly one send. The daemon takes that one send
+under the session authority's lock immediately before it calls the adapter,
+so two overlapping sends of the same delivery deliver one message and
+refuse the other. The channel's own per-send confirmation requirement still
+applies: a collaboration delivery is not a bypass of it.
 
 ### Session state is memory only
 

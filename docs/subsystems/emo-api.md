@@ -82,6 +82,8 @@ page describes the code.
 - `HandoffState`: `proposed`, `accepted`, `returned`, `declined`, `expired`,
   `cancelled`.
 - `DeliveryState`: `proposed`, `approved`, `sent`, `rejected`, `unknown`.
+  `approved` means the owner granted the approval; the owner must also
+  *consume* it before the delivery may be sent.
 - `SessionFacts`, `HandoffFacts`, `DeliveryStatus`, `ApprovalGrant`: the
   complete metadata allowlist. There is no goal, title, summary, transcript,
   prompt, result, body, filename, mention, or raw event field.
@@ -133,7 +135,7 @@ for the runtime wiring.
 | `collab_sessions` | The metadata of the sessions the credential-identified actor may observe |
 | `collab_put_payload` | Stores one transient payload in daemon memory |
 | `collab_attach_source` | Binds one inbound channel message body to a session |
-| `collab_send` | Sends one approved delivery |
+| `collab_send` | Sends one delivery whose owner approval was consumed |
 
 Every one of them takes the actor's credential as its argument. The credential
 identifies the acting actor to the daemon; it is never derived from the
@@ -153,6 +155,8 @@ request body.
 | Handoff outlived its TTL | `handoff_expired` |
 | Transient body or payload is gone | `input_unavailable` |
 | Owner approval is missing | `approval_required` |
+| Owner approval was granted but not consumed | `approval_required` |
+| Owner approval already authorized a send | `approval_replayed` |
 | Owner approval was already consumed | `approval_replayed` |
 | Owner approval outlived its TTL | `approval_expired` |
 | Owner approval is bound to a different body | `approval_binding_mismatch` |

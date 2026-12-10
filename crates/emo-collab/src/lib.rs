@@ -507,6 +507,12 @@ pub enum DeliveryState {
     /// The proposal exists; no owner approval has been granted.
     Proposed,
     /// The owner approved this exact operation.
+    ///
+    /// This state means the owner *granted* the approval, not that the owner
+    /// *consumed* it. Consumption is a separate, explicit decision, and a
+    /// delivery may be sent only after it. A caller that treats this state
+    /// alone as an authorization to send will send without the owner's
+    /// consumption.
     Approved,
     /// The delivery was attempted and its outcome is unknown.
     Unknown,

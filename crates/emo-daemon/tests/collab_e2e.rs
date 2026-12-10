@@ -1650,12 +1650,8 @@ async fn one_consumed_approval_delivers_one_message_under_concurrency() {
     let first_paths = paths.clone();
     let second_paths = paths.clone();
     let (first, second) = tokio::join!(
-        tokio::spawn(async move {
-            send_delivery(&first_paths, &first_credential, 7).await
-        }),
-        tokio::spawn(async move {
-            send_delivery(&second_paths, &second_credential, 8).await
-        }),
+        tokio::spawn(async move { send_delivery(&first_paths, &first_credential, 7).await }),
+        tokio::spawn(async move { send_delivery(&second_paths, &second_credential, 8).await }),
     );
     let first = first.expect("the first send task finished");
     let second = second.expect("the second send task finished");

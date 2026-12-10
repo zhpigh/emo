@@ -2206,11 +2206,7 @@ async fn collab_send_response(
     {
         let mut authority = shared.collab.lock().unwrap();
         if let Err(error) = authority.claim_delivery_send(&bound, session_id, delivery_id) {
-            return Response::error(
-                id,
-                collab_error_code(&error),
-                collab_error_message(&error),
-            );
+            return Response::error(id, collab_error_code(&error), collab_error_message(&error));
         }
     }
     let sent = match channel.send_text(&conversation_id, &body, None).await {
