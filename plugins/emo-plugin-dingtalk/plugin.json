@@ -1,0 +1,21 @@
+{
+  "manifest_version": 1,
+  "id": "dingtalk",
+  "channel_id": "dingtalk",
+  "display_name": "钉钉",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "entrypoint": "bin/emo-plugin-dingtalk",
+  "capabilities": ["receive_text", "send_text"],
+  "required_env": [
+    "EMO_DINGTALK_CLIENT_ID",
+    "EMO_DINGTALK_CLIENT_SECRET"
+  ],
+  "optional_env": [
+    "EMO_DINGTALK_ROBOT_CODE",
+    "EMO_DINGTALK_API_BASE",
+    "EMO_DINGTALK_MAX_RECONNECT_ATTEMPTS",
+    "EMO_DINGTALK_RECONNECT_BASE_MS",
+    "EMO_DINGTALK_RECONNECT_MAX_MS"
+  ]
+}
