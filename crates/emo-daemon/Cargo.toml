@@ -11,12 +11,16 @@ emo-core = { workspace = true }
 emo-proto = { workspace = true }
 emo-store = { workspace = true }
 fs2 = { workspace = true }
+hex = { workspace = true }
 qrcodegen = { workspace = true }
+rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+x25519-dalek = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]

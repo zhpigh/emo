@@ -196,6 +196,24 @@ enum Commands {
         #[command(subcommand)]
         action: RsiCmd,
     },
+    /// Generate an ephemeral in-memory X25519 E2EE mobile pairing URI and terminal QR code.
+    Pair {
+        /// Desktop WebSocket/HTTPS endpoint advertised to the mobile app (default: wss://127.0.0.1:8787).
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Optional TLS relay endpoint (`wss://` or `https://`).
+        #[arg(long)]
+        relay: Option<String>,
+        /// Optional human-readable desktop host label displayed on mobile.
+        #[arg(long)]
+        name: Option<String>,
+        /// One-time pairing code TTL in seconds (30..=900, default: 300).
+        #[arg(long, default_value_t = 300)]
+        ttl_secs: u64,
+        /// Emit machine-readable JSON instead of terminal QR display.
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect EMO_HOME permissions, facts.db schema, plugins, and daemon health.
     Doctor,
 }
@@ -982,6 +1000,41 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
         Commands::Rsi { action } => match action {
             RsiCmd::Bench(args) => rsi::run_rsi_bench(args).await,
         },
+        Commands::Pair {
+            endpoint,
+            relay,
+            name,
+            ttl_secs,
+            json: as_json,
+        } => {
+            let client = IpcClient::new(home, Actor::human());
+            let data = client
+                .call(IpcCommand::PairCreate {
+                    endpoint,
+                    relay,
+                    device_name: name,
+                    ttl_ms: Some(ttl_secs.saturating_mul(1_000)),
+                })
+                .await
+                .map_err(ScriptError::from_daemon)?;
+            if as_json {
+                print_json(&data)
+            } else {
+                let uri = data["uri"].as_str().unwrap_or("");
+                let fp = data["key_fingerprint"].as_str().unwrap_or("");
+                let ep = data["endpoint"].as_str().unwrap_or("");
+                let ttl_s = data["ttl_ms"].as_u64().unwrap_or(300_000) / 1000;
+                let qr = data["qr_terminal"].as_str().unwrap_or("");
+                println!("emo Mobile E2EE Pairing (in-memory only, expires in {ttl_s}s)");
+                println!("Endpoint:    {ep}");
+                println!("Fingerprint: {fp}");
+                println!();
+                print!("{qr}");
+                println!();
+                println!("URI: {uri}");
+                Ok(())
+            }
+        }
         Commands::Doctor => {
             let db_path = home.facts_db_path();
             let schema_ok = if db_path.exists() {

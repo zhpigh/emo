@@ -36,16 +36,16 @@ const DEFAULT_BUDGET_BATCH_MS: f64 = 50.0;
 #[derive(Debug, Clone, Args)]
 pub struct RsiBenchArgs {
     /// Fail closed if bare `emo` binary exceeds this size in MiB.
-    #[arg(long)]
+    #[arg(long, alias = "max-binary-mib")]
     pub budget_binary_mib: Option<f64>,
     /// Fail closed if `cold_start_p95_ms` exceeds this latency in milliseconds.
-    #[arg(long)]
+    #[arg(long, alias = "max-startup-ms")]
     pub budget_startup_ms: Option<f64>,
     /// Fail closed if idle `emo daemon` RSS exceeds this footprint in MiB.
-    #[arg(long)]
+    #[arg(long, alias = "max-rss-mib")]
     pub budget_rss_mib: Option<f64>,
     /// Fail closed if 5-step `emo batch` IPC latency exceeds this duration in milliseconds.
-    #[arg(long)]
+    #[arg(long, alias = "max-batch-ms")]
     pub budget_batch_ms: Option<f64>,
 }
 

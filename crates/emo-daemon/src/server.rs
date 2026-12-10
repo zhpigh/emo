@@ -18,6 +18,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
+use crate::pairing::PairingManager;
 use crate::paths::write_private_file_atomic;
 use crate::plugin_host::{PluginHost, read_bounded_line};
 use crate::plugin_mgmt::{disable_plugin, enable_plugin};
@@ -35,6 +36,7 @@ struct CoreState {
     collab: CollabEngine,
     roster: RosterEngine,
     dispatch: DispatchEngine,
+    pairing: PairingManager,
     store: FactStore,
 }
 
@@ -212,6 +214,7 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
         collab: CollabEngine::new(),
         roster,
         dispatch: DispatchEngine::new(),
+        pairing: PairingManager::new(&config.home.root().display().to_string()),
         store,
     }));
     let inbound_notify = Arc::new(Notify::new());
@@ -416,6 +419,46 @@ async fn dispatch_request(req: IpcRequest, rt: &DaemonRuntime) -> IpcResponse {
                     "pid": std::process::id(),
                 }),
             )
+        }
+        IpcCommand::PairCreate {
+            endpoint,
+            relay,
+            device_name,
+            ttl_ms,
+        } => {
+            if req.actor.kind != ActorKind::Human {
+                return IpcResponse::err(
+                    req_id,
+                    "forbidden",
+                    "only the human owner may generate a mobile pairing code",
+                );
+            }
+            let now_ms = now_unix_ms().max(0) as u64;
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            match guard.pairing.create_offer(
+                endpoint.as_deref(),
+                relay.as_deref(),
+                device_name.as_deref(),
+                ttl_ms,
+                now_ms,
+            ) {
+                Ok(offer) => {
+                    tracing::info!(
+                        pairing_id = %offer.pairing_id,
+                        key_fingerprint = %offer.key_fingerprint,
+                        expires_at_ms = offer.expires_at_ms,
+                        "created ephemeral in-memory mobile E2EE pairing offer"
+                    );
+                    IpcResponse::ok(
+                        req_id,
+                        serde_json::to_value(offer).unwrap_or_else(|_| json!({})),
+                    )
+                }
+                Err(DaemonError::InvalidInput(msg)) => {
+                    IpcResponse::err(req_id, "invalid_input", msg)
+                }
+                Err(err) => IpcResponse::err(req_id, "internal_error", err.to_string()),
+            }
         }
         IpcCommand::Doctor => {
             let channels = rt.plugins.list_channels().await.unwrap_or_default();

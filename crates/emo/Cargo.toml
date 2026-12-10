@@ -25,4 +25,5 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+emo-mobile-core = { path = "../../apps/emo-mobile/core" }
 tempfile = { workspace = true }

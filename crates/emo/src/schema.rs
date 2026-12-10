@@ -31,6 +31,7 @@ pub fn build_schema() -> Value {
             "skill": "emo skill",
             "schema": "emo schema",
             "setup": "emo setup [--dry-run] [--home-dir <path>]",
+            "pair": "emo pair [--endpoint <url>] [--relay <url>] [--name <label>] [--ttl-secs <u64>] [--json]",
             "rsi_bench": "emo rsi bench [--budget-binary-mib <f64>] [--budget-startup-ms <f64>] [--budget-rss-mib <f64>] [--budget-batch-ms <f64>]"
         },
         "batch": {
@@ -148,6 +149,18 @@ fn ipc_core_command_schemas() -> Value {
             "actor_requirement": "any",
             "description": "Return daemon health, ring counts, metadata row counts, registered actors, and channel statuses.",
             "fields": {}
+        },
+        {
+            "cmd": "pair_create",
+            "aliases": ["pair.create"],
+            "actor_requirement": "human_only",
+            "description": "Generate an ephemeral in-memory X25519 desktop pairing keypair, short-lived one-time pairing code (default 5 min TTL), emo-pair://v1 URI, and terminal QR code for iOS/Android/HarmonyOS pairing.",
+            "fields": {
+                "endpoint": "optional string (wss://, https://, ws://, or http://)",
+                "relay": "optional string (wss:// or https://)",
+                "device_name": "optional string (<= 128 chars)",
+                "ttl_ms": "optional u64 (30000..=900000, default 300000)"
+            }
         },
         {
             "cmd": "list_channels",
@@ -606,6 +619,7 @@ mod tests {
             "daemon_status",
             "shutdown",
             "doctor",
+            "pair_create",
             "list_channels",
             "list_conversations",
             "list_plugin_conversations",

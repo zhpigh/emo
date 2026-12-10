@@ -20,6 +20,8 @@ class EmoNativeProxy {
 struct Index {
   private readonly controller: webview.WebviewController = new webview.WebviewController();
   private readonly nativeProxy: EmoNativeProxy = new EmoNativeProxy();
+  @StorageLink('emoIsDesktop2in1') isDesktop2in1: boolean = false;
+  @StorageLink('emoWindowWidth') windowWidth: number = 0;
 
   onBackPress(): boolean {
     try {
@@ -28,6 +30,17 @@ struct Index {
       // Fall through to default system back navigation if WebView is not ready.
     }
     return false;
+  }
+
+  private notifyLayoutMode(): void {
+    const mode = this.isDesktop2in1 ? 'harmonyos-pc' : 'harmonyos-mobile';
+    try {
+      this.controller.runJavaScript(
+        `document.documentElement.dataset.hostFormFactor='${mode}';`
+      );
+    } catch (_err) {
+      // Safe no-op before initial WebView load finishes.
+    }
   }
 
   build() {
@@ -49,6 +62,9 @@ struct Index {
           methodList: ['dispatchJson', 'version'],
           controller: this.controller
         })
+        .onPageEnd(() => {
+          this.notifyLayoutMode();
+        })
         .onLoadIntercept((event) => {
           const url: string = event.data.getRequestUrl();
           // Allow only bundled local rawfile UI assets; block arbitrary external navigation.
@@ -60,7 +76,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F6F6F8')
+    .backgroundColor(this.isDesktop2in1 ? '#F5F5F5' : '#F6F6F8')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

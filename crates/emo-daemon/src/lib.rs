@@ -5,6 +5,7 @@
 //! Zero channel SDK crates are linked here.
 
 pub mod client;
+pub mod pairing;
 pub mod paths;
 pub mod plugin_host;
 pub mod plugin_mgmt;
@@ -13,6 +14,10 @@ pub mod secrets;
 pub mod server;
 
 pub use client::{IpcClient, IpcSession};
+pub use pairing::{
+    DEFAULT_PAIRING_ENDPOINT, DEFAULT_PAIRING_TTL_MS, PairingManager, PairingSessionOffer,
+    compute_key_fingerprint, encode_base64url_nopad,
+};
 pub use paths::EmoHome;
 pub use plugin_host::{PluginAuthResponse, PluginHost};
 pub use plugin_mgmt::{

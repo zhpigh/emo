@@ -43,6 +43,17 @@ pub enum IpcCommand {
     DaemonStatus,
     Shutdown,
     Doctor,
+    #[serde(alias = "pair.create")]
+    PairCreate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl_ms: Option<u64>,
+    },
     ListChannels,
     ListConversations {
         #[serde(default, skip_serializing_if = "Option::is_none")]

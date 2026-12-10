@@ -7,6 +7,11 @@ members = [
     "crates/emo",
     "plugins/emo-plugin-loopback",
 ]
+exclude = [
+    "apps/emo-desktop",
+    "apps/emo-mobile/core",
+    "apps/emo-mobile/tauri-mobile/src-tauri",
+]
 resolver = "3"
 
 [workspace.package]
@@ -38,6 +43,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync",
 toml_edit = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [profile.release]

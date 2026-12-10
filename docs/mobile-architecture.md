@@ -1,13 +1,20 @@
-# emo Mobile Architecture (iOS / Android / HarmonyOS NEXT)
+# emo Cross-Platform Client Architecture (7 OSes: 4 Desktop + 3 Mobile)
 
-`apps/emo-mobile/` establishes the Stage 2 three-platform mobile foundation for
-**iOS**, **Android**, and **HarmonyOS NEXT**, complementing the desktop surfaces
-(**macOS**, **Windows**, **Linux**) to form a unified 6-platform client architecture
-with **100% shared Rust business/crypto logic** and **ultra-thin OS WebView shells**.
+`apps/emo-mobile/` and `apps/emo-desktop/` establish the Stage 2 seven-platform client
+architecture covering **4 desktop OSes** (**macOS**, **Windows**, **Linux**,
+**HarmonyOS PC `2in1`**) and **3 mobile OSes** (**iOS**, **Android**,
+**HarmonyOS Mobile `phone`/`tablet`**) with **100% shared Rust business/crypto logic**
+and **ultra-thin OS WebView shells**.
+
+Because HarmonyOS NEXT natively ships **Phone + Tablet + PC (`2in1`)** in one unified
+`.hap` package (`deviceTypes: ["phone", "tablet", "2in1"]`), the HarmonyOS NEXT shell in
+`apps/emo-mobile/harmonyos/` serves both **HarmonyOS Mobile** (touch single-column `< 900px`)
+and **HarmonyOS PC** (3-column WhatsApp desktop `>= 900px`, free-form resizable window,
+immersive titlebar, and keyboard shortcuts).
 
 ---
 
-## 1. Six-Platform Unified Architecture
+## 1. Seven-Platform Unified Matrix (4 Desktop + 3 Mobile)
 
 ```text
                         ┌─────────────────────────────────────────┐
@@ -15,33 +22,44 @@ with **100% shared Rust business/crypto logic** and **ultra-thin OS WebView shel
                         │  emo-daemon (single resident process)   │
                         │  • Official channel plugins (outbound)  │
                         │  • Metadata-only facts.db (0 B bodies)  │
+                        │  • Ephemeral `emo pair` (X25519 in RAM) │
                         └───────────────────┬─────────────────────┘
                                             │
-                       E2EE Paired Session (X25519 + HKDF-SHA256
-                       + ChaCha20-Poly1305, directional keys)
+                       Local Loopback IPC   │   E2EE Paired Session (X25519 + HKDF-SHA256
+                       (macOS/Win/Linux)    │   + ChaCha20-Poly1305, directional keys)
                                             │
          ┌──────────────────────────────────┴──────────────────────────────────┐
          │                                                                     │
-┌────────┴──────────────────────┐               ┌──────────────────────────────┴────────┐
-│ Desktop Surfaces (3 platforms)│               │  Mobile Surfaces (3 platforms)        │
-│ • macOS / Windows / Linux     │               │  100% shared `emo-mobile-core` (Rust) │
-│ • Local `emo ui` / Desktop    │               │  + shared `shared-ui/` (no JS fwks)   │
-└───────────────────────────────┘               ├───────────────────────────────────────┤
-                                                │ iOS (WKWebView)     — Tauri v2 Mobile │
-                                                │ Android (WebView)   — Tauri v2 Mobile │
-                                                │ HarmonyOS NEXT      — ArkWeb + NAPI   │
-                                                └───────────────────────────────────────┘
+┌────────┴──────────────────────────┐           ┌──────────────────────────────┴────────┐
+│ Desktop Surfaces (4 OSes)         │           │ Mobile Surfaces (3 OSes)              │
+│ • macOS        — tao+wry Emo.app  │           │ • iOS (WKWebView)    — Tauri v2       │
+│ • Windows      — tao+wry WebView2 │           │ • Android (WebView)  — Tauri v2       │
+│ • Linux        — tao+wry WebKitGTK│           │ • HarmonyOS Mobile   — ArkWeb + NAPI  │
+│ • HarmonyOS PC — ArkWeb + NAPI    │           │   (phone/tablet, < 900px touch UI)    │
+│   (2in1, >= 900px 3-col desktop)  │           │ 100% shared `emo-mobile-core` (Rust)  │
+└───────────────────────────────────┘           └───────────────────────────────────────┘
 ```
 
-### Repository Layout (`apps/emo-mobile/`)
+| Category | OS / Form Factor | Shell / Runtime | Layout & Ergonomics |
+| --- | --- | --- | --- |
+| Desktop (1/4) | **macOS** | `apps/emo-desktop` (`tao` + `wry` WKWebView, `Emo.app`) | 3-column WhatsApp macOS native light/dark UI, unified titlebar, native Cmd menu |
+| Desktop (2/4) | **Windows** | `apps/emo-desktop` (`tao` + `wry` WebView2) | 3-column WhatsApp desktop UI, localhost token-gated loopback |
+| Desktop (3/4) | **Linux** | `apps/emo-desktop` (`tao` + `wry` WebKitGTK) | 3-column WhatsApp desktop UI, localhost token-gated loopback |
+| Desktop (4/4) | **HarmonyOS PC (`2in1`)** | `apps/emo-mobile/harmonyos` (`ArkWeb` + NAPI -> `libemo_mobile_core.so`) | `>= 900px` 3-column WhatsApp desktop rail + sidebar + chat pane, free-form window resize (`fullscreen`/`split`/`floating`), immersive titlebar, `⌘/Ctrl+K`, `⌘/Ctrl+1..3`, `↑/↓`, `Esc` |
+| Mobile (1/3) | **iOS** | `apps/emo-mobile/tauri-mobile` (Tauri v2 + `WKWebView`) | `< 900px` single-column touch UI, safe areas, swipe-back, one-tap approval sheet |
+| Mobile (2/3) | **Android** | `apps/emo-mobile/tauri-mobile` (Tauri v2 + `Android WebView`) | `< 900px` single-column touch UI, hardware back button, one-tap approval sheet |
+| Mobile (3/3) | **HarmonyOS Mobile (`phone`/`tablet`)** | `apps/emo-mobile/harmonyos` (`ArkWeb` + NAPI -> `libemo_mobile_core.so`) | `< 900px` single-column touch UI (or 3-column on wide tablet landscape) in the exact same `.hap` package |
+
+### Repository Layout (`apps/emo-mobile/` & `apps/emo-desktop/`)
 
 | Path | Role |
 | --- | --- |
+| [`apps/emo-desktop/`](../apps/emo-desktop/Cargo.toml) | Ultra-lightweight pure-Rust `tao` + `wry` native desktop app for **macOS**, **Windows**, and **Linux** (packaged into `Emo.app` via [`scripts/package-desktop-app.sh`](../scripts/package-desktop-app.sh)). |
 | [`apps/emo-mobile/core/`](../apps/emo-mobile/core/Cargo.toml) | Standalone Rust workspace (`emo-mobile-core`, `lib + cdylib + staticlib`) with size-optimized release profile (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`). |
 | [`apps/emo-mobile/core/include/emo_mobile_core.h`](../apps/emo-mobile/core/include/emo_mobile_core.h) | Authoritative C-ABI header (`emo_mobile_dispatch_json`, `emo_mobile_free_string`, `emo_mobile_version`). |
-| [`apps/emo-mobile/shared-ui/`](../apps/emo-mobile/shared-ui/index.html) | Zero-framework WhatsApp-native light/dark mobile UI (`index.html` + `mobile-bridge.js`): safe-area insets, bottom tab bar, swipe-back chat view, one-tap approval sheet, channel badges (`wechat` / `wecom` strictly separated). |
+| [`apps/emo-mobile/shared-ui/`](../apps/emo-mobile/shared-ui/index.html) | Zero-framework adaptive WhatsApp-native light/dark UI (`index.html` + `mobile-bridge.js`): `< 900px` touch single-column mobile layout (safe areas, bottom tab bar, swipe-back, one-tap approval sheet) seamlessly upgrading to `>= 900px` 3-column desktop layout (56px icon rail, 312px sidebar, warm sand canvas, keyboard shortcuts) for **HarmonyOS PC (`2in1`)** and wide tablets. |
 | [`apps/emo-mobile/tauri-mobile/`](../apps/emo-mobile/tauri-mobile/src-tauri/Cargo.toml) | Thin Tauri v2 Mobile shell for **iOS** (`minimumSystemVersion: 15.0`) and **Android** (`minSdkVersion: 26`), with strict CSP and WebView origin allowlisting. |
-| [`apps/emo-mobile/harmonyos/`](../apps/emo-mobile/harmonyos/AppScope/app.json5) | Complete DevEco / ArkTS Stage-model shell for **HarmonyOS NEXT** (API 12+) wiring `ArkWeb` `javaScriptProxy` -> `libemo_mobile_napi.so` (`napi_bridge.cpp`) -> Rust `libemo_mobile_core.so`. |
+| [`apps/emo-mobile/harmonyos/`](../apps/emo-mobile/harmonyos/AppScope/app.json5) | Complete DevEco / ArkTS Stage-model shell for **HarmonyOS NEXT** (API 12+, `deviceTypes: ["phone", "tablet", "2in1"]`) wiring `ArkWeb` `javaScriptProxy` -> `libemo_mobile_napi.so` (`napi_bridge.cpp`) -> Rust `libemo_mobile_core.so`, with HarmonyOS PC (`2in1`) free-form window resizing and immersive titlebar support. |
 
 ---
 
@@ -51,7 +69,12 @@ Implemented in [`pairing.rs`](../apps/emo-mobile/core/src/pairing.rs) and
 [`crypto.rs`](../apps/emo-mobile/core/src/crypto.rs) using pure-Rust audited crates
 (`x25519-dalek`, `hkdf`, `sha2`, `chacha20poly1305`, `subtle`, `zeroize`):
 
-1. **QR / Pairing URI (`emo-pair://v1?...`)**:
+1. **Daemon-Side Ephemeral Pairing (`emo pair` / `pair.create`) & QR URI (`emo-pair://v1?...`)**:
+   - The resident `emo-daemon` generates a fresh ephemeral X25519 keypair and 128-bit
+     one-time pairing code (5 min default TTL, bounded 30s–15m) strictly in RAM
+     (`StaticSecret` + `Zeroizing<String>`, zero bytes written to `facts.db` or logs).
+   - `emo pair` prints the scannable terminal QR code (`qrcodegen`) and `emo-pair://v1?...`
+     URI; `emo pair --json` and IPC/RPC `pair.create` emit structured metadata for GUI pairing.
    - Carries `endpoint` (or `host`), optional TLS-only `relay` (`wss://` / `https://`),
      desktop X25519 public key `pk` (32 bytes, all-zero keys rejected), short-lived
      `code` (6–64 ASCII `[A-Za-z0-9_-]`), optional `exp` timestamp, `device_id`,
