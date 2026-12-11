@@ -15,14 +15,14 @@ pub enum UnpinOutcome {
     /// Entry was unpinned (`pinned = false`), but MUST remain surfaced in the
     /// roster (`source = AiTakeover`) because an AI actor is currently active
     /// on this conversation (zero shadow AI takeovers invariant).
-    KeptForActiveAi(RosterEntry),
+    KeptForActiveAi(Box<RosterEntry>),
 }
 
 /// Result of synchronizing roster state after an AI session is resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RosterSyncOutcome {
     /// Entry remains in roster and was updated (persist via upsert).
-    Updated(RosterEntry),
+    Updated(Box<RosterEntry>),
     /// Auto-surfaced unpinned entry had its last AI session resolved and was removed (delete from store).
     Removed,
 }
@@ -111,6 +111,8 @@ impl RosterEngine {
                     active_actor_id: None,
                     pinned: true,
                     updated_at_ms: now_ms,
+                    avatar: None,
+                    owner_avatar: None,
                 };
                 self.entries.insert(key, entry.clone());
                 entry
@@ -139,7 +141,7 @@ impl RosterEngine {
             existing.pinned = false;
             existing.source = RosterSource::AiTakeover;
             existing.updated_at_ms = now_ms;
-            return Ok(UnpinOutcome::KeptForActiveAi(existing.clone()));
+            return Ok(UnpinOutcome::KeptForActiveAi(Box::new(existing.clone())));
         }
         self.entries.remove(&key);
         Ok(UnpinOutcome::Removed)
@@ -202,6 +204,8 @@ impl RosterEngine {
                     active_actor_id: Some(actor_id),
                     pinned: false,
                     updated_at_ms: now_ms,
+                    avatar: None,
+                    owner_avatar: None,
                 };
                 self.entries.insert(key, entry.clone());
                 entry
@@ -226,13 +230,13 @@ impl RosterEngine {
             Some(actor_id) => {
                 entry.active_actor_id = Some(actor_id);
                 entry.updated_at_ms = now_ms;
-                Some(RosterSyncOutcome::Updated(entry.clone()))
+                Some(RosterSyncOutcome::Updated(Box::new(entry.clone())))
             }
             None => {
                 if entry.pinned {
                     entry.active_actor_id = None;
                     entry.updated_at_ms = now_ms;
-                    Some(RosterSyncOutcome::Updated(entry.clone()))
+                    Some(RosterSyncOutcome::Updated(Box::new(entry.clone())))
                 } else {
                     self.entries.remove(&key);
                     Some(RosterSyncOutcome::Removed)

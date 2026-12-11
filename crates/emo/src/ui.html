@@ -547,6 +547,8 @@
     width: 100%;
     height: 100%;
     border-radius: 50%;
+    position: relative;
+    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -556,6 +558,84 @@
     user-select: none;
     letter-spacing: -0.01em;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .avatar.has-img {
+    background: var(--bg-surface);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+  .avatar.has-img::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  }
+  html[data-theme="dark"] .avatar.has-img::after {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+  }
+  .avatar-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 50%;
+    display: block;
+    pointer-events: none;
+  }
+  .owner-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    vertical-align: middle;
+  }
+  .owner-av {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+    display: inline-block;
+    border: 1px solid rgba(0, 0, 0, 0.06);
+  }
+  html[data-theme="dark"] .owner-av {
+    border-color: rgba(255, 255, 255, 0.10);
+  }
+  .owner-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chat-sub.has-owner {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .hdr-sub.has-owner {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .insp-owner-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 2px 0 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: var(--bg-pill);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .profile-owner {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px 2px 5px;
+    border-radius: 999px;
+    background: var(--bg-pill);
+    font-size: 12px;
+    color: var(--text-secondary);
   }
   .av-wrap.hdr .avatar { font-size: 14px; }
   .av-wrap.sm .avatar { font-size: 13.5px; }
@@ -2399,12 +2479,39 @@ function updateThemeButton() {
   }
 }
 
-function makeAvatar(label, seed, channelId, channelName, variant = "") {
+function isSafeAvatarDataUri(uri) {
+  if (typeof uri !== "string") return false;
+  const trimmed = uri.trim();
+  if (!trimmed || trimmed.length > 32768) return false;
+  return /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
+}
+
+function makeAvatar(label, seed, channelId, channelName, variant = "", avatarUri = null) {
   const wrap = el("div", "av-wrap" + (variant ? " " + variant : ""));
   const av = el("div", "avatar");
   const clean = (label || "?").replace(/^[#@]+/, "").trim() || (label || "?").trim();
-  av.textContent = (clean[0] || "?").toUpperCase();
-  av.style.background = AVATAR_GRADIENTS[hashCode(seed || clean) % AVATAR_GRADIENTS.length];
+  const initial = (clean[0] || "?").toUpperCase();
+  const fallbackBg = AVATAR_GRADIENTS[hashCode(seed || clean) % AVATAR_GRADIENTS.length];
+
+  const restoreFallback = () => {
+    av.classList.remove("has-img");
+    av.replaceChildren();
+    av.textContent = initial;
+    av.style.background = fallbackBg;
+  };
+
+  if (isSafeAvatarDataUri(avatarUri)) {
+    av.classList.add("has-img");
+    const img = document.createElement("img");
+    img.className = "avatar-img";
+    img.alt = "";
+    img.decoding = "async";
+    img.onerror = restoreFallback;
+    img.src = avatarUri.trim();
+    av.appendChild(img);
+  } else {
+    restoreFallback();
+  }
   wrap.appendChild(av);
 
   if (channelId) {
@@ -2417,6 +2524,47 @@ function makeAvatar(label, seed, channelId, channelName, variant = "") {
     wrap.appendChild(badge);
   }
   return wrap;
+}
+
+function makeOwnerInline(ownerName, ownerAvatar, prefix = "群主 · ") {
+  const span = el("span", "owner-inline");
+  if (isSafeAvatarDataUri(ownerAvatar)) {
+    const img = document.createElement("img");
+    img.className = "owner-av";
+    img.alt = "";
+    img.decoding = "async";
+    img.onerror = () => img.remove();
+    img.src = ownerAvatar.trim();
+    span.appendChild(img);
+  }
+  span.appendChild(el("span", "owner-label", prefix + ownerName));
+  return span;
+}
+
+function lookupVisualFor(channelId, convId) {
+  let avatar = null;
+  let owner_name = null;
+  let owner_avatar = null;
+  if (!latestState) return { avatar, owner_name, owner_avatar };
+  const r = (latestState.roster || []).find(x => x && x.channel_id === channelId && x.conversation_id === convId);
+  if (r) {
+    if (isSafeAvatarDataUri(r.avatar)) avatar = r.avatar;
+    if (r.owner_name) owner_name = r.owner_name;
+    if (isSafeAvatarDataUri(r.owner_avatar)) owner_avatar = r.owner_avatar;
+  }
+  const cv = (latestState.conversations || []).find(x => x && x.channel === channelId && x.conversation_id === convId);
+  if (cv) {
+    if (!avatar && isSafeAvatarDataUri(cv.avatar)) avatar = cv.avatar;
+    if (!owner_name && cv.owner_name) owner_name = cv.owner_name;
+    if (!owner_avatar && isSafeAvatarDataUri(cv.owner_avatar)) owner_avatar = cv.owner_avatar;
+  }
+  const ct = (latestState.contacts || []).find(x => x && x.channel === channelId && x.contact_id === convId);
+  if (ct) {
+    if (!avatar && isSafeAvatarDataUri(ct.avatar)) avatar = ct.avatar;
+    if (!owner_name && ct.owner_name) owner_name = ct.owner_name;
+    if (!owner_avatar && isSafeAvatarDataUri(ct.owner_avatar)) owner_avatar = ct.owner_avatar;
+  }
+  return { avatar, owner_name, owner_avatar };
 }
 
 const LOCATE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><line x1="12" y1="2.5" x2="12" y2="5.5"/><line x1="12" y1="18.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="5.5" y2="12"/><line x1="18.5" y1="12" x2="21.5" y2="12"/></svg>';
@@ -2547,35 +2695,54 @@ function buildDirectoryItems() {
       title: ct.display_name || ct.contact_id,
       kind: ct.kind === "group" ? "group" : "direct",
       handle: ct.handle || "",
-      subtitle: ct.handle || ct.contact_id
+      subtitle: ct.handle || ct.contact_id,
+      avatar: isSafeAvatarDataUri(ct.avatar) ? ct.avatar : null,
+      owner_name: ct.owner_name || null,
+      owner_avatar: isSafeAvatarDataUri(ct.owner_avatar) ? ct.owner_avatar : null
     });
   }
   for (const cv of (latestState.conversations || [])) {
     if (!cv || !cv.channel || !cv.conversation_id) continue;
     const k = chatKey(cv.channel, cv.conversation_id);
-    if (!merged.has(k)) {
+    const existing = merged.get(k);
+    if (!existing) {
       merged.set(k, {
         channel_id: cv.channel,
         conversation_id: cv.conversation_id,
         title: cv.title || cv.conversation_id,
         kind: cv.kind === "group" || cv.kind === "channel" ? "group" : "direct",
         handle: "",
-        subtitle: cv.conversation_id
+        subtitle: cv.conversation_id,
+        avatar: isSafeAvatarDataUri(cv.avatar) ? cv.avatar : null,
+        owner_name: cv.owner_name || null,
+        owner_avatar: isSafeAvatarDataUri(cv.owner_avatar) ? cv.owner_avatar : null
       });
+    } else {
+      if (!existing.avatar && isSafeAvatarDataUri(cv.avatar)) existing.avatar = cv.avatar;
+      if (!existing.owner_name && cv.owner_name) existing.owner_name = cv.owner_name;
+      if (!existing.owner_avatar && isSafeAvatarDataUri(cv.owner_avatar)) existing.owner_avatar = cv.owner_avatar;
     }
   }
   for (const r of (latestState.roster || [])) {
     if (!r || !r.channel_id || !r.conversation_id) continue;
     const k = chatKey(r.channel_id, r.conversation_id);
-    if (!merged.has(k)) {
+    const existing = merged.get(k);
+    if (!existing) {
       merged.set(k, {
         channel_id: r.channel_id,
         conversation_id: r.conversation_id,
         title: r.title || r.conversation_id,
         kind: r.kind === "group" || r.kind === "channel" ? "group" : "direct",
         handle: "",
-        subtitle: r.conversation_id
+        subtitle: r.conversation_id,
+        avatar: isSafeAvatarDataUri(r.avatar) ? r.avatar : null,
+        owner_name: r.owner_name || null,
+        owner_avatar: isSafeAvatarDataUri(r.owner_avatar) ? r.owner_avatar : null
       });
+    } else {
+      if (!existing.avatar && isSafeAvatarDataUri(r.avatar)) existing.avatar = r.avatar;
+      if (!existing.owner_name && r.owner_name) existing.owner_name = r.owner_name;
+      if (!existing.owner_avatar && isSafeAvatarDataUri(r.owner_avatar)) existing.owner_avatar = r.owner_avatar;
     }
   }
   return [...merged.values()].sort((a, b) => (a.title || a.conversation_id).localeCompare(b.title || b.conversation_id));
@@ -2595,7 +2762,9 @@ function buildUnifiedChats() {
       conversation_id: r.conversation_id,
       title: r.title || r.conversation_id,
       kind: r.kind || "direct",
+      avatar: isSafeAvatarDataUri(r.avatar) ? r.avatar : null,
       owner_name: r.owner_name || null,
+      owner_avatar: isSafeAvatarDataUri(r.owner_avatar) ? r.owner_avatar : null,
       group_tag: r.group_tag || null,
       pinned: !!r.pinned,
       source: r.source || "manual",
@@ -2617,6 +2786,9 @@ function buildUnifiedChats() {
         existing.title = cv.title;
       }
       if (!existing.kind && cv.kind) existing.kind = cv.kind;
+      if (!existing.avatar && isSafeAvatarDataUri(cv.avatar)) existing.avatar = cv.avatar;
+      if (!existing.owner_name && cv.owner_name) existing.owner_name = cv.owner_name;
+      if (!existing.owner_avatar && isSafeAvatarDataUri(cv.owner_avatar)) existing.owner_avatar = cv.owner_avatar;
       if (typeof cv.unread_count === "number") existing.unread_count = cv.unread_count;
       if (ts > (existing.last_timestamp_ms || 0)) existing.last_timestamp_ms = ts;
     } else {
@@ -2627,7 +2799,9 @@ function buildUnifiedChats() {
         conversation_id: cv.conversation_id,
         title: cv.title || cv.conversation_id,
         kind: cv.kind || "direct",
-        owner_name: null,
+        avatar: isSafeAvatarDataUri(cv.avatar) ? cv.avatar : null,
+        owner_name: cv.owner_name || null,
+        owner_avatar: isSafeAvatarDataUri(cv.owner_avatar) ? cv.owner_avatar : null,
         group_tag: null,
         pinned: false,
         source: "live",
@@ -2638,6 +2812,13 @@ function buildUnifiedChats() {
         in_roster: false
       });
     }
+  }
+
+  // Enrich any chat missing an avatar from live contacts in memory.
+  for (const ct of (latestState.contacts || [])) {
+    if (!ct || !ct.channel || !ct.contact_id || !isSafeAvatarDataUri(ct.avatar)) continue;
+    const existing = merged.get(chatKey(ct.channel, ct.contact_id));
+    if (existing && !existing.avatar) existing.avatar = ct.avatar;
   }
 
   if (selectedChat && selectedChat.channel_id && selectedChat.conversation_id) {
@@ -2653,7 +2834,9 @@ function buildUnifiedChats() {
         conversation_id: selectedChat.conversation_id,
         title: selectedChat.title || (dirMatch && dirMatch.title) || selectedChat.conversation_id,
         kind: selectedChat.kind || (dirMatch && dirMatch.kind) || "direct",
-        owner_name: null,
+        avatar: (dirMatch && dirMatch.avatar) || null,
+        owner_name: (dirMatch && dirMatch.owner_name) || null,
+        owner_avatar: (dirMatch && dirMatch.owner_avatar) || null,
         group_tag: null,
         pinned: false,
         source: "contact",
@@ -2694,7 +2877,9 @@ function chatEntryFor(channelId, convId) {
     conversation_id: convId,
     title: (dirMatch && dirMatch.title) || convId,
     kind: (dirMatch && dirMatch.kind) || "direct",
-    owner_name: null,
+    avatar: (dirMatch && dirMatch.avatar) || null,
+    owner_name: (dirMatch && dirMatch.owner_name) || null,
+    owner_avatar: (dirMatch && dirMatch.owner_avatar) || null,
     group_tag: null,
     pinned: false,
     source: "live",
@@ -3013,13 +3198,18 @@ function dayBucket(ms) {
   return d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate();
 }
 
-function buildRowSubtitle(entry) {
+function renderRowSubtitle(entry) {
   const chName = entry.channel_display_name || channelDisplayName(entry.channel_id);
+  const sub = el("span", "chat-sub");
+  if (!entry.active_actor_id && entry.owner_name) {
+    sub.classList.add("has-owner");
+    sub.appendChild(document.createTextNode(chName + " · "));
+    sub.appendChild(makeOwnerInline(entry.owner_name, entry.owner_avatar, "群主 · "));
+    return sub;
+  }
   const parts = [chName];
   if (entry.active_actor_id) {
     parts.push("AI 接管 (" + entry.active_actor_id + ")");
-  } else if (entry.owner_name) {
-    parts.push("群主 " + entry.owner_name);
   } else if (entry.group_tag) {
     parts.push(entry.group_tag);
   } else if (!entry.in_roster) {
@@ -3029,16 +3219,22 @@ function buildRowSubtitle(entry) {
   } else if (entry.pinned) {
     parts.push("已纳入");
   }
-  return parts.join(" · ");
+  sub.textContent = parts.join(" · ");
+  return sub;
 }
 
-function buildHeaderSubtitle(chName, entry, activeActor) {
+function renderHeaderSubtitle(chName, entry, activeActor) {
+  const sub = el("div", "hdr-sub");
+  if (!activeActor && entry && entry.owner_name) {
+    sub.classList.add("has-owner");
+    sub.appendChild(document.createTextNode(chName + " · "));
+    sub.appendChild(makeOwnerInline(entry.owner_name, entry.owner_avatar, "群主 · "));
+    return sub;
+  }
   const parts = [chName];
   if (activeActor) {
     parts.push("AI 接管");
     parts.push(activeActor);
-  } else if (entry && entry.owner_name) {
-    parts.push("群主 " + entry.owner_name);
   } else if (entry && entry.group_tag) {
     parts.push(entry.group_tag);
   } else if (entry && entry.in_roster) {
@@ -3046,7 +3242,8 @@ function buildHeaderSubtitle(chName, entry, activeActor) {
   } else {
     parts.push("实时会话");
   }
-  return parts.join(" · ");
+  sub.textContent = parts.join(" · ");
+  return sub;
 }
 
 function syncInspectorShellClass() {
@@ -3554,7 +3751,7 @@ function renderSidebar() {
       row.setAttribute("data-chat-row", entry.channel_id + ":" + entry.conversation_id);
       row.setAttribute("data-in-roster", entry.in_roster ? "true" : "false");
       row.appendChild(attachLocateToAvatar(
-        makeAvatar(entry.title || entry.conversation_id, entry.channel_id + ":" + entry.conversation_id, entry.channel_id, chName),
+        makeAvatar(entry.title || entry.conversation_id, entry.channel_id + ":" + entry.conversation_id, entry.channel_id, chName, "", entry.avatar),
         {
           channel: entry.channel_id,
           target_kind: "conversation",
@@ -3572,7 +3769,7 @@ function renderSidebar() {
       body.appendChild(line1);
 
       const line2 = el("div", "chat-line2");
-      line2.appendChild(el("span", "chat-sub", buildRowSubtitle(entry)));
+      line2.appendChild(renderRowSubtitle(entry));
       const pendCount = pendingApprovalsCountFor(entry.channel_id, entry.conversation_id);
       const badgeNum = pendCount > 0 ? pendCount : (entry.unread_count || 0);
       if (badgeNum > 0) {
@@ -3681,14 +3878,21 @@ function renderSidebar() {
 
       const row = el("div", "chat-row compact" + (isSel ? " selected" : ""));
       row.setAttribute("data-contact-row", item.channel_id + ":" + item.conversation_id);
-      row.appendChild(makeAvatar(item.title, item.channel_id + ":" + item.conversation_id, item.channel_id, chName, "sm"));
+      row.appendChild(makeAvatar(item.title, item.channel_id + ":" + item.conversation_id, item.channel_id, chName, "sm", item.avatar));
 
       const body = el("div", "chat-body");
       const l1 = el("div", "chat-line1");
       l1.appendChild(el("span", "chat-name", item.title));
       body.appendChild(l1);
       const l2 = el("div", "chat-line2");
-      l2.appendChild(el("span", "chat-sub", chName + " · " + (item.kind === "group" ? "群聊" : "联系人")));
+      if (item.kind === "group" && item.owner_name) {
+        const csub = el("span", "chat-sub has-owner");
+        csub.appendChild(document.createTextNode(chName + " · "));
+        csub.appendChild(makeOwnerInline(item.owner_name, item.owner_avatar, "群主 · "));
+        l2.appendChild(csub);
+      } else {
+        l2.appendChild(el("span", "chat-sub", chName + " · " + (item.kind === "group" ? "群聊" : "联系人")));
+      }
       body.appendChild(l2);
       row.appendChild(body);
 
@@ -3758,9 +3962,10 @@ function renderSidebar() {
     for (const a of aprs.slice(0, 24)) {
       const chName = channelDisplayName(a.meta.channel);
       const rEntry = rosterEntryFor(a.meta.channel, a.meta.target);
+      const vis = lookupVisualFor(a.meta.channel, a.meta.target);
       const name = (rEntry && rEntry.title) || a.meta.target;
       const r = el("div", "chat-row compact");
-      r.appendChild(makeAvatar(name, a.meta.channel + ":" + a.meta.target, a.meta.channel, chName, "sm"));
+      r.appendChild(makeAvatar(name, a.meta.channel + ":" + a.meta.target, a.meta.channel, chName, "sm", vis.avatar));
       const b = el("div", "chat-body");
       const l1 = el("div", "chat-line1");
       l1.appendChild(el("span", "chat-name", name));
@@ -3950,7 +4155,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   const hdr = el("div", "pane-header");
   const left = el("div", "hdr-left");
   left.appendChild(attachLocateToAvatar(
-    makeAvatar(title, chId + ":" + convId, chId, chName, "hdr"),
+    makeAvatar(title, chId + ":" + convId, chId, chName, "hdr", entry && entry.avatar),
     {
       channel: chId,
       target_kind: "conversation",
@@ -3962,7 +4167,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
 
   const meta = el("div", "hdr-meta");
   meta.appendChild(el("div", "hdr-name", title));
-  const subEl = el("div", "hdr-sub", buildHeaderSubtitle(chName, entry, activeActor));
+  const subEl = renderHeaderSubtitle(chName, entry, activeActor);
   if (activeActor) {
     subEl.title = (entry && entry.source === "ai_takeover") ? "AI 自动纳入 · AI 接管中" : "AI 接管中";
   }
@@ -4264,7 +4469,7 @@ function renderInspector() {
     : (rEntry ? "已纳入管理" : "实时会话 · 未纳入");
   const ident = el("div", "insp-identity");
   ident.appendChild(attachLocateToAvatar(
-    makeAvatar(inspTitle, chId + ":" + convId, chId, chName, "hdr"),
+    makeAvatar(inspTitle, chId + ":" + convId, chId, chName, "hdr", entry && entry.avatar),
     {
       channel: chId,
       target_kind: (entry && (entry.kind === "group" || entry.kind === "channel")) ? "group_owner" : "contact",
@@ -4296,11 +4501,19 @@ function renderInspector() {
   }
   s1.appendChild(ident);
 
+  const inspOwnerName = (rEntry && rEntry.owner_name) || (entry && entry.owner_name) || "";
+  const inspOwnerAvatar = (entry && entry.owner_avatar) || (rEntry && rEntry.owner_avatar) || null;
+  if (inspOwnerName) {
+    const ownerRow = el("div", "insp-owner-row");
+    ownerRow.appendChild(makeOwnerInline(inspOwnerName, inspOwnerAvatar, "群主 · "));
+    s1.appendChild(ownerRow);
+  }
+
   const titleInp = el("input", "inp");
   titleInp.value = (entry && entry.title) || convId;
   const ownerInp = el("input", "inp");
   ownerInp.placeholder = "群主名称（可选）";
-  ownerInp.value = (rEntry && rEntry.owner_name) || "";
+  ownerInp.value = inspOwnerName;
   const tagInp = el("input", "inp");
   tagInp.placeholder = "分组标签（例如 VIP、研发）";
   tagInp.value = (rEntry && rEntry.group_tag) || "";
@@ -4721,7 +4934,7 @@ function renderDirectoryWorkspace(root) {
   const hero = el("div", "profile-hero");
 
   hero.appendChild(attachLocateToAvatar(
-    makeAvatar(active.title, chId + ":" + convId, chId, chName, "lg"),
+    makeAvatar(active.title, chId + ":" + convId, chId, chName, "lg", active.avatar),
     {
       channel: chId,
       target_kind: isGroup ? "group_owner" : "contact",
@@ -4735,6 +4948,11 @@ function renderDirectoryWorkspace(root) {
 
   const sub = el("div", "profile-sub");
   sub.appendChild(el("span", "", chName + " · " + (isGroup ? "群聊" : "联系人")));
+  if (active.owner_name) {
+    const ownerPill = el("span", "profile-owner");
+    ownerPill.appendChild(makeOwnerInline(active.owner_name, active.owner_avatar, "群主 · "));
+    sub.appendChild(ownerPill);
+  }
   if (active.handle || convId) {
     sub.appendChild(el("span", "mono", active.handle || convId));
   }
@@ -4952,13 +5170,14 @@ function renderApprovalsWorkspace(root) {
     for (const item of aprsAll) {
       const m = item.meta;
       const rEntry = rosterEntryFor(m.channel, m.target);
+      const vis = lookupVisualFor(m.channel, m.target);
       const chName = channelDisplayName(m.channel);
       const title = (rEntry && rEntry.title) || m.target;
 
       const row = el("div", "ig-row stack");
       const top = el("div", "row-between");
       const lhs = el("div", "row-inline");
-      lhs.appendChild(makeAvatar(title, m.channel + ":" + m.target, m.channel, chName, "sm"));
+      lhs.appendChild(makeAvatar(title, m.channel + ":" + m.target, m.channel, chName, "sm", vis.avatar));
       const meta = el("div", "");
       meta.appendChild(el("div", "hdr-name", m.plugin_action ? (title + " · " + m.plugin_action) : title));
       meta.appendChild(el("div", "muted", chName + " · " + (m.plugin_action ? (m.requested_by + " 请求执行动作") : (m.requested_by + " 起草")) + (m.created_at_ms ? (" · " + formatRowTime(m.created_at_ms)) : "")));
@@ -5185,8 +5404,9 @@ function renderGoalsWorkspace(root) {
       const lhs = el("div", "row-inline");
       const chName = channelDisplayName(s.channel);
       const rEntry = rosterEntryFor(s.channel, s.conversation_id);
+      const vis = lookupVisualFor(s.channel, s.conversation_id);
       const name = (rEntry && rEntry.title) || s.conversation_id;
-      lhs.appendChild(makeAvatar(name, s.channel + ":" + s.conversation_id, s.channel, chName, "sm"));
+      lhs.appendChild(makeAvatar(name, s.channel + ":" + s.conversation_id, s.channel, chName, "sm", vis.avatar));
       const info = el("div", "");
       info.appendChild(el("div", "hdr-name", name));
       info.appendChild(el("div", "muted", chName + " · " + (s.assigned_actor_id || "未分配")));

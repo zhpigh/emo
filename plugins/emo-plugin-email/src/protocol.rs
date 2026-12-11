@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use crate::config::{
     ENV_ADDRESS, ENV_CREDENTIAL, ENV_MODE, EmailConfig, EmailMode, ReconnectBudgetConfig,
 };
+use crate::contacts_avatar::ContactsAvatarCache;
 use crate::discovery::{
     MailEndpoint, ProviderId, SecurityMode, discover_email_with_dns, is_valid_email_address,
 };
@@ -149,7 +150,8 @@ struct ThreadContext {
 struct ThreadIndex {
     entries: HashMap<String, ThreadContext>,
     order: VecDeque<String>,
-    correspondents: HashSet<String>,
+    correspondents: HashMap<String, Option<String>>,
+    avatar_cache: ContactsAvatarCache,
 }
 
 impl ThreadIndex {
@@ -157,7 +159,8 @@ impl ThreadIndex {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
-            correspondents: HashSet::new(),
+            correspondents: HashMap::new(),
+            avatar_cache: ContactsAvatarCache::default(),
         }
     }
 
@@ -180,9 +183,21 @@ impl ThreadIndex {
         }
         for addr in &participants {
             if !addr.as_str().eq_ignore_ascii_case(self_addr)
-                && self.correspondents.len() < MAX_THREADS
+                && (self.correspondents.len() < MAX_THREADS
+                    || self.correspondents.contains_key(addr.as_str()))
             {
-                self.correspondents.insert(addr.as_str().to_owned());
+                let name_hint = if addr.as_str() == parsed.from.as_str() {
+                    parsed.from_name.clone()
+                } else {
+                    None
+                };
+                let entry = self
+                    .correspondents
+                    .entry(addr.as_str().to_owned())
+                    .or_insert(None);
+                if name_hint.is_some() {
+                    *entry = name_hint;
+                }
             }
         }
 
@@ -220,15 +235,17 @@ impl ThreadIndex {
         self.entries.get(thread_id).cloned()
     }
 
-    fn conversations(&self, limit: Option<usize>) -> Vec<PluginConversation> {
+    fn conversations(&mut self, limit: Option<usize>) -> Vec<PluginConversation> {
         let max = limit.unwrap_or(50).min(200);
-        self.order
-            .iter()
-            .rev()
+        let ids: Vec<String> = self.order.iter().rev().take(max).cloned().collect();
+        ids.into_iter()
             .filter_map(|id| {
-                let ctx = self.entries.get(id)?;
+                let ctx = self.entries.get(&id)?.clone();
                 let title = if ctx.subject.trim().is_empty() {
-                    ctx.reply_address.as_str().to_owned()
+                    self.correspondents
+                        .get(ctx.reply_address.as_str())
+                        .and_then(|n| n.clone())
+                        .unwrap_or_else(|| ctx.reply_address.as_str().to_owned())
                 } else {
                     ctx.subject.as_str().to_owned()
                 };
@@ -237,37 +254,53 @@ impl ThreadIndex {
                 } else {
                     PluginConversationKind::Direct
                 };
+                let avatar = self.avatar_cache.lookup(ctx.reply_address.as_str(), false);
                 Some(PluginConversation {
-                    conversation_id: id.clone(),
+                    conversation_id: id,
                     title,
                     kind,
                     unread_count: ctx.unread_count,
                     last_activity_ms: Some(ctx.last_activity_ms),
+                    avatar,
+                    owner_name: None,
+                    owner_avatar: None,
                 })
             })
-            .take(max)
             .collect()
     }
 
-    fn contacts(&self, query: Option<&str>, limit: Option<usize>) -> Vec<PluginContact> {
+    fn contacts(&mut self, query: Option<&str>, limit: Option<usize>) -> Vec<PluginContact> {
         let max = limit.unwrap_or(100).min(500);
         let needle = query.map(|q| q.trim().to_ascii_lowercase());
-        let mut addrs: Vec<&String> = self.correspondents.iter().collect();
-        addrs.sort();
-        addrs
+        let mut pairs: Vec<(String, Option<String>)> = self
+            .correspondents
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        pairs
             .into_iter()
-            .filter(|addr| match &needle {
-                Some(q) if !q.is_empty() => addr.to_ascii_lowercase().contains(q),
+            .filter(|(addr, name)| match &needle {
+                Some(q) if !q.is_empty() => {
+                    addr.to_ascii_lowercase().contains(q)
+                        || name
+                            .as_deref()
+                            .is_some_and(|n| n.to_ascii_lowercase().contains(q))
+                }
                 _ => true,
             })
             .take(max)
-            .map(|addr| {
-                let display = addr.split('@').next().unwrap_or(addr).to_owned();
+            .map(|(addr, name)| {
+                let display = name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| addr.split('@').next().unwrap_or(&addr).to_owned());
+                let avatar = self.avatar_cache.lookup(&addr, false);
                 PluginContact {
                     contact_id: format!("mailto:{addr}"),
                     display_name: display,
                     kind: PluginContactKind::Friend,
-                    handle: Some(addr.clone()),
+                    handle: Some(addr),
+                    avatar,
                 }
             })
             .collect()

@@ -10,7 +10,7 @@ use emo_core::{constant_time_eq, generate_hex_token};
 use emo_daemon::{EmoHome, IpcClient, render_qr};
 use emo_proto::{
     Actor, GoalBudget, GoalStepSpec, IpcCommand, PluginConversationKind, ResponderPolicy,
-    ResponderScope, Visibility,
+    ResponderScope, Visibility, sanitize_avatar_data_uri,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -212,12 +212,12 @@ async fn handle_http(
                 .await
                 .map(|v| v["plugins"].clone())
                 .unwrap_or_else(|_| json!([]));
-            let conversations = client
+            let mut conversations = client
                 .call(IpcCommand::ListConversations { channel: None })
                 .await
                 .map(|v| v["conversations"].clone())
                 .unwrap_or_else(|_| json!([]));
-            let contacts = client
+            let mut contacts = client
                 .call(IpcCommand::ListContacts {
                     channel: None,
                     query: None,
@@ -258,7 +258,7 @@ async fn handle_http(
                 .await
                 .map(|v| v["actors"].clone())
                 .unwrap_or_else(|_| json!([]));
-            let roster = client
+            let mut roster = client
                 .call(IpcCommand::ListRoster {
                     channel: None,
                     group_tag: None,
@@ -267,6 +267,7 @@ async fn handle_http(
                 .await
                 .map(|v| v["roster"].clone())
                 .unwrap_or_else(|_| json!([]));
+            enrich_state_visuals_in_memory(&mut conversations, &mut contacts, &mut roster);
             let responder_rules = client
                 .call(IpcCommand::ResponderList { channel: None })
                 .await
@@ -1765,6 +1766,226 @@ async fn handle_http(
         },
 
         _ => write_json(&mut write_half, 404, &json!({"error": "not found"})).await,
+    }
+}
+
+/// Cross-enriches `conversations`, `contacts`, and `roster` payloads purely in memory
+/// with sanitized `avatar`, `owner_name`, and `owner_avatar` fields (never touching disk).
+fn enrich_state_visuals_in_memory(
+    conversations: &mut Value,
+    contacts: &mut Value,
+    roster: &mut Value,
+) {
+    #[derive(Default)]
+    struct VisualMeta {
+        avatar: Option<String>,
+        owner_name: Option<String>,
+        owner_avatar: Option<String>,
+    }
+
+    let mut by_key: BTreeMap<(String, String), VisualMeta> = BTreeMap::new();
+
+    // 1. Harvest sanitized avatars & owner info from conversations and contacts.
+    if let Some(arr) = conversations.as_array_mut() {
+        for item in arr {
+            let Some(obj) = item.as_object_mut() else {
+                continue;
+            };
+            let clean_av = obj
+                .get("avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            match clean_av {
+                Some(ref s) => {
+                    obj.insert("avatar".into(), json!(s));
+                }
+                None => {
+                    obj.remove("avatar");
+                }
+            }
+            let clean_oa = obj
+                .get("owner_avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            match clean_oa {
+                Some(ref s) => {
+                    obj.insert("owner_avatar".into(), json!(s));
+                }
+                None => {
+                    obj.remove("owner_avatar");
+                }
+            }
+            let clean_on = obj
+                .get("owner_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if let (Some(ch), Some(cid)) = (
+                obj.get("channel").and_then(Value::as_str),
+                obj.get("conversation_id").and_then(Value::as_str),
+            ) {
+                let slot = by_key.entry((ch.to_owned(), cid.to_owned())).or_default();
+                if clean_av.is_some() {
+                    slot.avatar = clean_av;
+                }
+                if clean_on.is_some() {
+                    slot.owner_name = clean_on;
+                }
+                if clean_oa.is_some() {
+                    slot.owner_avatar = clean_oa;
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = contacts.as_array_mut() {
+        for item in arr {
+            let Some(obj) = item.as_object_mut() else {
+                continue;
+            };
+            let clean_av = obj
+                .get("avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            match clean_av {
+                Some(ref s) => {
+                    obj.insert("avatar".into(), json!(s));
+                }
+                None => {
+                    obj.remove("avatar");
+                }
+            }
+            if let (Some(ch), Some(cid)) = (
+                obj.get("channel").and_then(Value::as_str),
+                obj.get("contact_id").and_then(Value::as_str),
+            ) {
+                let slot = by_key.entry((ch.to_owned(), cid.to_owned())).or_default();
+                if slot.avatar.is_none() && clean_av.is_some() {
+                    slot.avatar = clean_av;
+                }
+            }
+        }
+    }
+
+    // 2. Apply cross-enriched visuals onto conversations, contacts, and roster in RAM.
+    if let Some(arr) = conversations.as_array_mut() {
+        for item in arr {
+            let Some(obj) = item.as_object_mut() else {
+                continue;
+            };
+            if let (Some(ch), Some(cid)) = (
+                obj.get("channel")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                obj.get("conversation_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            ) && let Some(meta) = by_key.get(&(ch, cid))
+            {
+                if !obj.contains_key("avatar")
+                    && let Some(ref av) = meta.avatar
+                {
+                    obj.insert("avatar".into(), json!(av));
+                }
+                if !obj.contains_key("owner_name")
+                    && let Some(ref on) = meta.owner_name
+                {
+                    obj.insert("owner_name".into(), json!(on));
+                }
+                if !obj.contains_key("owner_avatar")
+                    && let Some(ref oa) = meta.owner_avatar
+                {
+                    obj.insert("owner_avatar".into(), json!(oa));
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = contacts.as_array_mut() {
+        for item in arr {
+            let Some(obj) = item.as_object_mut() else {
+                continue;
+            };
+            if let (Some(ch), Some(cid)) = (
+                obj.get("channel")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                obj.get("contact_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            ) && let Some(meta) = by_key.get(&(ch, cid))
+            {
+                if !obj.contains_key("avatar")
+                    && let Some(ref av) = meta.avatar
+                {
+                    obj.insert("avatar".into(), json!(av));
+                }
+                if !obj.contains_key("owner_name")
+                    && let Some(ref on) = meta.owner_name
+                {
+                    obj.insert("owner_name".into(), json!(on));
+                }
+                if !obj.contains_key("owner_avatar")
+                    && let Some(ref oa) = meta.owner_avatar
+                {
+                    obj.insert("owner_avatar".into(), json!(oa));
+                }
+            }
+        }
+    }
+
+    if let Some(arr) = roster.as_array_mut() {
+        for item in arr {
+            let Some(obj) = item.as_object_mut() else {
+                continue;
+            };
+            // Sanitize any existing avatar fields on roster items too.
+            if let Some(clean_av) = obj
+                .get("avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri)
+            {
+                obj.insert("avatar".into(), json!(clean_av));
+            } else {
+                obj.remove("avatar");
+            }
+            if let Some(clean_oa) = obj
+                .get("owner_avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri)
+            {
+                obj.insert("owner_avatar".into(), json!(clean_oa));
+            } else {
+                obj.remove("owner_avatar");
+            }
+
+            if let (Some(ch), Some(cid)) = (
+                obj.get("channel_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                obj.get("conversation_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            ) && let Some(meta) = by_key.get(&(ch, cid))
+            {
+                if !obj.contains_key("avatar")
+                    && let Some(ref av) = meta.avatar
+                {
+                    obj.insert("avatar".into(), json!(av));
+                }
+                if !obj.contains_key("owner_name")
+                    && let Some(ref on) = meta.owner_name
+                {
+                    obj.insert("owner_name".into(), json!(on));
+                }
+                if !obj.contains_key("owner_avatar")
+                    && let Some(ref oa) = meta.owner_avatar
+                {
+                    obj.insert("owner_avatar".into(), json!(oa));
+                }
+            }
+        }
     }
 }
 

@@ -1445,3 +1445,237 @@ fn e2e_live_conversations_messages_exe_sha256_and_permissions_api() {
     // ZERO message bodies anywhere on disk!
     scan_dir_for_canaries(&emo_home, &[LIVE_CANARY]);
 }
+
+#[test]
+fn e2e_avatars_and_group_owner_plumbing_is_strictly_in_memory() {
+    let emo_bin = PathBuf::from(env!("CARGO_BIN_EXE_emo"));
+    let plugin_bin = find_or_build_loopback_plugin(&emo_bin);
+
+    let temp_root = tempfile::tempdir().unwrap();
+    let emo_home = temp_root.path().join("emo-home");
+    let lb_sock = temp_root.path().join("avatar-ctl.sock");
+
+    let pkg_dir = temp_root.path().join("pkg-av");
+    fs::create_dir_all(pkg_dir.join("bin")).unwrap();
+    fs::copy(&plugin_bin, pkg_dir.join("bin/emo-plugin-av-ch")).unwrap();
+    let manifest = json!({
+        "manifest_version": 1,
+        "id": "av-ch",
+        "channel_id": "av-ch",
+        "display_name": "飞书",
+        "version": "0.2.0",
+        "protocol_version": 1,
+        "entrypoint": "bin/emo-plugin-av-ch",
+        "capabilities": [
+            "receive_text",
+            "send_text",
+            "list_conversations",
+            "list_contacts",
+            "fetch_messages"
+        ],
+        "optional_env": ["EMO_LOOPBACK_CONTROL_SOCK"]
+    });
+    fs::write(
+        pkg_dir.join("plugin.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let (ok, inst, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["plugin", "install", pkg_dir.to_str().unwrap()],
+        None,
+    );
+    assert!(ok, "plugin install failed: {inst}");
+    let (ok, set_sec, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &[
+            "connect",
+            "av-ch",
+            "--set",
+            &format!("EMO_LOOPBACK_CONTROL_SOCK={}", lb_sock.display()),
+        ],
+        None,
+    );
+    assert!(ok, "connect av-ch failed: {set_sec}");
+
+    let (ok, started, stderr) = run_emo(&emo_bin, &emo_home, &["daemon", "start"], None);
+    assert!(ok, "daemon start failed: {started} {stderr}");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !lb_sock.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(lb_sock.exists(), "loopback control socket did not appear");
+
+    // 1x1 PNG + safe SVG data URIs with recognizable base64 substrings to verify zero-disk persistence
+    const GROUP_AVATAR: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const OWNER_AVATAR: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMzAiIGZpbGw9IiMzMzcwZmYiLz48L3N2Zz4=";
+    const CONTACT_AVATAR: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const BAD_EXTERNAL_URL: &str = "https://evil.example.test/tracker.png";
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixStream;
+        let ctl_send = |cmd: Value| {
+            let mut s = UnixStream::connect(&lb_sock).expect("connect loopback ctl");
+            let mut bytes = serde_json::to_vec(&cmd).unwrap();
+            bytes.push(b'\n');
+            s.write_all(&bytes).unwrap();
+            s.flush().unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            let resp: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(resp["ok"], json!(true), "ctl failed: {resp}");
+        };
+        ctl_send(json!({
+            "cmd": "seed_conversation",
+            "conversation_id": "oc_grp_av_1",
+            "title": "Design Guild",
+            "kind": "group",
+            "unread_count": 3,
+            "avatar": GROUP_AVATAR,
+            "owner_name": "Grace",
+            "owner_avatar": OWNER_AVATAR
+        }));
+        ctl_send(json!({
+            "cmd": "seed_conversation",
+            "conversation_id": "oc_bad_url",
+            "title": "Untrusted Avatar Chat",
+            "kind": "direct",
+            "avatar": BAD_EXTERNAL_URL
+        }));
+        ctl_send(json!({
+            "cmd": "seed_contact",
+            "contact_id": "ou_alice",
+            "display_name": "Alice Chen",
+            "kind": "friend",
+            "handle": "alice@example.com",
+            "avatar": CONTACT_AVATAR
+        }));
+    }
+
+    // Pin the group in SQLite roster_facts (without avatar columns!)
+    let (ok, pinned, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &[
+            "roster",
+            "add",
+            "--channel",
+            "av-ch",
+            "--conversation",
+            "oc_grp_av_1",
+            "--title",
+            "Design Guild",
+            "--kind",
+            "group",
+        ],
+        None,
+    );
+    assert!(ok, "roster add failed: {pinned}");
+
+    // Spawn emo ui and verify /api/conversations, /api/contacts, /api/roster, and /api/state.
+    let mut ui_child = Command::new(&emo_bin)
+        .args(["ui", "--port", "0"])
+        .env("EMO_HOME", &emo_home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn emo ui");
+    let mut ui_out = BufReader::new(ui_child.stdout.take().unwrap());
+    let mut url_line = String::new();
+    ui_out.read_line(&mut url_line).unwrap();
+    let _ui_guard = ChildGuard(ui_child);
+    let trimmed = url_line.trim();
+    let (base, query) = trimmed.split_once("?token=").unwrap();
+    let ui_addr = base.trim_start_matches("http://").trim_end_matches('/');
+    let ui_token = query.trim();
+
+    let (st, conv_raw) = http_request(ui_addr, "GET", "/api/conversations", Some(ui_token), None);
+    assert_eq!(st, 200);
+    let conv_json: Value = serde_json::from_str(&conv_raw).unwrap();
+    let convs = conv_json["conversations"].as_array().unwrap();
+    let grp = convs
+        .iter()
+        .find(|c| c["conversation_id"] == "oc_grp_av_1")
+        .expect("seeded group conversation missing");
+    assert_eq!(grp["avatar"].as_str(), Some(GROUP_AVATAR));
+    assert_eq!(grp["owner_name"].as_str(), Some("Grace"));
+    assert_eq!(grp["owner_avatar"].as_str(), Some(OWNER_AVATAR));
+
+    // External URL MUST be stripped fail-closed!
+    let bad = convs
+        .iter()
+        .find(|c| c["conversation_id"] == "oc_bad_url")
+        .expect("seeded untrusted chat missing");
+    assert!(
+        bad.get("avatar").is_none() || bad["avatar"].is_null(),
+        "external HTTP avatar URL must be rejected: {bad}"
+    );
+
+    let (st_ct, ct_raw) = http_request(ui_addr, "GET", "/api/contacts", Some(ui_token), None);
+    assert_eq!(st_ct, 200);
+    let ct_json: Value = serde_json::from_str(&ct_raw).unwrap();
+    let alice = ct_json["contacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["contact_id"] == "ou_alice")
+        .expect("seeded contact missing");
+    assert_eq!(alice["avatar"].as_str(), Some(CONTACT_AVATAR));
+
+    // Pinned roster entry MUST be enriched in RAM with avatar, owner_name, and owner_avatar!
+    let (st_r, roster_raw) = http_request(ui_addr, "GET", "/api/roster", Some(ui_token), None);
+    assert_eq!(st_r, 200);
+    let roster_json: Value = serde_json::from_str(&roster_raw).unwrap();
+    let r_grp = roster_json["roster"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["conversation_id"] == "oc_grp_av_1")
+        .expect("pinned group missing in /api/roster");
+    assert_eq!(r_grp["avatar"].as_str(), Some(GROUP_AVATAR));
+    assert_eq!(r_grp["owner_name"].as_str(), Some("Grace"));
+    assert_eq!(r_grp["owner_avatar"].as_str(), Some(OWNER_AVATAR));
+
+    // /api/state MUST carry all three enriched arrays cleanly.
+    let (st_s, state_raw) = http_request(ui_addr, "GET", "/api/state", Some(ui_token), None);
+    assert_eq!(st_s, 200);
+    let state_json: Value = serde_json::from_str(&state_raw).unwrap();
+    let s_roster = state_json["roster"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["conversation_id"] == "oc_grp_av_1")
+        .unwrap();
+    assert_eq!(s_roster["avatar"].as_str(), Some(GROUP_AVATAR));
+    assert_eq!(s_roster["owner_avatar"].as_str(), Some(OWNER_AVATAR));
+
+    // UI HTML carries safe avatar & group owner rendering hooks.
+    let (st_html, html_body) = http_request(ui_addr, "GET", "/", Some(ui_token), None);
+    assert_eq!(st_html, 200);
+    assert!(html_body.contains("isSafeAvatarDataUri"));
+    assert!(html_body.contains("avatar-img"));
+    assert!(html_body.contains("makeOwnerInline"));
+    assert!(html_body.contains("owner-av"));
+
+    drop(_ui_guard);
+    let (ok, stopped, _) = run_emo(&emo_bin, &emo_home, &["daemon", "stop"], None);
+    assert!(ok, "daemon stop failed: {stopped}");
+
+    // HARD INVARIANT: ZERO avatar data URI bytes persisted anywhere under $EMO_HOME!
+    scan_dir_for_canaries(
+        &emo_home,
+        &[
+            GROUP_AVATAR,
+            OWNER_AVATAR,
+            CONTACT_AVATAR,
+            "iVBORw0KGgo",
+            "PHN2ZyB4bWxucz",
+        ],
+    );
+}

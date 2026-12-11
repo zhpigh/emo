@@ -14,6 +14,7 @@ const MAX_REFERENCE_IDS: usize = 32;
 #[derive(Clone)]
 pub struct ParsedEmail {
     pub from: Zeroizing<String>,
+    pub from_name: Option<String>,
     pub to: Vec<Zeroizing<String>>,
     pub cc: Vec<Zeroizing<String>>,
     pub subject: Zeroizing<String>,
@@ -40,10 +41,12 @@ pub fn parse_raw_email(raw: &[u8], fallback_id: &str) -> Option<ParsedEmail> {
     let headers = parse_headers(header_bytes);
 
     let from_raw = headers.get("from")?;
-    let from = extract_first_address(from_raw)?;
+    let (from_display, from_email) = parse_sender_display_and_email(from_raw);
+    let from = from_email.or_else(|| extract_first_address(from_raw))?;
     if !is_valid_email_address(&from) {
         return None;
     }
+    let from_name = (!from_display.is_empty() && from_display != "Unknown").then_some(from_display);
 
     let to = headers
         .get("to")
@@ -53,7 +56,10 @@ pub fn parse_raw_email(raw: &[u8], fallback_id: &str) -> Option<ParsedEmail> {
         .get("cc")
         .map(|v| extract_all_addresses(v))
         .unwrap_or_default();
-    let subject = headers.get("subject").cloned().unwrap_or_default();
+    let subject = headers
+        .get("subject")
+        .map(|s| decode_rfc2047_header(s))
+        .unwrap_or_default();
     let message_id = headers
         .get("message-id")
         .and_then(|v| parse_message_ids(v).into_iter().next())
@@ -83,6 +89,7 @@ pub fn parse_raw_email(raw: &[u8], fallback_id: &str) -> Option<ParsedEmail> {
 
     Some(ParsedEmail {
         from: Zeroizing::new(from.to_ascii_lowercase()),
+        from_name,
         to,
         cc,
         subject: Zeroizing::new(subject),
@@ -91,6 +98,199 @@ pub fn parse_raw_email(raw: &[u8], fallback_id: &str) -> Option<ParsedEmail> {
         references,
         text: Zeroizing::new(trimmed),
     })
+}
+
+/// Decode RFC 2047 encoded-words (`=?charset?B?...?=` and `=?charset?Q?...?=`) in an email
+/// header (e.g. `From` display name or `Subject`), collapsing linear whitespace between
+/// adjacent encoded-words per RFC 2047 §6.2.
+pub fn decode_rfc2047_header(raw: &str) -> String {
+    if !raw.contains("=?") {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    let mut prev_was_encoded = false;
+
+    while let Some(start) = rest.find("=?") {
+        let before = &rest[..start];
+        if let Some((decoded_word, consumed)) = try_decode_encoded_word(&rest[start..]) {
+            if !(prev_was_encoded && before.bytes().all(|b| b == b' ' || b == b'\t')) {
+                out.push_str(before);
+            }
+            out.push_str(&decoded_word);
+            rest = &rest[start + consumed..];
+            prev_was_encoded = true;
+        } else {
+            out.push_str(&rest[..start + 2]);
+            rest = &rest[start + 2..];
+            prev_was_encoded = false;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn try_decode_encoded_word(s: &str) -> Option<(String, usize)> {
+    let after_open = s.strip_prefix("=?")?;
+    let q1 = after_open.find('?')?;
+    let charset = &after_open[..q1];
+    if charset.is_empty() || charset.len() > 40 || charset.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let after_cs = &after_open[q1 + 1..];
+    let q2 = after_cs.find('?')?;
+    let encoding = &after_cs[..q2];
+    if encoding.len() != 1 {
+        return None;
+    }
+    let after_enc = &after_cs[q2 + 1..];
+    let end = after_enc.find("?=")?;
+    let encoded_text = &after_enc[..end];
+    if encoded_text.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    let bytes = match encoding.as_bytes()[0].to_ascii_uppercase() {
+        b'B' => base64::engine::general_purpose::STANDARD
+            .decode(encoded_text.as_bytes())
+            .ok()?,
+        b'Q' => decode_rfc2047_q(encoded_text.as_bytes())?,
+        _ => return None,
+    };
+
+    let decoded = if charset.eq_ignore_ascii_case("iso-8859-1")
+        || charset.eq_ignore_ascii_case("latin1")
+        || charset.eq_ignore_ascii_case("latin-1")
+    {
+        bytes.into_iter().map(char::from).collect()
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+
+    let total_consumed = 2 + q1 + 1 + q2 + 1 + end + 2;
+    Some((decoded, total_consumed))
+}
+
+fn decode_rfc2047_q(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        match input[i] {
+            b'_' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'=' if i + 2 < input.len() => {
+                let hi = hex_nibble(input[i + 1])?;
+                let lo = hex_nibble(input[i + 2])?;
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
+            b'=' => return None,
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Normalize an email display name: decode RFC 2047, unescape quoted-pair escapes (`\"`, `\\`),
+/// strip matching outer quotes (`"..."` / `'...'`), and collapse whitespace so names match Apple Mail.app.
+pub fn clean_display_name(raw: &str) -> String {
+    let decoded = decode_rfc2047_header(raw);
+    let mut s = decoded.trim().to_owned();
+    loop {
+        let prev_len = s.len();
+        if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
+            || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
+        {
+            s = s[1..s.len() - 1].trim().to_owned();
+        }
+        if s.len() == prev_len {
+            break;
+        }
+    }
+    // Unescape RFC 5322 quoted-pairs (`\"` -> `"`, `\\` -> `\`)
+    let mut unescaped = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\'
+            && let Some(&next) = chars.peek()
+            && matches!(next, '"' | '\\')
+        {
+            unescaped.push(next);
+            chars.next();
+            continue;
+        }
+        unescaped.push(c);
+    }
+    // Strip any stray outer quotes remaining after unescaping and normalize internal spaces.
+    let stripped = unescaped.trim().trim_matches(['"', '\'']).trim();
+    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Parse an RFC 5322 `From:` / Mail.app `sender` header into `(clean_display_name, Option<lowercase_email>)`.
+/// Handles RFC 2047 encoded words, quoted display names, `"Name <addr>"`, `"addr (Name)"`, and bare addresses.
+pub fn parse_sender_display_and_email(raw: &str) -> (String, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ("Unknown".to_owned(), None);
+    }
+
+    if let (Some(lt), Some(gt)) = (trimmed.rfind('<'), trimmed.rfind('>'))
+        && gt > lt + 1
+    {
+        let addr = trimmed[lt + 1..gt].trim().to_ascii_lowercase();
+        let name_part = clean_display_name(&trimmed[..lt]);
+        let email = is_valid_email_address(&addr).then_some(addr.clone());
+        let display = if !name_part.is_empty() && !name_part.eq_ignore_ascii_case(&addr) {
+            name_part
+        } else if let Some(ref e) = email {
+            e.split('@').next().unwrap_or(e).to_owned()
+        } else {
+            clean_display_name(trimmed)
+        };
+        return (display, email);
+    }
+
+    // Handle `alice@example.com (Alice Smith)` RFC 5322 comment form
+    if let (Some(lp), Some(rp)) = (trimmed.find('('), trimmed.rfind(')'))
+        && rp > lp + 1
+    {
+        let addr_candidate = trimmed[..lp]
+            .trim()
+            .trim_matches(['<', '>'])
+            .to_ascii_lowercase();
+        if is_valid_email_address(&addr_candidate) {
+            let comment_name = clean_display_name(&trimmed[lp + 1..rp]);
+            let display = if !comment_name.is_empty() {
+                comment_name
+            } else {
+                addr_candidate
+                    .split('@')
+                    .next()
+                    .unwrap_or(&addr_candidate)
+                    .to_owned()
+            };
+            return (display, Some(addr_candidate));
+        }
+    }
+
+    let cleaned = trimmed.trim_matches(['"', '\'', '<', '>']).trim();
+    let lower = cleaned.to_ascii_lowercase();
+    if is_valid_email_address(&lower) {
+        let display = lower.split('@').next().unwrap_or(&lower).to_owned();
+        return (display, Some(lower));
+    }
+    let display = clean_display_name(cleaned);
+    let final_display = if display.is_empty() {
+        "Unknown".to_owned()
+    } else {
+        display
+    };
+    (final_display, None)
 }
 
 fn split_headers_body(raw: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -437,11 +637,45 @@ mod tests {
         );
         let parsed = parse_raw_email(raw.as_bytes(), "uid-1").unwrap();
         assert_eq!(parsed.from.as_str(), "alice@example.com");
+        assert_eq!(parsed.from_name.as_deref(), Some("Alice"));
         assert_eq!(parsed.subject.as_str(), "Project Update");
         assert_eq!(parsed.message_id, "msg-001@example.com");
         assert_eq!(parsed.text.as_str(), "Hello World!");
         assert!(!format!("{parsed:?}").contains("alice@example.com"));
         assert!(!format!("{parsed:?}").contains("Hello World!"));
+    }
+
+    #[test]
+    fn decodes_rfc2047_and_normalizes_display_names() {
+        // Base64 UTF-8 Chinese name inside quotes
+        let (name, email) =
+            parse_sender_display_and_email("\"=?UTF-8?B?5byg5LiJ?=\" <zhangsan@corp.cn>");
+        assert_eq!(name, "张三");
+        assert_eq!(email.as_deref(), Some("zhangsan@corp.cn"));
+
+        // Q-encoded adjacent words (whitespace between adjacent encoded words collapsed)
+        let (name2, email2) = parse_sender_display_and_email(
+            "=?UTF-8?Q?Alice?= =?UTF-8?Q?_Smith?= <alice@example.com>",
+        );
+        assert_eq!(name2, "Alice Smith");
+        assert_eq!(email2.as_deref(), Some("alice@example.com"));
+
+        // Quoted display name with escaped quotes
+        let (name3, email3) =
+            parse_sender_display_and_email("\"\\\"Bob\\\" Jones\" <bob@example.com>");
+        assert_eq!(name3, "Bob\" Jones");
+        assert_eq!(email3.as_deref(), Some("bob@example.com"));
+
+        // Comment form
+        let (name4, email4) = parse_sender_display_and_email("carol@example.com (Carol Lin)");
+        assert_eq!(name4, "Carol Lin");
+        assert_eq!(email4.as_deref(), Some("carol@example.com"));
+
+        // RFC 2047 subject decoding
+        assert_eq!(
+            decode_rfc2047_header("=?UTF-8?B?5ZGo5oql?= 2026"),
+            "周报 2026"
+        );
     }
 
     #[test]

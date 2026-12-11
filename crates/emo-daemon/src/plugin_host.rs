@@ -1019,7 +1019,21 @@ impl PluginHost {
             }
             match tokio::time::timeout(Duration::from_secs(12), rx).await {
                 Ok(Ok(Ok(items))) => {
-                    for item in items {
+                    for mut item in items {
+                        item.avatar = item
+                            .avatar
+                            .as_deref()
+                            .and_then(emo_proto::sanitize_avatar_data_uri);
+                        item.owner_avatar = item
+                            .owner_avatar
+                            .as_deref()
+                            .and_then(emo_proto::sanitize_avatar_data_uri);
+                        item.owner_name = item
+                            .owner_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                            .map(str::to_owned);
                         all.push((channel_id.clone(), item));
                     }
                 }
@@ -1085,7 +1099,11 @@ impl PluginHost {
             }
             match tokio::time::timeout(Duration::from_secs(12), rx).await {
                 Ok(Ok(Ok(items))) => {
-                    for item in items {
+                    for mut item in items {
+                        item.avatar = item
+                            .avatar
+                            .as_deref()
+                            .and_then(emo_proto::sanitize_avatar_data_uri);
                         all.push((channel_id.clone(), item));
                     }
                 }

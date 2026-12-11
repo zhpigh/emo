@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use emo_proto::{
     Envelope, HostToPlugin, MessageKind, MessageView, PROTOCOL_VERSION, PluginActionSpec,
     PluginContact, PluginContactKind, PluginConversation, PluginConversationKind, PluginToHost,
+    encode_avatar_data_uri, sanitize_avatar_data_uri,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -284,18 +285,23 @@ impl HarnessState {
             }
             PluginConversationKind::Direct => PluginContactKind::Friend,
         };
+        let avatar = harness_family_avatar_uri(&rec.harness, rec.host_app.as_deref());
         self.contacts
             .entry(rec.session_id.clone())
             .and_modify(|c| {
                 c.display_name = rec.title.clone();
                 c.kind = contact_kind;
                 c.handle = handle.clone();
+                if c.avatar.is_none() {
+                    c.avatar = avatar.clone();
+                }
             })
             .or_insert_with(|| PluginContact {
                 contact_id: rec.session_id.clone(),
                 display_name: rec.title.clone(),
                 kind: contact_kind,
                 handle,
+                avatar,
             });
 
         rec
@@ -412,6 +418,9 @@ impl HarnessState {
                 kind: s.kind,
                 unread_count: s.unread_count,
                 last_activity_ms: Some(s.last_activity_ms),
+                avatar: harness_family_avatar_uri(&s.harness, s.host_app.as_deref()),
+                owner_name: None,
+                owner_avatar: None,
             })
             .collect();
         out.sort_by(|a, b| {
@@ -518,6 +527,8 @@ enum BridgeToPlugin {
         kind: PluginContactKind,
         #[serde(default)]
         handle: Option<String>,
+        #[serde(default)]
+        avatar: Option<String>,
     },
     Inbound {
         conversation_id: String,
@@ -758,8 +769,140 @@ fn default_display_name(slug: &str) -> String {
         "claude-code" => "Claude Code".into(),
         "gemini" => "Gemini".into(),
         "antigravity" => "Antigravity".into(),
+        "orca" => "Orca".into(),
+        "cursor" => "Cursor".into(),
         "harness" => "AI Harness".into(),
         other => other.to_string(),
+    }
+}
+
+/// Minimalist flat-2D Swiss geometric SVG avatar (< 1 KiB) per AI Harness family,
+/// encoded as a validated `data:image/svg+xml;base64,...` URI strictly in RAM.
+fn harness_family_avatar_uri(harness: &str, host_app: Option<&str>) -> Option<String> {
+    let family = resolve_harness_family(harness, host_app);
+    let svg: &'static str = match family {
+        // Antigravity: cobalt circle + ascending geometric delta & orbital dot
+        "antigravity" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#2563EB"/><path d="M32 16L48 45H39.5L32 31L24.5 45H16L32 16Z" fill="#FFFFFF"/><circle cx="32" cy="43" r="3.5" fill="#93C5FD"/></svg>"##
+        }
+        // Codex: obsidian circle + flat geometric terminal chevron & bar
+        "codex" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#18181B"/><path d="M19 22L31 32L19 42" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><line x1="34" y1="42" x2="46" y2="42" stroke="#34D399" stroke-width="5" stroke-linecap="round"/></svg>"##
+        }
+        // Claude Code: terracotta circle + crisp 8-point Swiss sunburst spark
+        "claude-code" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#C86A4B"/><g stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"><line x1="32" y1="15" x2="32" y2="49"/><line x1="15" y1="32" x2="49" y2="32"/><line x1="20" y1="20" x2="44" y2="44"/><line x1="44" y1="20" x2="20" y2="44"/></g><circle cx="32" cy="32" r="4.5" fill="#C86A4B"/></svg>"##
+        }
+        // Gemini: sapphire circle + crisp flat 4-point star
+        "gemini" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#3B82F6"/><path d="M32 13C34.2 24.4 39.6 29.8 51 32C39.6 34.2 34.2 39.6 32 51C29.8 39.6 24.4 34.2 13 32C24.4 29.8 29.8 24.4 32 13Z" fill="#FFFFFF"/></svg>"##
+        }
+        // Orca: deep teal circle + flat dual geometric interlock waves
+        "orca" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#0D9488"/><path d="M17 37C17 26.5 24 19 35 19C41.5 19 46 22 47 26.5C41.5 26 37 29 35.5 34C34 39 29.5 44 21 44C18.5 44 17 41 17 37Z" fill="#FFFFFF"/><circle cx="39" cy="39" r="5" fill="#99F6E4"/></svg>"##
+        }
+        // Cursor: slate graphite circle + clean geometric cursor arrow
+        "cursor" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#27272A"/><polygon points="22,16 46,32 33,35 28,48" fill="#FFFFFF"/></svg>"##
+        }
+        // Generic AI Harness: cool slate circle + geometric diamond node
+        _ => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#475569"/><rect x="21" y="21" width="22" height="22" rx="5" fill="none" stroke="#FFFFFF" stroke-width="4"/><circle cx="32" cy="32" r="4.5" fill="#FFFFFF"/></svg>"##
+        }
+    };
+    encode_avatar_data_uri("image/svg+xml", svg.as_bytes())
+}
+
+fn resolve_harness_family(harness: &str, host_app: Option<&str>) -> &'static str {
+    let h = harness.trim().to_ascii_lowercase();
+    if h.contains("antigravity") || h == "agy" {
+        return "antigravity";
+    }
+    if h.contains("codex") {
+        return "codex";
+    }
+    if h.contains("claude") {
+        return "claude-code";
+    }
+    if h.contains("gemini") {
+        return "gemini";
+    }
+    if h.contains("cursor") {
+        return "cursor";
+    }
+    if h.contains("orca") {
+        return "orca";
+    }
+    if let Some(app) = host_app {
+        let a = app.trim().to_ascii_lowercase();
+        if a.contains("orca") {
+            return "orca";
+        }
+        if a.contains("cursor") {
+            return "cursor";
+        }
+        if a.contains("antigravity") {
+            return "antigravity";
+        }
+    }
+    "harness"
+}
+
+/// Extract ONLY a safe directory basename from workspace flags (`--cwd`, `-C`, `--workspace`, `--dir`).
+/// Never exposes full paths, prompts, or user arguments.
+fn extract_safe_workspace_basename(args: &str) -> Option<String> {
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let raw_path = tok
+            .strip_prefix("--cwd=")
+            .or_else(|| tok.strip_prefix("--workspace="))
+            .or_else(|| tok.strip_prefix("--workspace-dir="))
+            .or_else(|| tok.strip_prefix("--dir="))
+            .or_else(|| {
+                if matches!(
+                    *tok,
+                    "--cwd" | "-C" | "--workspace" | "--workspace-dir" | "--dir"
+                ) {
+                    tokens.get(idx + 1).copied()
+                } else {
+                    None
+                }
+            });
+        if let Some(p) = raw_path {
+            let trimmed = p.trim_matches(['"', '\'']).trim_end_matches('/');
+            let base = Path::new(trimmed)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if (2..=40).contains(&base.len())
+                && !base.starts_with('.')
+                && base
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return Some(base.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn clean_bridge_session_title(harness: &str, stem: &str) -> String {
+    let disp = default_display_name(harness);
+    let slug = sanitize_slug(stem);
+    let trimmed_suffix = slug
+        .strip_prefix(harness)
+        .or_else(|| slug.strip_prefix(&harness.replace('-', "_")))
+        .unwrap_or(&slug)
+        .trim_matches(['-', '_', '.']);
+    if trimmed_suffix.is_empty()
+        || trimmed_suffix.eq_ignore_ascii_case("bridge")
+        || trimmed_suffix.eq_ignore_ascii_case("sock")
+    {
+        disp
+    } else {
+        format!("{disp} · {trimmed_suffix}")
     }
 }
 
@@ -1024,6 +1167,11 @@ fn classify_harness_process(comm: &str, args: &str) -> Option<&'static str> {
         return Some("antigravity");
     }
 
+    // 5. Cursor Agent CLI
+    if matches!(comm_base.as_str(), "cursor-agent" | "agent") && args_low.contains("cursor") {
+        return Some("cursor");
+    }
+
     None
 }
 
@@ -1174,7 +1322,7 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
         }
         out.push(DiscoveredSession {
             session_id,
-            title: format!("{} · {}", default_display_name(harness), slug),
+            title: clean_bridge_session_title(harness, stem),
             harness: harness.to_owned(),
             model: "bridge".to_owned(),
             pid: None,
@@ -1229,14 +1377,13 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
                 let model =
                     extract_safe_model_arg(&p.args).unwrap_or_else(|| default_model.to_owned());
                 let host_app = infer_host_app(p.pid, &by_pid);
-                let title = match &host_app {
-                    Some(app) => format!(
-                        "{} · {} (pid {})",
-                        default_display_name(harness),
-                        app,
-                        p.pid
-                    ),
-                    None => format!("{} · pid {}", default_display_name(harness), p.pid),
+                let workspace = extract_safe_workspace_basename(&p.args);
+                let title = match (&workspace, &host_app) {
+                    (Some(ws), _) => format!("{} · {}", default_display_name(harness), ws),
+                    (None, Some(app)) => format!("{} · {}", default_display_name(harness), app),
+                    (None, None) => {
+                        format!("{} · #{}", default_display_name(harness), p.pid % 10_000)
+                    }
                 };
                 out.push(DiscoveredSession {
                     session_id,
@@ -1246,6 +1393,18 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
                     pid: Some(p.pid),
                     host_app,
                 });
+            }
+            // Disambiguate duplicate human-friendly titles cleanly with a short session suffix.
+            let mut title_counts: HashMap<String, usize> = HashMap::new();
+            for item in &out {
+                *title_counts.entry(item.title.clone()).or_insert(0) += 1;
+            }
+            for item in &mut out {
+                if title_counts.get(&item.title).copied().unwrap_or(0) > 1
+                    && let Some(pid) = item.pid
+                {
+                    item.title = format!("{} #{}", item.title, pid % 10_000);
+                }
             }
         }
     }
@@ -1842,13 +2001,21 @@ fn handle_bridge_frame(
             display_name,
             kind,
             handle,
+            avatar,
         } => {
+            let clean_avatar = avatar
+                .as_deref()
+                .and_then(sanitize_avatar_data_uri)
+                .or_else(|| {
+                    harness_family_avatar_uri(handle.as_deref().unwrap_or(channel_id), None)
+                });
             let mut st = state.lock().expect("state lock poisoned");
             st.upsert_contact(PluginContact {
                 contact_id,
                 display_name,
                 kind,
                 handle,
+                avatar: clean_avatar,
             });
         }
         BridgeToPlugin::Inbound {
@@ -1963,13 +2130,24 @@ fn handle_local_action(
                 .filter(|s| !s.is_empty())
                 .unwrap_or(default_model)
                 .to_string();
+            let cwd_label = params.get("cwd").and_then(Value::as_str).and_then(|p| {
+                Path::new(p.trim().trim_end_matches('/'))
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 40)
+                    .map(ToOwned::to_owned)
+            });
             let title = params
                 .get("title")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
-                .unwrap_or_else(|| format!("{} · {}", default_display_name(&harness), session_id));
+                .unwrap_or_else(|| match cwd_label {
+                    Some(ws) => format!("{} · {}", default_display_name(&harness), ws),
+                    None => format!("{} · {}", default_display_name(&harness), session_id),
+                });
             let rec = state.lock().expect("state lock poisoned").upsert_session(
                 session_id,
                 Some(title),
@@ -2750,5 +2928,47 @@ mod tests {
             st.list_contacts(None, None)[0].handle.as_deref(),
             Some("codex/gpt-5.4")
         );
+    }
+
+    #[test]
+    fn generates_compact_valid_svg_avatars_for_all_harness_families() {
+        for family in [
+            "antigravity",
+            "codex",
+            "claude-code",
+            "gemini",
+            "orca",
+            "cursor",
+            "harness",
+        ] {
+            let uri = harness_family_avatar_uri(family, None)
+                .unwrap_or_else(|| panic!("missing SVG avatar for `{family}`"));
+            assert!(
+                uri.starts_with("data:image/svg+xml;base64,"),
+                "unexpected avatar prefix for `{family}`"
+            );
+            assert!(
+                uri.len() < 1024,
+                "avatar for `{family}` exceeded 1 KiB ({} bytes)",
+                uri.len()
+            );
+            assert_eq!(
+                sanitize_avatar_data_uri(&uri).as_deref(),
+                Some(uri.as_str()),
+                "avatar for `{family}` failed proto sanitizer"
+            );
+        }
+
+        // Workspace extraction & clean titles
+        assert_eq!(
+            extract_safe_workspace_basename("codex --cwd /Users/dev/emo/fulmar --model gpt-5.4")
+                .as_deref(),
+            Some("fulmar")
+        );
+        assert_eq!(
+            clean_bridge_session_title("gemini", "gemini-live"),
+            "Gemini · live"
+        );
+        assert_eq!(clean_bridge_session_title("codex", "codex-bridge"), "Codex");
     }
 }

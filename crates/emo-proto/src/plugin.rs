@@ -239,6 +239,12 @@ pub struct PluginConversation {
     pub unread_count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_avatar: Option<String>,
 }
 
 /// Contact kind reported by a channel plugin's live contact/group directory.
@@ -259,6 +265,8 @@ pub struct PluginContact {
     pub kind: PluginContactKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 /// Kind of interactive auth challenge emitted by a channel plugin.

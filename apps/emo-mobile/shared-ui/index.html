@@ -411,6 +411,8 @@
     width: 44px;
     height: 44px;
     border-radius: 50%;
+    position: relative;
+    overflow: hidden;
     background: var(--accent-soft);
     color: var(--accent);
     font-weight: 700;
@@ -419,6 +421,49 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+  }
+  .avatar.has-img {
+    background: var(--bg-surface);
+  }
+  .avatar.has-img::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    .avatar.has-img::after {
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+    }
+  }
+  .avatar-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 50%;
+    display: block;
+  }
+  .owner-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .owner-av {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+    border: 1px solid rgba(0, 0, 0, 0.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    .owner-av {
+      border-color: rgba(255, 255, 255, 0.10);
+    }
   }
   .row-body {
     flex: 1;
@@ -973,6 +1018,54 @@
     }
   }
 
+  function isSafeAvatarDataUri(uri) {
+    if (typeof uri !== "string") return false;
+    const trimmed = uri.trim();
+    if (!trimmed || trimmed.length > 32768) return false;
+    return /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
+  }
+
+  function makeMobileAvatar(title, avatarUri) {
+    const avatar = document.createElement("div");
+    avatar.className = "avatar";
+    const initial = (title || "?").slice(0, 1).toUpperCase();
+    const restore = () => {
+      avatar.classList.remove("has-img");
+      avatar.textContent = initial;
+    };
+    if (isSafeAvatarDataUri(avatarUri)) {
+      avatar.classList.add("has-img");
+      const img = document.createElement("img");
+      img.className = "avatar-img";
+      img.alt = "";
+      img.decoding = "async";
+      img.onerror = restore;
+      img.src = avatarUri.trim();
+      avatar.appendChild(img);
+    } else {
+      restore();
+    }
+    return avatar;
+  }
+
+  function makeMobileOwnerInline(ownerName, ownerAvatar) {
+    const wrap = document.createElement("span");
+    wrap.className = "owner-inline";
+    if (isSafeAvatarDataUri(ownerAvatar)) {
+      const img = document.createElement("img");
+      img.className = "owner-av";
+      img.alt = "";
+      img.decoding = "async";
+      img.onerror = () => img.remove();
+      img.src = ownerAvatar.trim();
+      wrap.appendChild(img);
+    }
+    const lbl = document.createElement("span");
+    lbl.textContent = "群主 · " + ownerName;
+    wrap.appendChild(lbl);
+    return wrap;
+  }
+
   async function renderRoster() {
     const query = $("searchInput").value || "";
     const res = await B.rosterFilter({
@@ -998,9 +1091,7 @@
         (item.conversation_id === activeConversationId ? " selected" : "");
       row.addEventListener("click", () => openConversation(item.conversation_id));
 
-      const avatar = document.createElement("div");
-      avatar.className = "avatar";
-      avatar.textContent = (item.title || "?").slice(0, 1).toUpperCase();
+      const avatar = makeMobileAvatar(item.title, item.avatar);
 
       const body = document.createElement("div");
       body.className = "row-body";
@@ -1033,6 +1124,9 @@
         auto.className = "badge auto";
         auto.textContent = "Auto-Surfaced";
         badges.appendChild(auto);
+      }
+      if (item.owner_name) {
+        badges.appendChild(makeMobileOwnerInline(item.owner_name, item.owner_avatar));
       }
       if (item.pending_approvals > 0) {
         const pend = document.createElement("span");
@@ -1072,9 +1166,18 @@
     }
 
     $("chatTitle").textContent = conv.title;
-    $("chatSub").textContent =
-      conv.channel_badge +
-      (conv.ai_takeover ? " · AI: " + (conv.active_actor_id || "active") : "");
+    const chatSubEl = $("chatSub");
+    chatSubEl.textContent = "";
+    chatSubEl.appendChild(
+      document.createTextNode(
+        conv.channel_badge +
+          (conv.ai_takeover ? " · AI: " + (conv.active_actor_id || "active") : "")
+      )
+    );
+    if (conv.owner_name) {
+      chatSubEl.appendChild(document.createTextNode(" · "));
+      chatSubEl.appendChild(makeMobileOwnerInline(conv.owner_name, conv.owner_avatar));
+    }
 
     const pendingForConv = (snap.approvals || []).find(
       (a) => a.conversation_id === conv.conversation_id && a.status === "pending"

@@ -434,6 +434,12 @@ fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() 
                     !conv.title.contains(PROMPT_CANARY),
                     "prompt args must never appear in discovered conversation title"
                 );
+                let av = conv
+                    .avatar
+                    .as_deref()
+                    .expect("harness conversation must include flat-2D SVG avatar");
+                assert!(av.starts_with("data:image/svg+xml;base64,"));
+                assert!(av.len() < 1024);
             }
         }
         other => panic!("expected Conversations, got {other:?}"),
@@ -459,6 +465,12 @@ fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() 
             assert!(handles.iter().any(|h| h.starts_with("gemini")));
             for ct in &contacts {
                 assert!(!ct.display_name.contains(PROMPT_CANARY));
+                let av = ct
+                    .avatar
+                    .as_deref()
+                    .expect("harness contact must include flat-2D SVG avatar");
+                assert!(av.starts_with("data:image/svg+xml;base64,"));
+                assert!(av.len() < 1024);
             }
         }
         other => panic!("expected Contacts, got {other:?}"),
