@@ -212,29 +212,72 @@
   }
   ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
 
-  /* 3-Zone Apple macOS Sequoia Shell (Sleek 50px Rail) */
+  /* 3-Zone Apple macOS Sequoia Shell (Sleek 50px Rail + Resizable List Splitter) */
   .shell {
+    --list-pane-width: 312px;
+    --eff-list-pane-width: var(--list-pane-width);
+    position: relative;
     display: grid;
-    grid-template-columns: 50px 312px minmax(0, 1fr);
+    grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr);
     height: 100vh;
     width: 100vw;
     overflow: hidden;
     background: var(--bg-app);
   }
   .shell.with-inspector {
-    grid-template-columns: 50px 312px minmax(0, 1fr) 316px;
+    grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr) 316px;
   }
   .shell.view-settings {
-    grid-template-columns: 50px 252px minmax(0, 1fr);
+    --list-pane-width: 252px;
+    grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr);
   }
   .shell > * { min-width: 0; }
 
+  /* Apple macOS NSSplitView-style 6px Invisible Hit-Target Splitter */
+  .pane-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(50px + var(--eff-list-pane-width) - 3px);
+    width: 6px;
+    z-index: 25;
+    cursor: col-resize;
+    touch-action: none;
+    background: transparent;
+  }
+  .pane-resizer::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 2.5px;
+    width: 1px;
+    background: transparent;
+    transition: background-color 0.14s ease, box-shadow 0.14s ease;
+  }
+  .pane-resizer:hover::after,
+  .pane-resizer.dragging::after {
+    background: var(--accent);
+    box-shadow: 0 0 0 0.5px var(--accent-soft);
+  }
+  body.pane-resizing,
+  body.pane-resizing * {
+    cursor: col-resize !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+  }
+
   @media (max-width: 1120px) {
-    .shell.with-inspector { grid-template-columns: 50px 282px minmax(0, 1fr) 292px; }
+    .shell.with-inspector {
+      --eff-list-pane-width: min(var(--list-pane-width), 360px);
+      grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr) 292px;
+    }
   }
   @media (max-width: 860px) {
-    .shell, .shell.with-inspector { grid-template-columns: 50px 264px minmax(0, 1fr); }
-    .shell.view-settings { grid-template-columns: 50px 236px minmax(0, 1fr); }
+    .shell, .shell.with-inspector, .shell.view-settings {
+      --eff-list-pane-width: min(var(--list-pane-width), 46vw);
+      grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr);
+    }
     .inspector { position: fixed; right: 0; top: 0; bottom: 0; width: 312px; z-index: 40; box-shadow: var(--shadow-pop); }
   }
 
@@ -2122,7 +2165,7 @@
   </aside>
 
   <!-- ZONE 2: NATIVE LIST SIDEBAR -->
-  <section class="sidebar">
+  <section id="listSidebar" class="sidebar">
     <div class="sb-head">
       <h1 id="sbTitle" class="sb-title">Chats</h1>
       <div id="sbHeadActions" class="row-inline" style="gap:2px;"></div>
@@ -2136,6 +2179,9 @@
     <div id="sbFilters" class="filter-bar"></div>
     <div id="sbList" class="sb-list"></div>
   </section>
+
+  <!-- NATIVE MACOS NSSPLITVIEW-STYLE RESIZE SPLITTER -->
+  <div id="paneResizer" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="调整列表宽度" aria-valuemin="220" aria-valuemax="520" aria-valuenow="312" title="拖动调整列表宽度，双击恢复默认"></div>
 
   <!-- ZONE 3: MAIN CONVERSATION OR WORKSPACE PANE -->
   <main class="main" id="mainPane">
@@ -3246,10 +3292,109 @@ function renderHeaderSubtitle(chName, entry, activeActor) {
   return sub;
 }
 
+const PANE_WIDTH_MIN = 220;
+const PANE_WIDTH_MAX = 520;
+const PANE_WIDTH_DEFAULT_MAIN = 312;
+const PANE_WIDTH_DEFAULT_SETTINGS = 252;
+const PANE_WIDTH_KEY_MAIN = "emo.ui.listPaneWidth";
+const PANE_WIDTH_KEY_SETTINGS = "emo.ui.settingsPaneWidth";
+
+function clampPaneWidth(px) {
+  const n = Number(px);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(PANE_WIDTH_MIN, Math.min(PANE_WIDTH_MAX, Math.round(n)));
+}
+
+function activePaneWidthMeta() {
+  const isSettings = currentView === "channels";
+  return {
+    key: isSettings ? PANE_WIDTH_KEY_SETTINGS : PANE_WIDTH_KEY_MAIN,
+    fallback: isSettings ? PANE_WIDTH_DEFAULT_SETTINGS : PANE_WIDTH_DEFAULT_MAIN
+  };
+}
+
+function readStoredPaneWidth(key, fallback) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw !== null) {
+      const clamped = clampPaneWidth(raw);
+      if (clamped !== null) return clamped;
+    }
+  } catch (_) {}
+  return fallback;
+}
+
+function applyListPaneWidth(overridePx = null) {
+  const shell = document.getElementById("appShell");
+  const resizer = document.getElementById("paneResizer");
+  if (!shell) return;
+  const meta = activePaneWidthMeta();
+  const width = overridePx !== null
+    ? (clampPaneWidth(overridePx) ?? meta.fallback)
+    : readStoredPaneWidth(meta.key, meta.fallback);
+  shell.style.setProperty("--list-pane-width", width + "px");
+  if (resizer) resizer.setAttribute("aria-valuenow", String(width));
+}
+
+function initPaneResizer() {
+  const resizer = document.getElementById("paneResizer");
+  const sidebar = document.getElementById("listSidebar");
+  if (!resizer || !sidebar) return;
+  let dragging = false;
+  let activePointerId = null;
+  let startX = 0;
+  let startWidth = PANE_WIDTH_DEFAULT_MAIN;
+
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove("dragging");
+    document.body.classList.remove("pane-resizing");
+    if (activePointerId !== null) {
+      try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+      activePointerId = null;
+    }
+  };
+
+  resizer.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    dragging = true;
+    activePointerId = e.pointerId;
+    startX = e.clientX;
+    startWidth = sidebar.getBoundingClientRect().width || activePaneWidthMeta().fallback;
+    resizer.classList.add("dragging");
+    document.body.classList.add("pane-resizing");
+    try { resizer.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+
+  resizer.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const maxForViewport = Math.max(PANE_WIDTH_MIN, Math.min(PANE_WIDTH_MAX, window.innerWidth - 370));
+    const raw = Math.round(startWidth + (e.clientX - startX));
+    const next = Math.max(PANE_WIDTH_MIN, Math.min(maxForViewport, raw));
+    const meta = activePaneWidthMeta();
+    applyListPaneWidth(next);
+    try { window.localStorage.setItem(meta.key, String(next)); } catch (_) {}
+  });
+
+  resizer.addEventListener("pointerup", endDrag);
+  resizer.addEventListener("pointercancel", endDrag);
+
+  resizer.addEventListener("dblclick", () => {
+    const meta = activePaneWidthMeta();
+    try { window.localStorage.removeItem(meta.key); } catch (_) {}
+    applyListPaneWidth(meta.fallback);
+  });
+
+  applyListPaneWidth();
+}
+
 function syncInspectorShellClass() {
   const shell = document.getElementById("appShell");
   shell.classList.toggle("with-inspector", inspectorOpen && currentView === "chats" && !!selectedChat);
   shell.classList.toggle("view-settings", currentView === "channels");
+  applyListPaneWidth();
 }
 
 function closePopover() {
@@ -6426,6 +6571,7 @@ async function refresh(isBackgroundPoll = false) {
   }
 }
 
+initPaneResizer();
 refresh(false);
 setInterval(() => refresh(true), 3000);
 setInterval(() => {

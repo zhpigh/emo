@@ -1432,7 +1432,14 @@ fn e2e_live_conversations_messages_exe_sha256_and_permissions_api() {
     assert!(html_body.contains("重启 emo 生效"));
     assert!(html_body.contains("window_fallback"));
     assert!(html_body.contains("已精准定位并高亮"));
-    assert!(html_body.contains("grid-template-columns: 50px 252px minmax(0, 1fr);"));
+    assert!(html_body.contains("--list-pane-width: 312px;"));
+    assert!(html_body.contains("--list-pane-width: 252px;"));
+    assert!(
+        html_body
+            .contains("grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr);")
+    );
+    assert!(html_body.contains("id=\"paneResizer\""));
+    assert!(html_body.contains("initPaneResizer"));
 
     drop(_ui_guard);
     let (ok, stopped, _) = run_emo(&emo_bin, &emo_home, &["daemon", "stop"], None);
