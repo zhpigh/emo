@@ -19,8 +19,9 @@ use crate::desktop::avatar::sanitize_avatar_data_uri;
 use crate::desktop::{
     BubbleBg, DesktopReadiness, DesktopSnapshot, MomentsPost, OcrBox, ParsedChatPane,
     ParsedContact, ParsedConversation, ParsedMessage, ParsedWindow, ScreenRect,
-    contact_id_for_name, conversation_id_for_title, header_matches_target, normalize_title,
-    short_content_hash, strip_group_count_suffix,
+    contact_id_for_name, conversation_id_for_title, extract_leading_title_unread,
+    header_matches_target, normalize_title, short_content_hash, strip_group_count_suffix,
+    strip_title_decorations,
 };
 
 const SIDEBAR_MAX_X: f64 = 0.068;
@@ -209,10 +210,16 @@ pub fn is_login_screen(snapshot: &DesktopSnapshot) -> bool {
         let lower = t.to_ascii_lowercase();
         if t.contains("扫码登录")
             || t.contains("扫码")
+            || t.contains("微信登录")
+            || t.contains("使用微信扫一扫")
+            || t.contains("二维码已失效")
+            || t.contains("请刷新二维码")
             || t.contains("切换账号")
             || t.contains("进入微信")
             || t.contains("请在手机上确认")
             || lower.contains("scan to log in")
+            || lower.contains("scan qr")
+            || lower.contains("log in to wechat")
             || lower.contains("log in")
             || lower.contains("switch account")
         {
@@ -451,12 +458,20 @@ fn parse_conversation_list(
         {
             row.unread = row.unread.max(n);
         }
+        if let Some(n) = extract_leading_title_unread(&row.title) {
+            row.unread = row.unread.max(n);
+        }
         let (title_no_time, inline_time) = strip_trailing_time_label(&row.title);
         if row.time_label.is_none() {
             row.time_label = inline_time;
         }
-        let (clean_title, group_count) = strip_group_count_suffix(&title_no_time);
-        if clean_title.is_empty() || is_section_header_only(&clean_title) {
+        let title_no_badges = strip_title_decorations(&title_no_time);
+        let (clean_title_raw, group_count) = strip_group_count_suffix(&title_no_badges);
+        let clean_title = normalize_title(&clean_title_raw);
+        if clean_title.is_empty()
+            || is_chrome_noise(&clean_title)
+            || is_section_header_only(&clean_title)
+        {
             continue;
         }
         let kind = classify_conversation_kind(&clean_title, group_count, row.preview.as_deref());
@@ -889,15 +904,15 @@ fn strip_trailing_time_label(raw: &str) -> (String, Option<String>) {
     if let Some((head, tail)) = trimmed.rsplit_once(' ') {
         let h = head.trim();
         let t = tail.trim();
-        if !h.is_empty() && looks_like_time_label(t) {
-            return (h.to_owned(), Some(t.to_owned()));
-        }
-        // Also handle two-token timestamps like "Alice 上午 10:30" or "Alice 10:30 AM"
+        // Check two-token timestamps first (e.g. "Alice 上午 10:30" or "Alice 10:30 AM").
         if let Some((h2, mid)) = h.rsplit_once(' ') {
             let combined = format!("{} {}", mid.trim(), t);
             if !h2.trim().is_empty() && looks_like_time_label(&combined) {
                 return (h2.trim().to_owned(), Some(combined));
             }
+        }
+        if !h.is_empty() && looks_like_time_label(t) {
+            return (h.to_owned(), Some(t.to_owned()));
         }
     }
     (trimmed.to_owned(), None)

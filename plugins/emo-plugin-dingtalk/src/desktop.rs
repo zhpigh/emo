@@ -975,14 +975,114 @@ pub fn contact_id_for_name(name: &str) -> String {
 }
 
 fn normalize_title(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let stripped = strip_group_count(trimmed).0;
-    stripped
-        .split_whitespace()
+    let mut s = strip_title_decorations(raw);
+    let (no_time, _) = strip_trailing_time_label(&s);
+    s = strip_inline_org_suffixes(&no_time);
+    s = strip_group_count(&s).0;
+    s = strip_title_decorations(&s);
+    s.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .trim()
         .to_owned()
+}
+
+fn strip_title_decorations(raw: &str) -> String {
+    const ICONS: &[char] = &['🔇', '🔕', '📌', '🔔', '💬', '•', '·', '●', '○'];
+    let mut s = raw.trim().trim_matches(ICONS).trim().to_owned();
+    loop {
+        let before = s.clone();
+        s = s.trim().trim_matches(ICONS).trim().to_owned();
+        if s.starts_with('[')
+            && let Some(end) = s.find(']')
+            && is_dingtalk_badge_tag(&s[1..end])
+        {
+            let rest = s[end + 1..].trim();
+            if !rest.is_empty() {
+                s = rest.to_owned();
+            }
+        }
+        if s.ends_with(']')
+            && let Some(start) = s.rfind('[')
+            && is_dingtalk_badge_tag(&s[start + 1..s.len() - 1])
+        {
+            let head = s[..start].trim();
+            if !head.is_empty() {
+                s = head.to_owned();
+            }
+        }
+        if let Some((head, tail)) = s.split_once(' ')
+            && !tail.trim().is_empty()
+            && is_unread_badge_token(head.trim())
+        {
+            s = tail.trim().to_owned();
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
+fn is_unread_badge_token(token: &str) -> bool {
+    let num = token.trim_end_matches('+');
+    !num.is_empty()
+        && num.len() <= 3
+        && num.chars().all(|c| c.is_ascii_digit())
+        && num.parse::<u32>().is_ok_and(|n| n > 0)
+}
+
+fn is_dingtalk_badge_tag(tag: &str) -> bool {
+    let t = tag.trim();
+    let lower = t.to_ascii_lowercase();
+    if matches!(
+        t,
+        "草稿"
+            | "有人@我"
+            | "@我"
+            | "有人@你"
+            | "图片"
+            | "语音"
+            | "视频"
+            | "文件"
+            | "表情"
+            | "链接"
+            | "置顶"
+            | "免打扰"
+            | "未读"
+            | "DING"
+            | "特别关注"
+    ) || matches!(
+        lower.as_str(),
+        "draft" | "mentioned" | "image" | "voice" | "video" | "file" | "muted" | "ding" | "unread"
+    ) {
+        return true;
+    }
+    let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+    !digits.is_empty() && (t.ends_with('条') || t.len() == digits.len() || lower.ends_with("msg"))
+}
+
+fn strip_inline_org_suffixes(raw: &str) -> String {
+    let mut s = raw.trim().to_owned();
+    loop {
+        let before = s.clone();
+        if let Some((head, tail)) = s.rsplit_once(' ') {
+            let h = head.trim();
+            let t = tail.trim();
+            if !h.is_empty()
+                && matches!(
+                    t,
+                    "外部" | "内部" | "全员" | "部门" | "企业" | "机器人" | "官方" | "认证"
+                )
+            {
+                s = h.to_owned();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
 }
 
 fn strip_group_count(raw: &str) -> (String, Option<u32>) {
@@ -1010,9 +1110,23 @@ fn strip_group_count(raw: &str) -> (String, Option<u32>) {
 
 fn looks_like_time_label(raw: &str) -> bool {
     let s = raw.trim();
-    if s.is_empty() || s.chars().count() > 12 {
+    if s.is_empty() || s.chars().count() > 16 {
         return false;
     }
+    let stripped = s
+        .strip_prefix("上午")
+        .or_else(|| s.strip_prefix("下午"))
+        .or_else(|| s.strip_prefix("凌晨"))
+        .or_else(|| s.strip_prefix("晚上"))
+        .unwrap_or(s)
+        .trim();
+    let stripped_ampm = stripped
+        .strip_suffix("AM")
+        .or_else(|| stripped.strip_suffix("PM"))
+        .or_else(|| stripped.strip_suffix("am"))
+        .or_else(|| stripped.strip_suffix("pm"))
+        .unwrap_or(stripped)
+        .trim();
     if matches!(
         s,
         "昨天"
@@ -1038,8 +1152,8 @@ fn looks_like_time_label(raw: &str) -> bool {
     ) {
         return true;
     }
-    if s.contains(':') && s.len() <= 8 {
-        let digits = s.chars().filter(char::is_ascii_digit).count();
+    if stripped_ampm.contains(':') && stripped_ampm.len() <= 8 {
+        let digits = stripped_ampm.chars().filter(char::is_ascii_digit).count();
         return digits >= 3;
     }
     if (s.contains('/') || s.contains('-')) && s.len() <= 10 {
@@ -1058,6 +1172,13 @@ fn strip_trailing_time_label(raw: &str) -> (String, Option<String>) {
     if let Some((head, tail)) = trimmed.rsplit_once(' ') {
         let h = head.trim();
         let t = tail.trim();
+        // Check two-token timestamps first (e.g. "研发群 上午 10:30" or "研发群 10:30 AM").
+        if let Some((h2, mid)) = h.rsplit_once(' ') {
+            let combined = format!("{} {}", mid.trim(), t);
+            if !h2.trim().is_empty() && looks_like_time_label(&combined) {
+                return (h2.trim().to_owned(), Some(combined));
+            }
+        }
         if !h.is_empty() && looks_like_time_label(t) {
             return (h.to_owned(), Some(t.to_owned()));
         }
@@ -1150,12 +1271,18 @@ pub fn parse_dingtalk_snapshot(snapshot: &DesktopSnapshot) -> ParsedDingTalkWind
         .iter()
         .filter(|b| {
             let t = b.text.trim();
+            let lower = t.to_ascii_lowercase();
             t.contains("扫码登录")
+                || t.contains("钉钉扫码")
                 || t.contains("密码登录")
+                || t.contains("账号密码登录")
+                || t.contains("手机号登录")
                 || t.contains("验证码登录")
                 || t.contains("快捷登录")
                 || t.contains("确认登录")
                 || t.contains("重新登录")
+                || lower.contains("sign in")
+                || lower.contains("scan qr")
         })
         .count();
     let has_qr_and_login = snapshot.boxes.iter().any(|b| b.text.contains("扫码"))
@@ -2007,6 +2134,30 @@ pub async fn locate_dingtalk_target(
     }
 }
 
+/// Evaluate desktop readiness without touching window focus, returning an actionable
+/// reason when DingTalk is locked, stopped, at the QR login screen, lacks Screen Recording
+/// permission, or is minimized/hidden/on another Space.
+pub fn readiness_unavailable_reason(r: &DesktopReadiness) -> Option<String> {
+    if r.screen_locked {
+        return Some("macOS 屏幕已锁定，请解锁后读取钉钉桌面会话".to_owned());
+    }
+    if !r.app_running {
+        return Some("钉钉桌面版未运行，请启动并登录钉钉".to_owned());
+    }
+    if r.login_required {
+        return Some("钉钉桌面版处于扫码/登录界面，请先完成登录".to_owned());
+    }
+    if !r.screen_recording_granted {
+        return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
+    }
+    if r.main_window_id.is_none() || r.window_count == 0 {
+        return Some(
+            "钉钉主窗口已最小化、隐藏或在其它桌面空间，请打开主窗口（不自动抢占焦点）".to_owned(),
+        );
+    }
+    None
+}
+
 /// Check whether macOS desktop capture can currently read DingTalk windows.
 /// Returns `Some(actionable_detail)` when Screen Recording permission is missing
 /// or no DingTalk main window is open; returns `None` when ready (or in offline mock / non-macOS).
@@ -2017,13 +2168,7 @@ pub fn desktop_capture_unavailable_reason(offline_mock: bool) -> Option<String> 
     #[cfg(target_os = "macos")]
     {
         let r = inspect_desktop_readiness();
-        if r.screen_locked {
-            return Some("macOS 屏幕已锁定，请解锁后读取钉钉桌面会话".to_owned());
-        }
-        if !r.screen_recording_granted || r.main_window_id.is_none() || r.window_count == 0 {
-            return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
-        }
-        None
+        readiness_unavailable_reason(&r)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -2075,15 +2220,11 @@ impl DesktopAdapter {
             let readiness = tokio::task::spawn_blocking(inspect_desktop_readiness)
                 .await
                 .ok()?;
-            if readiness.screen_locked {
-                return Some("macOS 屏幕已锁定，请解锁后读取钉钉桌面会话".to_owned());
-            }
-            if !readiness.screen_recording_granted
-                || readiness.main_window_id.is_none()
-                || readiness.window_count == 0
-            {
-                self.conversations.lock().await.clear();
-                return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
+            if let Some(reason) = readiness_unavailable_reason(&readiness) {
+                if !readiness.screen_locked {
+                    self.conversations.lock().await.clear();
+                }
+                return Some(reason);
             }
             let snap = tokio::task::spawn_blocking(capture_macos_snapshot)
                 .await
@@ -2852,5 +2993,50 @@ mod tests {
             snap.capture_ms,
             snap.ocr_ms,
         );
+    }
+
+    #[test]
+    fn normalize_title_and_zero_focus_steal_readiness_guards() {
+        assert_eq!(normalize_title("[草稿] 架构组 (18) 14:20"), "架构组");
+        assert_eq!(normalize_title("[有人@我] 客户支持 外部 🔇"), "客户支持");
+        assert_eq!(normalize_title("99+ 研发全员 全员 上午 10:30"), "研发全员");
+        assert_eq!(normalize_title("[图片] 李四 昨天"), "李四");
+        assert_eq!(
+            conversation_id_for_title("[有人@我] 架构组 (18) 14:20"),
+            conversation_id_for_title("架构组")
+        );
+
+        let hidden = DesktopReadiness {
+            app_running: true,
+            screen_recording_granted: true,
+            main_window_id: None,
+            window_count: 0,
+            ..DesktopReadiness::default()
+        };
+        let hidden_reason = readiness_unavailable_reason(&hidden).expect("hidden window hint");
+        assert!(hidden_reason.contains("最小化") || hidden_reason.contains("焦点"));
+
+        let login = DesktopReadiness {
+            app_running: true,
+            screen_recording_granted: true,
+            login_required: true,
+            main_window_id: Some(7),
+            window_count: 1,
+            ..DesktopReadiness::default()
+        };
+        assert!(
+            readiness_unavailable_reason(&login)
+                .expect("login hint")
+                .contains("登录")
+        );
+
+        let ready = DesktopReadiness {
+            app_running: true,
+            screen_recording_granted: true,
+            main_window_id: Some(7),
+            window_count: 1,
+            ..DesktopReadiness::default()
+        };
+        assert!(readiness_unavailable_reason(&ready).is_none());
     }
 }
