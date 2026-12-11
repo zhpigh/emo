@@ -767,7 +767,7 @@ fn e2e_ui_locate_api_is_channel_agnostic_and_graceful() {
     let ui_addr = base.strip_prefix("http://").unwrap().trim_end_matches('/');
     let ui_token = token_part.trim();
 
-    // 2. Verify embedded HTML wires `/api/locate`, `locateInSourceApp`, `flashRect`, avatar & row triggers.
+    // 2. Verify embedded HTML wires `/api/locate`, `locateInSourceApp`, `flashRect`, and explicit locate button ONLY (never avatar clicks).
     let (st_html, html_body) =
         http_request(ui_addr, "GET", &format!("/?token={ui_token}"), None, None);
     assert_eq!(st_html, 200);
@@ -775,7 +775,10 @@ fn e2e_ui_locate_api_is_channel_agnostic_and_graceful() {
     assert!(html_body.contains("locateInSourceApp"));
     assert!(html_body.contains("window.__EMO_DESKTOP__"));
     assert!(html_body.contains("flashRect"));
-    assert!(html_body.contains("data-locate-avatar"));
+    assert!(
+        !html_body.contains("data-locate-avatar"),
+        "clicking avatars must never trigger locate"
+    );
     assert!(html_body.contains("data-locate-btn"));
 
     // 3. Reject unauthorized or malformed requests fail-closed.
