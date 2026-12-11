@@ -6,6 +6,10 @@ pub const DEFAULT_MAX_AUTO_TURNS_PER_MIN: u32 = 6;
 /// Upper bound on configurable `max_auto_turns_per_min` to prevent runaway loops.
 pub const MAX_AUTO_TURNS_PER_MIN: u32 = 60;
 
+/// Default maximum consecutive AI-to-AI / bot hops allowed within the 60-second sliding window
+/// before the anti-loop circuit breaker trips and degrades safely to `require_approval`.
+pub const DEFAULT_MAX_AI_TO_AI_HOPS: u32 = 4;
+
 fn default_max_auto_turns_per_min() -> u32 {
     DEFAULT_MAX_AUTO_TURNS_PER_MIN
 }
@@ -112,4 +116,67 @@ impl Default for EffectiveResponder {
             max_auto_turns_per_min: DEFAULT_MAX_AUTO_TURNS_PER_MIN,
         }
     }
+}
+
+/// Kind of metadata-only cascading AI responder routing or anti-loop circuit-breaker event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponderEventKind {
+    /// Inbound routed under `manual_only` (zero automated AI takeover).
+    ManualOnly,
+    /// Inbound routed under `require_approval` (auto-surfaced in Roster, pending harness draft & human approval).
+    RequireApprovalPending,
+    /// Inbound routed under `auto_reply` (auto-surfaced in Roster, eligible for configured harness).
+    AutoReplyRouted,
+    /// Outbound auto-reply dispatched directly under `auto_reply`.
+    AutoReplySent,
+    /// Anti-loop circuit breaker tripped (rate limit, self-echo, or AI-to-AI hop limit);
+    /// safely degraded to `require_approval` with human notice.
+    CircuitBreakerTripped,
+}
+
+/// Strictly metadata-only cascading AI responder routing & circuit-breaker event.
+/// Kept strictly in daemon RAM ring buffer — NEVER carries message bodies, previews, or secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponderEvent {
+    pub event_id: String,
+    pub kind: ResponderEventKind,
+    pub channel: String,
+    pub conversation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_hash: Option<String>,
+    pub matched_scope: ResponderScope,
+    pub policy: ResponderPolicy,
+    /// Effective enforced policy after anti-loop circuit breaker degradation (`require_approval` when tripped).
+    pub effective_policy: ResponderPolicy,
+    pub harness: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover_identity: Option<String>,
+    pub auto_surfaced: bool,
+    pub circuit_breaker_tripped: bool,
+    pub turns_in_window: u32,
+    pub max_auto_turns_per_min: u32,
+    pub ai_hop_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub timestamp_ms: i64,
+}
+
+/// Active per-conversation anti-loop circuit breaker state (strictly metadata-only, in RAM).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CircuitBreakerStatus {
+    pub channel: String,
+    pub conversation_id: String,
+    pub harness: String,
+    pub model: String,
+    pub reason: String,
+    pub fallback_policy: ResponderPolicy,
+    pub turns_in_window: u32,
+    pub max_auto_turns_per_min: u32,
+    pub ai_hop_count: u32,
+    pub tripped_at_ms: i64,
+    pub expires_at_ms: i64,
 }

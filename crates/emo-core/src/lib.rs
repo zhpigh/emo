@@ -20,7 +20,9 @@ pub use dispatch::{
     DEFAULT_ACTOR_LATENCY_MS, DEFAULT_ACTOR_MAX_CONCURRENCY, DEFAULT_ACTOR_TTL_MS, DispatchEngine,
     DispatchOutcome, MAX_ACTOR_TTL_MS, MAX_GOAL_STEPS, RouteDecision,
 };
-pub use responder::{AUTO_REPLY_WINDOW_MS, ResponderEngine};
+pub use responder::{
+    AUTO_REPLY_WINDOW_MS, InboundRoutingDecision, MAX_RESPONDER_EVENTS, ResponderEngine,
+};
 pub use ring::{DEFAULT_MAX_BYTES, DEFAULT_MAX_MESSAGES, RingBuffer, RingEntry};
 pub use roster::{RosterEngine, RosterSyncOutcome, UnpinOutcome};
 pub use security::{

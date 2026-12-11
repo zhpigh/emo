@@ -37,6 +37,8 @@ pub fn build_schema() -> Value {
             "responder_set_target": "emo responder set-target --scope conversation|contact|group --channel <c> --target <id> --harness <h> --model <m> [--policy ...]",
             "responder_clear_target": "emo responder clear-target --scope conversation|contact|group --channel <c> --target <id>",
             "responder_list": "emo responder list [--channel <c>]",
+            "responder_events": "emo responder events [--channel <c>] [--conversation <conv>] [--limit <n>]",
+            "goal_run": "emo goal run <goal_id>",
             "rsi_bench": "emo rsi bench [--budget-binary-mib <f64>] [--budget-startup-ms <f64>] [--budget-rss-mib <f64>] [--budget-batch-ms <f64>]"
         },
         "batch": {
@@ -541,6 +543,15 @@ fn ipc_management_and_stage3_schemas() -> Value {
             }
         },
         {
+            "cmd": "run_goal",
+            "aliases": ["goal.run", "goal.advance", "advance_goal"],
+            "actor_requirement": "human_only",
+            "description": "Validate DAG acyclicity and autonomously advance ready steps across online Harness actors in topological order, halting at explicit human approval gates for outbound delivery or privileged plugin actions.",
+            "fields": {
+                "goal_id": { "type": "string", "required": true }
+            }
+        },
+        {
             "cmd": "cancel_goal",
             "actor_requirement": "human_only",
             "description": "Cancel a Stage 3 goal and zeroize its in-memory payloads.",
@@ -624,6 +635,17 @@ fn ipc_management_and_stage3_schemas() -> Value {
             "description": "List all configured global and per-target AI responder rules.",
             "fields": {
                 "channel": { "type": "string", "optional": true }
+            }
+        },
+        {
+            "cmd": "responder_events",
+            "aliases": ["responder.events"],
+            "actor_requirement": "any",
+            "description": "List recent metadata-only inbound cascading responder routing events and active anti-loop circuit breakers (zero message bodies).",
+            "fields": {
+                "channel": { "type": "string", "optional": true },
+                "conversation_id": { "type": "string", "optional": true },
+                "limit": { "type": "integer", "optional": true }
             }
         }
     ])
@@ -737,6 +759,7 @@ mod tests {
             "list_goals",
             "get_goal",
             "dispatch_goal",
+            "run_goal",
             "cancel_goal",
             "claim_goal_step",
             "report_step_receipt",
@@ -745,6 +768,7 @@ mod tests {
             "responder_set_target",
             "responder_clear_target",
             "responder_list",
+            "responder_events",
         ]
         .into_iter()
         .collect();

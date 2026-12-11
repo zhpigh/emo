@@ -42,11 +42,14 @@ pub struct RouteDecision {
 #[derive(Debug, Clone)]
 pub struct DispatchOutcome {
     pub goal: Goal,
+    pub topological_order: Vec<String>,
     pub dispatched_steps: Vec<GoalStep>,
     pub created_or_updated_sessions: Vec<Session>,
     pub recorded_handoffs: Vec<Handoff>,
     pub receipt: Option<StepReceipt>,
+    pub receipts: Vec<StepReceipt>,
     pub pending_approval: Option<ApprovalMetadata>,
+    pub pending_approvals: Vec<ApprovalMetadata>,
     pub retried: bool,
     pub circuit_broken: bool,
     pub routing_blocked: bool,
@@ -56,11 +59,14 @@ impl DispatchOutcome {
     fn new(goal: Goal) -> Self {
         Self {
             goal,
+            topological_order: Vec::new(),
             dispatched_steps: Vec::new(),
             created_or_updated_sessions: Vec::new(),
             recorded_handoffs: Vec::new(),
             receipt: None,
+            receipts: Vec::new(),
             pending_approval: None,
+            pending_approvals: Vec::new(),
             retried: false,
             circuit_broken: false,
             routing_blocked: false,
@@ -547,6 +553,425 @@ impl DispatchEngine {
 
         let mut outcome = DispatchOutcome::new(goal_snapshot);
         self.dispatch_ready_steps(goal_id, channels, collab, now_ms, &mut outcome);
+        if let Some(latest) = self.goals.get(goal_id) {
+            outcome.goal = latest.clone();
+        }
+        Ok(outcome)
+    }
+
+    /// Autonomously advances a Stage 3 Goal DAG in validated topological order:
+    /// 1. Validates DAG acyclicity fail-closed (`CoreError::CyclicDependencies`).
+    /// 2. Matches each ready step against registered online Harness actors by
+    ///    `required_capabilities`, channel affinity, load, and latency.
+    /// 3. Automatically claims and advances non-outbound compute steps while
+    ///    recording metadata-only `StepReceipt`s.
+    /// 4. Halts and stages explicit `ApprovalEngine` gates for ANY step with
+    ///    `outbound_delivery: true` or a `plugin_action` declaring `requires_approval: true`
+    ///    (NEVER bypassing explicit human approval).
+    /// 5. Creates/hands off linked Stage 2 sessions so `emo-daemon` guarantees
+    ///    Stage 2 Auto-Surface on unpinned target conversations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_goal(
+        &mut self,
+        caller: &Actor,
+        goal_id: &str,
+        channels: &[ChannelStatus],
+        action_approval_requirements: &HashMap<(String, String), bool>,
+        collab: &mut CollabEngine,
+        approvals: &mut ApprovalEngine,
+        now_ms: i64,
+    ) -> Result<DispatchOutcome, CoreError> {
+        if caller.kind != ActorKind::Human {
+            return Err(CoreError::Forbidden);
+        }
+        let _ = self.check_timeouts(now_ms);
+
+        let goal_snapshot = self
+            .goals
+            .get(goal_id)
+            .ok_or(CoreError::GoalNotFound)?
+            .clone();
+        if goal_snapshot.state == GoalState::CircuitBroken {
+            return Err(CoreError::CircuitBroken(
+                goal_snapshot
+                    .circuit_breaker_reason
+                    .unwrap_or_else(|| "circuit_broken".into()),
+            ));
+        }
+        if goal_snapshot.state.is_terminal() {
+            return Err(CoreError::InvalidTransition);
+        }
+
+        // Validate DAG acyclicity fail-closed and capture deterministic topological order.
+        let topo_order = validate_step_dag(&goal_snapshot.steps)?;
+
+        if now_ms > goal_snapshot.deadline_ms {
+            let broken = self
+                .trip_circuit_breaker(goal_id, "timeout_exceeded", now_ms)
+                .expect("goal exists");
+            let mut out = DispatchOutcome::new(broken);
+            out.topological_order = topo_order;
+            out.circuit_broken = true;
+            return Ok(out);
+        }
+
+        let mut outcome = DispatchOutcome::new(goal_snapshot);
+        outcome.topological_order = topo_order.clone();
+
+        let id_to_idx: HashMap<String, usize> = outcome
+            .goal
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.step_id.clone(), i))
+            .collect();
+        let topo_indices: Vec<usize> = topo_order
+            .iter()
+            .filter_map(|sid| id_to_idx.get(sid).copied())
+            .collect();
+
+        let max_iterations = outcome
+            .goal
+            .budget
+            .max_steps
+            .saturating_add(outcome.goal.steps.len() as u32)
+            .max(1);
+
+        for _ in 0..max_iterations {
+            let goal_cur = match self.goals.get(goal_id) {
+                Some(g) if !g.state.is_terminal() => g.clone(),
+                _ => break,
+            };
+
+            let completed_ids: BTreeSet<&str> = goal_cur
+                .steps
+                .iter()
+                .filter(|s| s.state == StepState::Completed)
+                .map(|s| s.step_id.as_str())
+                .collect();
+
+            // Select actionable steps in strict topological order:
+            // already-dispatched steps plus ready steps whose dependencies are all completed.
+            let actionable: Vec<usize> = topo_indices
+                .iter()
+                .copied()
+                .filter(|&idx| {
+                    let s = &goal_cur.steps[idx];
+                    s.state == StepState::Dispatched
+                        || (matches!(s.state, StepState::Pending | StepState::Ready)
+                            && s.depends_on
+                                .iter()
+                                .all(|dep| completed_ids.contains(dep.as_str())))
+                })
+                .collect();
+
+            if actionable.is_empty() {
+                break;
+            }
+
+            let mut progressed = false;
+
+            for step_idx in actionable {
+                let goal_snap = match self.goals.get(goal_id) {
+                    Some(g) if !g.state.is_terminal() => g.clone(),
+                    _ => break,
+                };
+                if now_ms > goal_snap.deadline_ms {
+                    self.trip_circuit_breaker(goal_id, "timeout_exceeded", now_ms);
+                    outcome.circuit_broken = true;
+                    break;
+                }
+
+                // Dispatch if Pending or Ready.
+                if matches!(
+                    goal_snap.steps[step_idx].state,
+                    StepState::Pending | StepState::Ready
+                ) {
+                    if goal_snap.total_dispatches >= goal_snap.budget.max_steps {
+                        self.trip_circuit_breaker(goal_id, "max_steps_exceeded", now_ms);
+                        outcome.circuit_broken = true;
+                        break;
+                    }
+                    let step_snap = &goal_snap.steps[step_idx];
+                    match self.select_route(step_snap, &goal_snap, channels, now_ms) {
+                        Ok(route) => {
+                            let dispatched = self.apply_dispatch(
+                                goal_id,
+                                step_idx,
+                                route,
+                                collab,
+                                now_ms,
+                                &mut outcome,
+                            );
+                            outcome.dispatched_steps.push(dispatched);
+                        }
+                        Err(err) => {
+                            if let Some(goal) = self.goals.get_mut(goal_id) {
+                                goal.steps[step_idx].state = StepState::Ready;
+                                goal.updated_at_ms = now_ms;
+                            }
+                            outcome.routing_blocked = true;
+                            if outcome.dispatched_steps.is_empty() && outcome.receipts.is_empty() {
+                                return Err(err);
+                            }
+                            continue;
+                        }
+                    }
+                }
+
+                // Step is now Dispatched: claim it and advance or gate on explicit approval.
+                let (
+                    step_id,
+                    attempt,
+                    assigned_actor,
+                    is_outbound,
+                    step_plugin_action,
+                    sel_channel,
+                    sel_target,
+                    step_sess,
+                    depends_on,
+                ) = {
+                    let goal = self.goals.get_mut(goal_id).expect("goal exists");
+                    let step = &mut goal.steps[step_idx];
+                    if step.state != StepState::Dispatched {
+                        continue;
+                    }
+                    step.claimed_at_ms.get_or_insert(now_ms);
+                    goal.updated_at_ms = now_ms;
+                    let Some(aid) = step.assigned_actor_id.clone() else {
+                        continue;
+                    };
+                    (
+                        step.step_id.clone(),
+                        step.attempts,
+                        aid,
+                        step.outbound_delivery,
+                        step.plugin_action.clone(),
+                        step.selected_channel.clone(),
+                        step.selected_target.clone(),
+                        step.session_id.clone(),
+                        step.depends_on.clone(),
+                    )
+                };
+
+                let mut action_requires_approval = false;
+                if let Some(ref action_name) = step_plugin_action {
+                    let ch_name = sel_channel.as_deref().unwrap_or("");
+                    match action_approval_requirements
+                        .get(&(ch_name.to_string(), action_name.clone()))
+                    {
+                        Some(&req) => action_requires_approval = req,
+                        None => {
+                            if let Some(actor) = self.actors.get_mut(&assigned_actor) {
+                                actor.active_steps = actor.active_steps.saturating_sub(1);
+                            }
+                            return Err(CoreError::InvalidInput(format!(
+                                "plugin `{ch_name}` does not declare extension action `{action_name}`"
+                            )));
+                        }
+                    }
+                }
+
+                if let Some(ref action_name) = step_plugin_action
+                    && action_requires_approval
+                {
+                    let ch = sel_channel.ok_or(CoreError::NoEligibleChannel)?;
+                    let tgt = sel_target.unwrap_or_else(|| format!("action:{action_name}"));
+                    let params_json = self
+                        .secrets
+                        .get(goal_id)
+                        .and_then(|s| s.step_action_params.get(&step_id))
+                        .map(|z| z.to_string())
+                        .unwrap_or_else(|| "{}".to_string());
+
+                    let approval_meta = approvals.prepare_plugin_action(
+                        &ch,
+                        &tgt,
+                        action_name,
+                        params_json,
+                        step_sess,
+                        &assigned_actor,
+                        None,
+                        now_ms,
+                    )?;
+                    let receipt = StepReceipt {
+                        receipt_id: format!("rcp_{}", generate_hex_token(12)),
+                        goal_id: goal_id.to_string(),
+                        step_id: step_id.clone(),
+                        actor_id: assigned_actor.clone(),
+                        attempt,
+                        status: ReceiptStatus::Completed,
+                        output_sha256: Some(approval_meta.body_sha256.clone()),
+                        output_bytes: approval_meta.body_bytes,
+                        error_code: None,
+                        recorded_at_ms: now_ms,
+                    };
+
+                    if let Some(actor) = self.actors.get_mut(&assigned_actor) {
+                        actor.active_steps = actor.active_steps.saturating_sub(1);
+                        actor.last_heartbeat_ms = now_ms;
+                    }
+                    {
+                        let goal = self.goals.get_mut(goal_id).expect("goal exists");
+                        let step = &mut goal.steps[step_idx];
+                        step.last_receipt = Some(receipt.clone());
+                        step.approval_id = Some(approval_meta.approval_id.clone());
+                        step.state = StepState::AwaitingApproval;
+                        goal.state = GoalState::AwaitingApproval;
+                        goal.updated_at_ms = now_ms;
+                    }
+                    outcome.receipt = Some(receipt.clone());
+                    outcome.receipts.push(receipt);
+                    outcome.pending_approval = Some(approval_meta.clone());
+                    outcome.pending_approvals.push(approval_meta);
+                    continue;
+                }
+
+                if is_outbound {
+                    let ch = sel_channel.ok_or(CoreError::NoEligibleChannel)?;
+                    let tgt = sel_target.ok_or_else(|| {
+                        CoreError::InvalidInput("outbound step missing target".into())
+                    })?;
+                    let outbound_text = self
+                        .secrets
+                        .get(goal_id)
+                        .and_then(|s| {
+                            s.step_inputs
+                                .get(&step_id)
+                                .map(|z| z.to_string())
+                                .filter(|t| !t.is_empty())
+                                .or_else(|| {
+                                    let joined: Vec<String> = depends_on
+                                        .iter()
+                                        .filter_map(|dep| s.step_outputs.get(dep))
+                                        .map(|z| z.to_string())
+                                        .filter(|t| !t.is_empty())
+                                        .collect();
+                                    if joined.is_empty() {
+                                        None
+                                    } else {
+                                        Some(joined.join("\n"))
+                                    }
+                                })
+                                .or_else(|| {
+                                    let d = s.description.to_string();
+                                    if d.is_empty() { None } else { Some(d) }
+                                })
+                        })
+                        .ok_or_else(|| {
+                            CoreError::InvalidInput(
+                                "outbound delivery step requires non-empty text".into(),
+                            )
+                        })?;
+
+                    let approval_meta = approvals.prepare(
+                        &ch,
+                        &tgt,
+                        outbound_text,
+                        None,
+                        step_sess,
+                        &assigned_actor,
+                        None,
+                        now_ms,
+                    )?;
+                    let receipt = StepReceipt {
+                        receipt_id: format!("rcp_{}", generate_hex_token(12)),
+                        goal_id: goal_id.to_string(),
+                        step_id: step_id.clone(),
+                        actor_id: assigned_actor.clone(),
+                        attempt,
+                        status: ReceiptStatus::Completed,
+                        output_sha256: Some(approval_meta.body_sha256.clone()),
+                        output_bytes: approval_meta.body_bytes,
+                        error_code: None,
+                        recorded_at_ms: now_ms,
+                    };
+
+                    if let Some(actor) = self.actors.get_mut(&assigned_actor) {
+                        actor.active_steps = actor.active_steps.saturating_sub(1);
+                        actor.last_heartbeat_ms = now_ms;
+                    }
+                    {
+                        let goal = self.goals.get_mut(goal_id).expect("goal exists");
+                        let step = &mut goal.steps[step_idx];
+                        step.last_receipt = Some(receipt.clone());
+                        step.approval_id = Some(approval_meta.approval_id.clone());
+                        step.state = StepState::AwaitingApproval;
+                        goal.state = GoalState::AwaitingApproval;
+                        goal.updated_at_ms = now_ms;
+                    }
+                    outcome.receipt = Some(receipt.clone());
+                    outcome.receipts.push(receipt);
+                    outcome.pending_approval = Some(approval_meta.clone());
+                    outcome.pending_approvals.push(approval_meta);
+                    continue;
+                }
+
+                // Non-outbound compute step: compute ephemeral in-memory output, record metadata receipt,
+                // mark Completed, release actor slot, and continue advancing DAG!
+                let ephemeral_output = self
+                    .secrets
+                    .get(goal_id)
+                    .and_then(|s| s.step_inputs.get(&step_id).map(|z| z.to_string()))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("completed:{step_id}:by:{assigned_actor}"));
+                let out_sha = sha256_hex(ephemeral_output.as_bytes());
+                let out_bytes = ephemeral_output.len();
+                if let Some(secrets) = self.secrets.get_mut(goal_id) {
+                    secrets
+                        .step_outputs
+                        .insert(step_id.clone(), Zeroizing::new(ephemeral_output));
+                }
+
+                let receipt = StepReceipt {
+                    receipt_id: format!("rcp_{}", generate_hex_token(12)),
+                    goal_id: goal_id.to_string(),
+                    step_id: step_id.clone(),
+                    actor_id: assigned_actor.clone(),
+                    attempt,
+                    status: ReceiptStatus::Completed,
+                    output_sha256: Some(out_sha),
+                    output_bytes: out_bytes,
+                    error_code: None,
+                    recorded_at_ms: now_ms,
+                };
+
+                if let Some(actor) = self.actors.get_mut(&assigned_actor) {
+                    actor.active_steps = actor.active_steps.saturating_sub(1);
+                    actor.last_heartbeat_ms = now_ms;
+                }
+                {
+                    let goal = self.goals.get_mut(goal_id).expect("goal exists");
+                    let step = &mut goal.steps[step_idx];
+                    step.last_receipt = Some(receipt.clone());
+                    step.state = StepState::Completed;
+                    step.completed_at_ms = Some(now_ms);
+                    goal.updated_at_ms = now_ms;
+                }
+                outcome.receipt = Some(receipt.clone());
+                outcome.receipts.push(receipt);
+                progressed = true;
+            }
+
+            let all_completed = self
+                .goals
+                .get(goal_id)
+                .is_some_and(|g| g.steps.iter().all(|s| s.state == StepState::Completed));
+            if all_completed {
+                if let Some(goal) = self.goals.get_mut(goal_id) {
+                    goal.state = GoalState::Completed;
+                    goal.completed_at_ms = Some(now_ms);
+                    goal.updated_at_ms = now_ms;
+                }
+                self.secrets.remove(goal_id);
+                break;
+            }
+
+            if !progressed || outcome.circuit_broken {
+                break;
+            }
+        }
+
         if let Some(latest) = self.goals.get(goal_id) {
             outcome.goal = latest.clone();
         }
@@ -1358,7 +1783,7 @@ fn normalize_tags(raw: Vec<String>) -> Result<Vec<String>, CoreError> {
     Ok(set.into_iter().collect())
 }
 
-fn validate_step_dag(steps: &[GoalStep]) -> Result<(), CoreError> {
+fn validate_step_dag(steps: &[GoalStep]) -> Result<Vec<String>, CoreError> {
     let id_to_idx: HashMap<&str, usize> = steps
         .iter()
         .enumerate()
@@ -1391,9 +1816,9 @@ fn validate_step_dag(steps: &[GoalStep]) -> Result<(), CoreError> {
         }
     }
 
-    let mut visited = 0usize;
+    let mut order = Vec::with_capacity(steps.len());
     while let Some(u) = queue.pop_front() {
-        visited += 1;
+        order.push(steps[u].step_id.clone());
         for &v in &adj[u] {
             indegree[v] -= 1;
             if indegree[v] == 0 {
@@ -1402,10 +1827,10 @@ fn validate_step_dag(steps: &[GoalStep]) -> Result<(), CoreError> {
         }
     }
 
-    if visited != steps.len() {
+    if order.len() != steps.len() {
         return Err(CoreError::CyclicDependencies);
     }
-    Ok(())
+    Ok(order)
 }
 
 fn find_ready_step_indices(goal: &Goal) -> Vec<usize> {
@@ -1989,6 +2414,138 @@ mod tests {
 
         let done = engine
             .on_approval_resolved(&pending.approval_id, true, &channels, &mut collab, 1_450)
+            .unwrap();
+        assert_eq!(done.goal.state, GoalState::Completed);
+        assert!(!engine.has_in_memory_payloads(&goal.goal_id));
+    }
+
+    #[test]
+    fn run_goal_autonomously_advances_dag_across_actors_and_halts_at_outbound_approval() {
+        let mut engine = DispatchEngine::new();
+        let mut collab = CollabEngine::new();
+        let mut approvals = ApprovalEngine::new();
+        let human = Actor::human();
+        let channels = vec![loopback_channel(true)];
+
+        engine
+            .register_actor(
+                &Actor::agent("claude-code"),
+                None,
+                Some("Claude Code".into()),
+                vec!["analyze".into()],
+                vec!["loopback".into()],
+                Some(12),
+                Some(2),
+                Some(true),
+                Some(60_000),
+                1_000,
+            )
+            .unwrap();
+        engine
+            .register_actor(
+                &Actor::agent("codex"),
+                None,
+                Some("Codex".into()),
+                vec!["review".into(), "deliver".into()],
+                vec!["loopback".into()],
+                Some(18),
+                Some(2),
+                Some(true),
+                Some(60_000),
+                1_000,
+            )
+            .unwrap();
+
+        let goal = engine
+            .create_goal(
+                &human,
+                "Stage 3 multi-step autonomous DAG".into(),
+                Some("loopback".into()),
+                Some("conv_dag_1".into()),
+                vec![
+                    GoalStepSpec {
+                        step_id: "step-1".into(),
+                        depends_on: vec![],
+                        required_capabilities: vec!["analyze".into()],
+                        channel: None,
+                        target: None,
+                        outbound_delivery: false,
+                        plugin_action: None,
+                        action_params: None,
+                        max_retries: None,
+                        input: "Analyze inbound issue".into(),
+                    },
+                    GoalStepSpec {
+                        step_id: "step-2".into(),
+                        depends_on: vec!["step-1".into()],
+                        required_capabilities: vec!["review".into()],
+                        channel: None,
+                        target: None,
+                        outbound_delivery: false,
+                        plugin_action: None,
+                        action_params: None,
+                        max_retries: None,
+                        input: "Review proposed resolution".into(),
+                    },
+                    GoalStepSpec {
+                        step_id: "step-3".into(),
+                        depends_on: vec!["step-2".into()],
+                        required_capabilities: vec!["deliver".into()],
+                        channel: None,
+                        target: None,
+                        outbound_delivery: true,
+                        plugin_action: None,
+                        action_params: None,
+                        max_retries: None,
+                        input: "Final approved reply to customer".into(),
+                    },
+                ],
+                None,
+                1_100,
+            )
+            .unwrap();
+
+        let run = engine
+            .run_goal(
+                &human,
+                &goal.goal_id,
+                &channels,
+                &HashMap::new(),
+                &mut collab,
+                &mut approvals,
+                1_200,
+            )
+            .unwrap();
+
+        assert_eq!(run.topological_order, vec!["step-1", "step-2", "step-3"]);
+        assert_eq!(run.goal.state, GoalState::AwaitingApproval);
+        assert_eq!(run.receipts.len(), 3);
+        assert_eq!(run.pending_approvals.len(), 1);
+        assert_eq!(run.goal.steps[0].state, StepState::Completed);
+        assert_eq!(
+            run.goal.steps[0].assigned_actor_id.as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(run.goal.steps[1].state, StepState::Completed);
+        assert_eq!(
+            run.goal.steps[1].assigned_actor_id.as_deref(),
+            Some("codex")
+        );
+        assert_eq!(run.goal.steps[2].state, StepState::AwaitingApproval);
+        assert_eq!(
+            run.goal.steps[2].assigned_actor_id.as_deref(),
+            Some("codex")
+        );
+        assert!(!run.recorded_handoffs.is_empty());
+
+        let pending = &run.pending_approvals[0];
+        let consumed = approvals
+            .consume_for_send(&pending.approval_id, "human", None, 1_300)
+            .unwrap();
+        assert_eq!(&*consumed.body, "Final approved reply to customer");
+
+        let done = engine
+            .on_approval_resolved(&pending.approval_id, true, &channels, &mut collab, 1_350)
             .unwrap();
         assert_eq!(done.goal.state, GoalState::Completed);
         assert!(!engine.has_in_memory_payloads(&goal.goal_id));

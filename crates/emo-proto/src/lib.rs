@@ -35,8 +35,9 @@ pub use plugin::{
     PluginSecretStatus, PluginToHost, validate_action_name,
 };
 pub use responder::{
-    DEFAULT_MAX_AUTO_TURNS_PER_MIN, EffectiveResponder, MAX_AUTO_TURNS_PER_MIN, ResponderPolicy,
-    ResponderRule, ResponderScope,
+    CircuitBreakerStatus, DEFAULT_MAX_AI_TO_AI_HOPS, DEFAULT_MAX_AUTO_TURNS_PER_MIN,
+    EffectiveResponder, MAX_AUTO_TURNS_PER_MIN, ResponderEvent, ResponderEventKind,
+    ResponderPolicy, ResponderRule, ResponderScope,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
