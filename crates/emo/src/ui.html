@@ -20,6 +20,11 @@
     --bg-header: rgba(255, 255, 255, 0.84);
     --bg-surface: #ffffff;
     --bg-elevated: rgba(255, 255, 255, 0.96);
+    --surface-popover: rgba(255, 255, 255, 0.96);
+    --border-popover: rgba(0, 0, 0, 0.08);
+    --emerald: #10b981;
+    --emerald-soft: rgba(16, 185, 129, 0.11);
+    --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.11), 0 1px 3px rgba(0, 0, 0, 0.05);
     --bg-control: #ffffff;
     --bg-control-subtle: rgba(0, 0, 0, 0.042);
     --bg-composer-bar: rgba(246, 246, 248, 0.88);
@@ -98,7 +103,12 @@
     --bg-canvas: #0e1419;
     --bg-header: rgba(28, 28, 30, 0.84);
     --bg-surface: #222226;
-    --bg-elevated: rgba(38, 38, 42, 0.96);
+    --bg-elevated: rgba(32, 37, 40, 0.96);
+    --surface-popover: rgba(32, 37, 40, 0.96);
+    --border-popover: rgba(255, 255, 255, 0.10);
+    --emerald: #10b981;
+    --emerald-soft: rgba(16, 185, 129, 0.18);
+    --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.28);
     --bg-control: #2c2c30;
     --bg-control-subtle: rgba(255, 255, 255, 0.06);
     --bg-composer-bar: rgba(28, 28, 30, 0.88);
@@ -178,6 +188,18 @@
   input[type="number"]::-webkit-outer-spin-button {
     -webkit-appearance: none;
     margin: 0;
+  }
+  input[type="number"] { -moz-appearance: textfield; }
+  input[type="search"]::-webkit-search-cancel-button,
+  input[type="search"]::-webkit-search-decoration {
+    -webkit-appearance: none;
+  }
+  button:focus, input:focus, textarea:focus, summary:focus, [tabindex]:focus {
+    outline: none;
+  }
+  button:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2.5px var(--focus-ring);
   }
 
   html, body {
@@ -683,12 +705,6 @@
   .av-wrap.hdr .avatar { font-size: 14px; }
   .av-wrap.sm .avatar { font-size: 13.5px; }
   .av-wrap.lg .avatar { font-size: 25px; }
-  .av-wrap.locatable {
-    cursor: pointer;
-    transition: transform 0.14s ease, filter 0.14s ease;
-  }
-  .av-wrap.locatable:hover { transform: scale(1.04); filter: brightness(0.98); }
-  .av-wrap.locatable:active { transform: scale(0.96); }
 
   .ch-micro {
     position: absolute;
@@ -728,48 +744,49 @@
   .av-wrap.lg .ch-micro svg { width: 12px; height: 12px; }
   .ig-card .ch-micro, .ws-row-item .ch-micro { border-color: var(--bg-surface); }
 
-  /* Whisper-Quiet Hover Circular Ghost Actions on Rows */
+  /* Whisper-Quiet Hover Circular Ghost Actions on Rows (flat, zero shadow/backdrop) */
   .row-hover-acts {
-    position: absolute;
-    right: 8px;
-    top: 50%;
-    transform: translateY(-50%);
-    display: inline-flex;
+    display: none;
     align-items: center;
-    gap: 3px;
-    padding-left: 14px;
-    background: linear-gradient(90deg, transparent, var(--bg-sidebar) 28%);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.14s ease;
-    z-index: 2;
+    gap: 2px;
+    flex-shrink: 0;
+    margin-left: 2px;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
   }
   .chat-row:hover .row-hover-acts,
   .chat-row:focus-within .row-hover-acts {
-    opacity: 1;
-    pointer-events: auto;
+    display: inline-flex;
+  }
+  .chat-row:hover .chat-time,
+  .chat-row:focus-within .chat-time,
+  .chat-row:hover .unread-dot,
+  .chat-row:focus-within .unread-dot {
+    display: none;
   }
   .row-ghost-btn {
     width: 26px;
     height: 26px;
     border-radius: 50%;
-    border: 0.5px solid transparent;
-    background: var(--bg-control-subtle);
+    border: none;
+    background: transparent;
+    box-shadow: none;
     color: var(--text-secondary);
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     padding: 0;
-    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    transition: background-color 0.12s ease, color 0.12s ease;
   }
   .row-ghost-btn:hover {
-    background: var(--bg-control);
-    border-color: var(--border-control);
+    background: var(--bg-hover);
     color: var(--accent);
+    box-shadow: none;
   }
   .row-ghost-btn.pinned { color: var(--accent); }
-  .row-ghost-btn svg { width: 13.5px; height: 13.5px; stroke-width: 1.75; }
+  .row-ghost-btn svg { width: 14px; height: 14px; stroke-width: 1.75; }
 
   .row-pinned-mark {
     color: var(--accent);
@@ -780,10 +797,10 @@
     width: 18px;
     height: 18px;
     flex-shrink: 0;
-    transition: opacity 0.12s ease;
   }
   .row-pinned-mark svg { width: 13px; height: 13px; stroke-width: 2.2; }
-  .chat-row:hover .row-pinned-mark { opacity: 0; }
+  .chat-row:hover .row-pinned-mark,
+  .chat-row:focus-within .row-pinned-mark { display: none; }
 
   .chat-body {
     flex: 1;
@@ -1783,11 +1800,12 @@
     top: 58px;
     right: 20px;
     width: 316px;
-    background: var(--bg-elevated);
-    backdrop-filter: saturate(180%) blur(24px);
-    -webkit-backdrop-filter: saturate(180%) blur(24px);
-    border-radius: 14px;
-    box-shadow: var(--shadow-pop);
+    background: var(--surface-popover);
+    border: 1px solid var(--border-popover);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-radius: 12px;
+    box-shadow: var(--shadow-popover);
     padding: 15px 16px;
     z-index: 45;
     display: none;
@@ -1811,8 +1829,11 @@
   .modal-sheet {
     width: 100%;
     max-width: 460px;
-    background: var(--bg-surface);
-    border-radius: 14px;
+    background: var(--surface-popover);
+    border: 1px solid var(--border-popover);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-radius: 12px;
     box-shadow: var(--shadow-modal);
     overflow: hidden;
   }
@@ -2255,6 +2276,841 @@
     color: var(--accent);
     font-weight: 540;
     user-select: none;
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 6px 2px 2px;
+    border-radius: 6px;
+    transition: background-color 0.12s ease;
+  }
+  details.sub-disc > summary::-webkit-details-marker { display: none; }
+  details.sub-disc > summary::before {
+    content: "";
+    width: 12px;
+    height: 12px;
+    background: var(--chevron-svg) no-repeat center / 12px 12px;
+    transform: rotate(-90deg);
+    transition: transform 0.14s ease;
+    flex-shrink: 0;
+  }
+  details.sub-disc[open] > summary::before {
+    transform: rotate(0deg);
+  }
+  details.sub-disc > summary:hover {
+    background: var(--bg-hover);
+  }
+
+  /* ---- Unified Apple-Native Frosted Popover Dropdown (ZERO native select popups!) ---- */
+  @keyframes appleMenuIn {
+    from { opacity: 0; transform: scale(0.96) translateY(-3px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+  }
+  .apple-dd-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    cursor: pointer;
+    color: var(--text);
+    font-family: inherit;
+    user-select: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+  }
+  .apple-dd-trigger.pill {
+    height: 26px;
+    padding: 0 9px 0 11px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 520;
+    max-width: 124px;
+    flex-shrink: 0;
+  }
+  .apple-dd-trigger.pill:hover {
+    background: var(--bg-pill-hover);
+    color: var(--text);
+  }
+  .apple-dd-trigger.pill.active,
+  .apple-dd-trigger.pill.open {
+    background: var(--emerald-soft);
+    color: var(--pill-active-text);
+  }
+  .apple-dd-trigger.field {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px 0 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border-control);
+    background: var(--bg-control);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 480;
+    box-shadow: 0 0.5px 1px rgba(0, 0, 0, 0.03);
+  }
+  .apple-dd-trigger.field:hover {
+    border-color: var(--border-control-hover);
+  }
+  .apple-dd-trigger.field.open {
+    border-color: var(--emerald);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+  .apple-dd-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  .apple-dd-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .apple-dd-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .apple-dd-chev {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    opacity: 0.68;
+    transition: transform 0.14s ease, opacity 0.12s ease;
+  }
+  .apple-dd-trigger.open .apple-dd-chev {
+    transform: rotate(180deg);
+    opacity: 1;
+  }
+  .apple-menu {
+    position: fixed;
+    z-index: 120;
+    display: none;
+    flex-direction: column;
+    gap: 1px;
+    padding: 5px;
+    min-width: 168px;
+    max-width: min(320px, calc(100vw - 16px));
+    max-height: min(340px, calc(100vh - 24px));
+    overflow-y: auto;
+    border-radius: 12px;
+    background: var(--surface-popover);
+    border: 1px solid var(--border-popover);
+    box-shadow: var(--shadow-popover);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    transform-origin: top center;
+  }
+  .apple-menu.show {
+    display: flex;
+    animation: appleMenuIn 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .apple-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 30px;
+    padding: 5px 9px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 470;
+    text-align: left;
+    cursor: pointer;
+    box-shadow: none;
+    transition: background-color 0.09s ease, color 0.09s ease;
+  }
+  .apple-menu-item:hover,
+  .apple-menu-item.focused {
+    background: var(--bg-hover);
+  }
+  .apple-menu-item.selected {
+    background: var(--emerald-soft);
+    color: var(--pill-active-text);
+    font-weight: 560;
+  }
+  .apple-menu-item.selected:hover,
+  .apple-menu-item.selected.focused {
+    background: var(--emerald-soft);
+  }
+  .apple-menu-item-label {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .apple-menu-item-count {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .apple-menu-check {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--emerald);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+  }
+  .apple-menu-item.selected .apple-menu-check {
+    opacity: 1;
+  }
+
+  /* ---- Upgrade Craft: Shimmer Skeletons ---- */
+  @keyframes emoShimmer {
+    0% { background-position: -240px 0; }
+    100% { background-position: 240px 0; }
+  }
+  .skel-block {
+    background: linear-gradient(90deg, var(--bg-pill) 25%, var(--bg-hover) 50%, var(--bg-pill) 75%);
+    background-size: 480px 100%;
+    animation: emoShimmer 1.35s ease-in-out infinite;
+    border-radius: 6px;
+  }
+  .skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 9px 10px;
+    margin: 2px 6px;
+  }
+  .skeleton-av {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .skeleton-lines {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+  }
+  .skeleton-chat {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 4px;
+    width: 100%;
+  }
+  .skeleton-bub {
+    height: 38px;
+    border-radius: 14px;
+    opacity: 0.72;
+  }
+  .skeleton-bub.out { align-self: flex-end; }
+
+  /* ---- Chat Header AI Takeover Capsule ---- */
+  .takeover-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 27px;
+    padding: 0 10px 0 8px;
+    border-radius: 999px;
+    border: 0.5px solid var(--border-control);
+    background: var(--bg-pill-active);
+    color: var(--pill-active-text);
+    font-size: 11.5px;
+    font-weight: 560;
+    cursor: pointer;
+    max-width: 230px;
+    transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+  }
+  .takeover-pill:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .takeover-pill:active { transform: scale(0.97); }
+  .takeover-pill-dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .takeover-pill-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .takeover-pill-act {
+    font-size: 10.5px;
+    opacity: 0.78;
+    padding-left: 4px;
+    border-left: 0.5px solid var(--hairline-strong);
+    flex-shrink: 0;
+  }
+
+  /* ---- Chat Stage Floating "新消息 ↓" Pill ---- */
+  .chat-stage { position: relative; }
+  .new-msg-pill {
+    position: absolute;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%) translateY(8px);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 12;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 0.5px solid var(--border-control);
+    background: var(--bg-elevated);
+    backdrop-filter: saturate(180%) blur(16px);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
+    color: var(--pill-active-text);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: var(--shadow-sheet);
+    cursor: pointer;
+    transition: opacity 0.16s ease, transform 0.16s ease, background 0.12s ease;
+  }
+  .new-msg-pill.show {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(-50%) translateY(0);
+  }
+  .new-msg-pill:hover {
+    background: var(--bg-surface);
+  }
+
+  /* ---- Rich Message Bubbles, Group Mini-Avatar, Hover Toolbar & Optimistic Status ---- */
+  .bubble-wrap { position: relative; }
+  .bubble-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    max-width: 100%;
+    position: relative;
+  }
+  .bubble-wrap.out .bubble-row {
+    flex-direction: row-reverse;
+  }
+  .bubble-mini-av {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10.5px;
+    font-weight: 640;
+    color: #ffffff;
+    user-select: none;
+    margin-bottom: 2px;
+  }
+  .bubble-mini-av.spacer {
+    visibility: hidden;
+  }
+  .bubble-hover-bar {
+    position: absolute;
+    top: -14px;
+    right: 6px;
+    z-index: 9;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 4px;
+    border-radius: 999px;
+    background: var(--surface-popover);
+    border: 1px solid var(--border-popover);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    box-shadow: var(--shadow-popover);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(3px);
+    transition: opacity 0.12s ease, transform 0.12s ease;
+  }
+  .bubble-wrap.out .bubble-hover-bar {
+    right: auto;
+    left: 6px;
+  }
+  .bubble-wrap:hover .bubble-hover-bar,
+  .bubble-wrap:focus-within .bubble-hover-bar {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+  .bh-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 540;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    transition: background 0.1s ease, color 0.1s ease;
+  }
+  .bh-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .bh-btn.ai {
+    color: var(--pill-active-text);
+  }
+  .bh-btn.ai:hover {
+    background: var(--bg-pill-active);
+  }
+
+  .msg-link {
+    color: var(--accent);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
+    word-break: break-all;
+  }
+  .msg-link:hover { color: var(--accent-hover); }
+  .msg-inline-code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--bg-control-subtle);
+    border: 0.5px solid var(--hairline);
+    color: var(--text);
+  }
+  .msg-code-block {
+    margin: 6px 0 4px;
+    border-radius: 9px;
+    border: 0.5px solid var(--hairline-strong);
+    background: var(--bg-workspace);
+    overflow: hidden;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .msg-code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 10px;
+    border-bottom: 0.5px solid var(--hairline);
+    background: var(--bg-control-subtle);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .msg-code-copy {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 550;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 5px;
+  }
+  .msg-code-copy:hover { background: var(--bg-hover); color: var(--text); }
+  .msg-code-pre {
+    margin: 0;
+    padding: 8px 10px;
+    overflow-x: auto;
+    white-space: pre;
+    color: var(--text);
+  }
+
+  .bubble-opt-sending { opacity: 0.78; }
+  .bubble-opt-failed {
+    border-color: var(--err) !important;
+  }
+  .bubble-status-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .bubble-status-row.err { color: var(--err); }
+  .retry-link {
+    border: none;
+    background: var(--err-soft);
+    color: var(--err);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .retry-link:hover { background: var(--err); color: #ffffff; }
+  .bubble-quote-ref {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    padding: 4px 8px;
+    margin-bottom: 5px;
+    border-left: 2.5px solid var(--accent);
+    background: var(--bg-control-subtle);
+    border-radius: 4px 6px 6px 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ---- Composer Stack: Quote Bar, AI Draft Card, @AI Popover ---- */
+  .composer-stack {
+    position: relative;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .quote-preview-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 16px;
+    background: var(--bg-header);
+    border-top: 0.5px solid var(--hairline);
+    backdrop-filter: saturate(180%) blur(18px);
+    -webkit-backdrop-filter: saturate(180%) blur(18px);
+  }
+  .quote-preview-body {
+    min-width: 0;
+    flex: 1;
+    border-left: 2.5px solid var(--accent);
+    padding-left: 9px;
+  }
+  .quote-preview-sender {
+    font-size: 11px;
+    font-weight: 620;
+    color: var(--pill-active-text);
+  }
+  .quote-preview-text {
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ai-draft-card {
+    margin: 0 18px 8px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: var(--bg-elevated);
+    border: 0.5px solid var(--border-control);
+    box-shadow: var(--shadow-sheet);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ai-draft-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ai-draft-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 620;
+    color: var(--pill-active-text);
+    min-width: 0;
+  }
+  .ai-draft-body {
+    font-size: 13.5px;
+    line-height: 1.46;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .ai-draft-note {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    line-height: 1.35;
+  }
+  .ai-draft-acts {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 2px;
+  }
+
+  .at-ai-popover {
+    position: absolute;
+    left: 18px;
+    right: 18px;
+    bottom: calc(100% + 6px);
+    max-width: 440px;
+    z-index: 30;
+    background: var(--surface-popover);
+    border: 1px solid var(--border-popover);
+    border-radius: 12px;
+    box-shadow: var(--shadow-popover);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    padding: 10px;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .at-ai-popover.show { display: flex; }
+  .at-ai-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .at-ai-intents {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .at-ai-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .at-ai-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 9px;
+    border-radius: 9px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+    transition: background 0.1s ease;
+  }
+  .at-ai-item:hover,
+  .at-ai-item.active {
+    background: var(--bg-row-active);
+  }
+  .at-ai-item-meta {
+    min-width: 0;
+    flex: 1;
+  }
+  .at-ai-item-name {
+    font-size: 13px;
+    font-weight: 580;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .at-ai-item-sub {
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .composer-ai-btn {
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 0.5px solid var(--border-control);
+    background: var(--bg-control);
+    color: var(--pill-active-text);
+    font-size: 12px;
+    font-weight: 620;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    margin-bottom: 2px;
+    transition: background 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+  }
+  .composer-ai-btn:hover,
+  .composer-ai-btn.active {
+    background: var(--bg-pill-active);
+    border-color: var(--accent);
+  }
+  .composer-ai-btn:active { transform: scale(0.96); }
+
+  /* ---- Global ⌘K Command Palette Modal (Apple Spotlight-Grade) ---- */
+  .cmdk-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgba(0, 0, 0, 0.28);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    display: none;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: min(14vh, 110px);
+  }
+  .cmdk-backdrop.show { display: flex; }
+  .cmdk-modal {
+    width: min(580px, calc(100vw - 36px));
+    max-height: min(520px, 72vh);
+    background: var(--surface-popover);
+    border: 1px solid var(--border-popover);
+    border-radius: 12px;
+    box-shadow: var(--shadow-modal);
+    backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .cmdk-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 13px 16px;
+    border-bottom: 0.5px solid var(--hairline);
+  }
+  .cmdk-input-wrap svg {
+    width: 17px;
+    height: 17px;
+    color: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+  .cmdk-input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 15px;
+    line-height: 1.35;
+    outline: none;
+    min-width: 0;
+  }
+  .cmdk-input::placeholder { color: var(--text-tertiary); }
+  .cmdk-results {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 8px 10px;
+  }
+  .cmdk-group-lbl {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-tertiary);
+    padding: 8px 10px 4px;
+    letter-spacing: 0.02em;
+  }
+  .cmdk-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.08s ease;
+  }
+  .cmdk-item:hover,
+  .cmdk-item.active {
+    background: var(--bg-row-active);
+  }
+  .cmdk-item-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 13px;
+  }
+  .cmdk-item.active .cmdk-item-icon {
+    background: var(--bg-pill-active);
+    color: var(--pill-active-text);
+  }
+  .cmdk-item-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .cmdk-item-title {
+    font-size: 13.5px;
+    font-weight: 560;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cmdk-item-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cmdk-item-tag {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    background: var(--bg-pill);
+    padding: 2px 7px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .cmdk-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-top: 0.5px solid var(--hairline);
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+  .search-kbd-hint {
+    position: absolute;
+    right: 9px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    background: var(--bg-surface);
+    border: 0.5px solid var(--hairline-strong);
+    border-radius: 5px;
+    padding: 1px 5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .search-kbd-hint:hover {
+    color: var(--text);
+    border-color: var(--border-control-hover);
   }
 </style>
 </head>
@@ -2265,6 +3121,7 @@
     <nav class="rail-nav" id="railNav">
       <button class="rail-btn active" data-view="chats" title="Chats · 会话">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        <span id="badgeChatsUnread" class="rail-badge">0</span>
       </button>
       <button class="rail-btn" data-view="directory" title="Contacts · 联系人与群组">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -2296,6 +3153,7 @@
       <div class="search-box">
         <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input id="sbSearch" class="search-pill" placeholder="搜索">
+        <button id="cmdkTriggerHint" class="search-kbd-hint" type="button" title="打开全局命令面板 (⌘K)">⌘K</button>
       </div>
     </div>
     <div id="sbFilters" class="filter-bar"></div>
@@ -2315,7 +3173,9 @@
 </div>
 
 <div id="actionPopover" class="popover"></div>
+<div id="appleMenuPortal" class="apple-menu" role="listbox"></div>
 <div id="modalBackdrop" class="modal-backdrop"></div>
+<div id="cmdkBackdrop" class="cmdk-backdrop" role="dialog" aria-modal="true" aria-label="全局命令面板"></div>
 <div id="toast" class="toast"></div>
 
 <script>
@@ -2405,6 +3265,827 @@ let pairBusy = false;
 let pluginBusyIds = new Set();
 let pluginBulkBusy = false;
 let refreshInFlight = false;
+
+// Real-time SSE, live unread, optimistic send, quote, @AI copilot & ⌘K state (strictly RAM-only)
+let sseSource = null;
+let sseConnected = false;
+let sseBackoffMs = 1000;
+let sseReconnectTimer = null;
+let sseRefreshTimer = null;
+let fallbackPollTimer = null;
+let liveUnreadCounts = {};       // chatKey -> number (unselected new arrivals)
+let seenMsgMarkers = {};         // chatKey -> { maxSeq, maxTs, count }
+let unreadBaselineReady = false;
+let optimisticMessages = {};     // chatKey -> Array<{ localId, text, timestamp_ms, status, error, replyTo, quotePreview }>
+let quotedMessageByChat = {};    // chatKey -> { message_id, sender, text }
+let aiDraftByChat = {};          // chatKey -> { loading, harness_id, harness_name, harness_channel, mode, instruction, draft, status, note }
+let atAiState = { open: false, query: "", intent: "draft", selectedIdx: 0, startPos: -1 };
+let cmdkState = { open: false, query: "", selectedIdx: 0, items: [] };
+let chatScrollState = { key: null, scrollTop: 0, nearBottom: true, msgCount: 0 };
+let unseenActiveCount = 0;
+let forceScrollBottomNext = false;
+let nextOptimisticSeq = 1;
+
+function effectiveUnreadFor(chId, convId, backendUnread = 0) {
+  const ck = chatKey(chId, convId);
+  const live = liveUnreadCounts[ck] || 0;
+  return Math.max(Number(backendUnread) || 0, live);
+}
+
+function clearUnreadFor(chId, convId) {
+  const ck = chatKey(chId, convId);
+  if (liveUnreadCounts[ck]) {
+    delete liveUnreadCounts[ck];
+  }
+  const msgs = (latestState && latestState.messages || []).filter(m =>
+    m && m.envelope && m.envelope.source === chId && m.envelope.conversation_id === convId
+  );
+  let maxSeq = 0;
+  let maxTs = 0;
+  for (const m of msgs) {
+    if ((m.seq || 0) > maxSeq) maxSeq = m.seq || 0;
+    if ((m.envelope && m.envelope.timestamp_ms || 0) > maxTs) maxTs = m.envelope.timestamp_ms || 0;
+  }
+  const prev = seenMsgMarkers[ck] || { maxSeq: 0, maxTs: 0, count: 0 };
+  seenMsgMarkers[ck] = {
+    maxSeq: Math.max(prev.maxSeq, maxSeq),
+    maxTs: Math.max(prev.maxTs, maxTs),
+    count: Math.max(prev.count, msgs.length)
+  };
+}
+
+function totalChatsUnreadCount() {
+  if (!latestState) return 0;
+  const chats = buildUnifiedChats();
+  let sum = 0;
+  for (const c of chats) {
+    const isSel = selectedChat && selectedChat.channel_id === c.channel_id && selectedChat.conversation_id === c.conversation_id;
+    if (isSel && currentView === "chats") continue;
+    sum += effectiveUnreadFor(c.channel_id, c.conversation_id, c.unread_count);
+  }
+  return sum;
+}
+
+function reconcileIncomingUnreadsFromState(nextState) {
+  const msgs = Array.isArray(nextState && nextState.messages) ? nextState.messages : [];
+  const grouped = new Map();
+  for (const m of msgs) {
+    if (!m || !m.envelope || !m.envelope.source || !m.envelope.conversation_id) continue;
+    const ck = chatKey(m.envelope.source, m.envelope.conversation_id);
+    const slot = grouped.get(ck) || { maxSeq: 0, maxTs: 0, count: 0, inboundNew: 0, ch: m.envelope.source, cid: m.envelope.conversation_id };
+    const seq = Number(m.seq) || 0;
+    const ts = Number(m.envelope.timestamp_ms) || 0;
+    const sender = String(m.envelope.sender_hash || "");
+    const isSelf = sender === "self" || sender === "human" || sender === "me";
+    const prev = seenMsgMarkers[ck];
+    if (unreadBaselineReady && !isSelf && prev && (seq > prev.maxSeq || (seq === 0 && ts > prev.maxTs))) {
+      slot.inboundNew += 1;
+    }
+    if (seq > slot.maxSeq) slot.maxSeq = seq;
+    if (ts > slot.maxTs) slot.maxTs = ts;
+    slot.count += 1;
+    grouped.set(ck, slot);
+  }
+
+  for (const [ck, slot] of grouped.entries()) {
+    const isActive = currentView === "chats" && selectedChat &&
+      selectedChat.channel_id === slot.ch && selectedChat.conversation_id === slot.cid;
+    if (unreadBaselineReady && slot.inboundNew > 0 && !isActive) {
+      liveUnreadCounts[ck] = (liveUnreadCounts[ck] || 0) + slot.inboundNew;
+    }
+    seenMsgMarkers[ck] = { maxSeq: slot.maxSeq, maxTs: slot.maxTs, count: slot.count };
+  }
+  unreadBaselineReady = true;
+}
+
+function getConnectedAiHarnesses() {
+  if (!latestState) return [];
+  const plugins = Array.isArray(latestState.plugins) ? latestState.plugins : [];
+  const harnessChannels = new Set(["harness"]);
+  for (const p of plugins) {
+    if (!p) continue;
+    const actions = Array.isArray(p.actions) ? p.actions : [];
+    if (actions.some(a => a && (a.name === "session.spawn" || a.name === "ai.draft"))) {
+      if (p.channel_id) harnessChannels.add(p.channel_id);
+      if (p.id) harnessChannels.add(p.id);
+    }
+  }
+
+  const out = [];
+  const seenIds = new Set();
+  for (const cv of (latestState.conversations || [])) {
+    if (!cv || !cv.channel || !cv.conversation_id) continue;
+    if (!harnessChannels.has(cv.channel)) continue;
+    const id = String(cv.conversation_id);
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const title = (cv.title && String(cv.title).trim()) || id;
+    out.push({
+      id,
+      name: title,
+      channel: cv.channel,
+      conversation_id: id,
+      subtitle: channelDisplayName(cv.channel) + " · 在线",
+      avatar: isSafeAvatarDataUri(cv.avatar) ? cv.avatar : null,
+      live: true
+    });
+  }
+  for (const a of (latestState.actors || [])) {
+    if (!a || !a.actor_id || a.actor_id === "human") continue;
+    const id = String(a.actor_id);
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    out.push({
+      id,
+      name: a.display_name || id,
+      channel: "harness",
+      conversation_id: id,
+      subtitle: "已注册 AI 协作者",
+      avatar: null,
+      live: true
+    });
+  }
+  const gHarness = latestState.responder_global && latestState.responder_global.harness;
+  if (gHarness && !seenIds.has(gHarness)) {
+    seenIds.add(gHarness);
+    out.push({
+      id: gHarness,
+      name: gHarness,
+      channel: "harness",
+      conversation_id: gHarness,
+      subtitle: "全局默认 AI Harness",
+      avatar: null,
+      live: false
+    });
+  }
+  return out;
+}
+
+function resolveActorDisplayName(actorId) {
+  if (!actorId) return "";
+  const found = getConnectedAiHarnesses().find(h => h.id === actorId || h.name === actorId);
+  return found ? found.name : actorId;
+}
+
+// ---- Safe, XSS-Proof Rich Message Renderer (Zero innerHTML on untrusted text!) ----
+function appendInlineRichNodes(container, text) {
+  if (!text) return;
+  const codeParts = text.split(/(`[^`\n]+`)/g);
+  const urlRe = /(https?:\/\/[^\s<>"'`]+)/g;
+  for (const part of codeParts) {
+    if (!part) continue;
+    if (part.length >= 3 && part.startsWith("`") && part.endsWith("`")) {
+      container.appendChild(el("code", "msg-inline-code", part.slice(1, -1)));
+      continue;
+    }
+    let lastIdx = 0;
+    urlRe.lastIndex = 0;
+    let m;
+    while ((m = urlRe.exec(part)) !== null) {
+      if (m.index > lastIdx) {
+        container.appendChild(document.createTextNode(part.slice(lastIdx, m.index)));
+      }
+      let rawUrl = m[1];
+      let trailing = "";
+      while (rawUrl.length > 8 && /[.,);!?\]】）》」』]+$/.test(rawUrl)) {
+        trailing = rawUrl.slice(-1) + trailing;
+        rawUrl = rawUrl.slice(0, -1);
+      }
+      let safeHref = null;
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+          safeHref = parsed.href;
+        }
+      } catch (_) {}
+      if (safeHref) {
+        const a = document.createElement("a");
+        a.className = "msg-link";
+        a.href = safeHref;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = rawUrl;
+        container.appendChild(a);
+      } else {
+        container.appendChild(document.createTextNode(rawUrl));
+      }
+      if (trailing) {
+        container.appendChild(document.createTextNode(trailing));
+      }
+      lastIdx = m.index + m[1].length;
+    }
+    if (lastIdx < part.length) {
+      container.appendChild(document.createTextNode(part.slice(lastIdx)));
+    }
+  }
+}
+
+function renderRichMessageText(rawText) {
+  const frag = document.createDocumentFragment();
+  if (rawText === null || rawText === undefined) {
+    frag.appendChild(el("span", "bubble-text", "[仅元数据]"));
+    return frag;
+  }
+  const str = String(rawText);
+  const fenceRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
+  let lastIdx = 0;
+  let m;
+  let hasFence = false;
+
+  while ((m = fenceRe.exec(str)) !== null) {
+    hasFence = true;
+    const before = str.slice(lastIdx, m.index);
+    if (before) {
+      const span = el("span", "bubble-text");
+      appendInlineRichNodes(span, before);
+      frag.appendChild(span);
+    }
+    const lang = (m[1] || "").trim() || "code";
+    const codeBody = (m[2] || "").replace(/\n$/, "");
+    const blk = el("div", "msg-code-block");
+    const head = el("div", "msg-code-head");
+    head.appendChild(el("span", "", lang));
+    const cp = el("button", "msg-code-copy", "复制");
+    cp.type = "button";
+    cp.onclick = async (ev) => {
+      ev.stopPropagation();
+      try {
+        await copyTextSafe(codeBody);
+        cp.textContent = "已复制";
+        setTimeout(() => { cp.textContent = "复制"; }, 1400);
+      } catch (_) {
+        showToast("复制失败", true);
+      }
+    };
+    head.appendChild(cp);
+    blk.appendChild(head);
+    const pre = el("pre", "msg-code-pre", codeBody);
+    blk.appendChild(pre);
+    frag.appendChild(blk);
+    lastIdx = m.index + m[0].length;
+  }
+
+  if (!hasFence) {
+    const span = el("span", "bubble-text");
+    appendInlineRichNodes(span, str);
+    frag.appendChild(span);
+  } else if (lastIdx < str.length) {
+    const tail = str.slice(lastIdx);
+    if (tail) {
+      const span = el("span", "bubble-text");
+      appendInlineRichNodes(span, tail);
+      frag.appendChild(span);
+    }
+  }
+  return frag;
+}
+
+// ---- Real-Time Server-Sent Events (/api/events) with Exponential Backoff ----
+function scheduleSseRefresh(delayMs = 120) {
+  clearTimeout(sseRefreshTimer);
+  sseRefreshTimer = setTimeout(() => {
+    refresh(true);
+  }, delayMs);
+}
+
+function resetFallbackPollTimer() {
+  if (fallbackPollTimer) clearInterval(fallbackPollTimer);
+  const intervalMs = sseConnected ? 15000 : 4000;
+  fallbackPollTimer = setInterval(() => refresh(true), intervalMs);
+}
+
+function connectSse() {
+  if (typeof EventSource !== "function" || !TOKEN) {
+    sseConnected = false;
+    resetFallbackPollTimer();
+    return;
+  }
+  if (sseSource) {
+    try { sseSource.close(); } catch (_) {}
+    sseSource = null;
+  }
+  try {
+    const es = new EventSource("/api/events?token=" + encodeURIComponent(TOKEN));
+    sseSource = es;
+
+    es.addEventListener("connected", () => {
+      sseConnected = true;
+      sseBackoffMs = 1000;
+      resetFallbackPollTimer();
+    });
+    es.onopen = () => {
+      sseConnected = true;
+      sseBackoffMs = 1000;
+      resetFallbackPollTimer();
+    };
+    es.addEventListener("conversations_updated", () => scheduleSseRefresh(100));
+    es.addEventListener("approvals_updated", () => scheduleSseRefresh(80));
+    es.addEventListener("plugins_updated", () => scheduleSseRefresh(140));
+    es.addEventListener("goals_updated", () => scheduleSseRefresh(140));
+    es.addEventListener("sessions_updated", () => scheduleSseRefresh(100));
+    es.addEventListener("messages_updated", (ev) => {
+      let activeHit = false;
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        const convs = Array.isArray(data.conversations) ? data.conversations : [];
+        for (const c of convs) {
+          if (!c || !c.channel || !c.conversation_id) continue;
+          const isSel = currentView === "chats" && selectedChat &&
+            selectedChat.channel_id === c.channel && selectedChat.conversation_id === c.conversation_id;
+          if (isSel) {
+            activeHit = true;
+          } else {
+            const sender = String(c.sender_hash || "");
+            const isSelf = sender === "self" || sender === "human" || sender === "me";
+            const ck = chatKey(c.channel, c.conversation_id);
+            const prev = seenMsgMarkers[ck];
+            const seq = Number(c.seq) || 0;
+            const ts = Number(c.timestamp_ms) || 0;
+            if (!isSelf && unreadBaselineReady && (!prev || seq > prev.maxSeq || ts > prev.maxTs)) {
+              liveUnreadCounts[ck] = (liveUnreadCounts[ck] || 0) + 1;
+              seenMsgMarkers[ck] = {
+                maxSeq: Math.max(prev ? prev.maxSeq : 0, seq),
+                maxTs: Math.max(prev ? prev.maxTs : 0, ts),
+                count: (prev ? prev.count : 0) + 1
+              };
+            }
+          }
+        }
+      } catch (_) {}
+      renderChromeMeta();
+      if (currentView === "chats") renderSidebar();
+      if (activeHit && selectedChat) {
+        loadConversationMessages(selectedChat.channel_id, selectedChat.conversation_id, true);
+      }
+      scheduleSseRefresh(140);
+    });
+
+    es.onerror = () => {
+      sseConnected = false;
+      try { es.close(); } catch (_) {}
+      if (sseSource === es) sseSource = null;
+      resetFallbackPollTimer();
+      clearTimeout(sseReconnectTimer);
+      const wait = sseBackoffMs;
+      sseBackoffMs = Math.min(15000, Math.round(sseBackoffMs * 2));
+      sseReconnectTimer = setTimeout(connectSse, wait);
+    };
+  } catch (_) {
+    sseConnected = false;
+    resetFallbackPollTimer();
+  }
+}
+
+// ---- Global ⌘K Spotlight Command Palette ----
+function fuzzyScore(query, text) {
+  if (!query) return 1;
+  const q = query.toLowerCase();
+  const t = (text || "").toLowerCase();
+  if (!t) return 0;
+  if (t === q) return 120;
+  if (t.startsWith(q)) return 95;
+  const idx = t.indexOf(q);
+  if (idx >= 0) return Math.max(45, 80 - idx);
+  let qi = 0;
+  let score = 0;
+  let streak = 0;
+  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+    if (t[ti] === q[qi]) {
+      qi++;
+      streak++;
+      score += 4 + streak * 2;
+    } else {
+      streak = 0;
+    }
+  }
+  return qi === q.length ? score : 0;
+}
+
+function buildCommandPaletteItems(rawQuery) {
+  const q = (rawQuery || "").trim();
+  const sections = [];
+
+  // 1. Conversations
+  const chats = buildUnifiedChats();
+  const convMatches = [];
+  for (const c of chats) {
+    const hay = [c.title, c.channel_display_name, c.channel_id, c.owner_name, c.conversation_id, c.active_actor_id].filter(Boolean).join(" ");
+    const sc = fuzzyScore(q, hay);
+    if (sc > 0) {
+      const unread = effectiveUnreadFor(c.channel_id, c.conversation_id, c.unread_count);
+      convMatches.push({
+        score: sc + (unread > 0 ? 5 : 0),
+        group: "会话",
+        title: c.title || c.conversation_id,
+        subtitle: (c.channel_display_name || channelDisplayName(c.channel_id)) + (c.active_actor_id ? (" · AI: " + resolveActorDisplayName(c.active_actor_id)) : ""),
+        tag: unread > 0 ? (unread + " 未读") : (c.kind === "group" ? "群聊" : "会话"),
+        avatarArgs: [c.title || c.conversation_id, c.channel_id + ":" + c.conversation_id, c.channel_id, c.channel_display_name || channelDisplayName(c.channel_id), "sm", c.avatar],
+        run: () => {
+          closeCommandPalette();
+          currentView = "chats";
+          selectChatEntry(c.channel_id, c.conversation_id);
+          syncRailSelection();
+        }
+      });
+    }
+  }
+  convMatches.sort((a, b) => b.score - a.score);
+  if (convMatches.length > 0) {
+    sections.push({ label: "会话", items: convMatches.slice(0, q ? 8 : 5) });
+  }
+
+  // 2. Connected Local AI Harnesses
+  const harnesses = getConnectedAiHarnesses();
+  const aiMatches = [];
+  for (const h of harnesses) {
+    const sc = fuzzyScore(q, h.name + " " + h.id + " ai harness");
+    if (sc > 0) {
+      aiMatches.push({
+        score: sc,
+        group: "AI Harnesses",
+        title: h.name,
+        subtitle: selectedChat ? "在当前会话中召唤此 AI 起草回复" : h.subtitle,
+        tag: h.live ? "在线" : "配置",
+        avatarArgs: [h.name, "harness:" + h.id, h.channel, "AI", "sm", h.avatar],
+        run: () => {
+          closeCommandPalette();
+          if (currentView === "chats" && selectedChat) {
+            triggerInChatAiDraft(selectedChat.channel_id, selectedChat.conversation_id, h, "draft", "起草回复");
+          } else {
+            currentView = "chats";
+            selectChatEntry(h.channel, h.conversation_id);
+            syncRailSelection();
+          }
+        }
+      });
+    }
+  }
+  aiMatches.sort((a, b) => b.score - a.score);
+  if (aiMatches.length > 0) {
+    sections.push({ label: "AI Harnesses", items: aiMatches.slice(0, 6) });
+  }
+
+  // 3. Contacts
+  const contacts = (latestState && latestState.contacts) || [];
+  const ctMatches = [];
+  for (const ct of contacts) {
+    if (!ct || !ct.contact_id) continue;
+    const cname = ct.display_name || ct.handle || ct.contact_id;
+    const sc = fuzzyScore(q, [cname, ct.handle, ct.channel, channelDisplayName(ct.channel)].filter(Boolean).join(" "));
+    if (sc > 0) {
+      ctMatches.push({
+        score: sc,
+        group: "联系人",
+        title: cname,
+        subtitle: channelDisplayName(ct.channel) + (ct.handle ? (" · " + ct.handle) : ""),
+        tag: "联系人",
+        avatarArgs: [cname, ct.channel + ":" + ct.contact_id, ct.channel, channelDisplayName(ct.channel), "sm", isSafeAvatarDataUri(ct.avatar) ? ct.avatar : null],
+        run: () => {
+          closeCommandPalette();
+          currentView = "chats";
+          selectedChat = { channel_id: ct.channel, conversation_id: ct.contact_id, title: cname, kind: "direct" };
+          syncRailSelection();
+          renderAll();
+          loadConversationMessages(ct.channel, ct.contact_id, true);
+        }
+      });
+    }
+  }
+  ctMatches.sort((a, b) => b.score - a.score);
+  if (ctMatches.length > 0) {
+    sections.push({ label: "联系人", items: ctMatches.slice(0, q ? 6 : 3) });
+  }
+
+  // 4. Quick Actions
+  const actions = [
+    {
+      title: isDarkMode() ? "切换浅色主题" : "切换深色主题",
+      subtitle: "立即切换深色 / 浅色外观",
+      keywords: "theme dark light 切换深色 浅色 主题 外观",
+      icon: isDarkMode() ? "☀" : "☾",
+      tag: "外观",
+      run: () => {
+        closeCommandPalette();
+        const next = isDarkMode() ? "light" : "dark";
+        applyThemePref(next, true);
+        updateThemeButton();
+        renderAll();
+      }
+    },
+    {
+      title: "打开设置",
+      subtitle: "渠道连接、macOS 权限、默认 AI 接管与跨端配对",
+      keywords: "settings channels 打开设置 渠道 权限 配置",
+      icon: "⚙",
+      tag: "⌘,",
+      run: () => {
+        closeCommandPalette();
+        switchView("channels", "general");
+      }
+    },
+    {
+      title: "定位当前会话到原应用",
+      subtitle: selectedChat ? ("在原应用中高亮 " + (chatEntryFor(selectedChat.channel_id, selectedChat.conversation_id).title || selectedChat.conversation_id)) : "请先选择一个会话",
+      keywords: "locate app 定位当前会话 原应用 高亮",
+      icon: "◎",
+      tag: "定位",
+      run: () => {
+        closeCommandPalette();
+        if (!selectedChat) {
+          showToast("请先选择一个会话", true);
+          return;
+        }
+        const ent = chatEntryFor(selectedChat.channel_id, selectedChat.conversation_id);
+        locateInSourceApp({
+          channel: selectedChat.channel_id,
+          target_kind: "conversation",
+          target_id: selectedChat.conversation_id,
+          display_name: ent.title || selectedChat.conversation_id,
+          kind: ent.kind || "direct"
+        });
+      }
+    },
+    {
+      title: "刷新全部渠道",
+      subtitle: "重新拉取会话、插件状态与内存消息",
+      keywords: "refresh sync 刷新全部渠道 同步",
+      icon: "↻",
+      tag: "同步",
+      run: async () => {
+        closeCommandPalette();
+        await refresh(false);
+        if (selectedChat) {
+          loadConversationMessages(selectedChat.channel_id, selectedChat.conversation_id, true);
+        }
+        showToast("已刷新全部渠道状态");
+      }
+    },
+    {
+      title: "查看待确认发送",
+      subtitle: "审查 AI 起草的待确认回复队列",
+      keywords: "approvals 待确认 审批 发送",
+      icon: "✓",
+      tag: "审批",
+      run: () => {
+        closeCommandPalette();
+        switchView("approvals");
+      }
+    },
+    {
+      title: "手动添加会话",
+      subtitle: "按渠道与目标 ID 纳入管理",
+      keywords: "add manual 手动添加 会话",
+      icon: "+",
+      tag: "新建",
+      run: () => {
+        closeCommandPalette();
+        openManualAddModal();
+      }
+    }
+  ];
+  const actMatches = [];
+  for (const act of actions) {
+    const sc = fuzzyScore(q, act.title + " " + act.subtitle + " " + act.keywords);
+    if (sc > 0) actMatches.push(Object.assign({ score: sc, group: "快捷操作" }, act));
+  }
+  actMatches.sort((a, b) => b.score - a.score);
+  if (actMatches.length > 0) {
+    sections.push({ label: "快捷操作", items: actMatches });
+  }
+
+  return sections;
+}
+
+function openCommandPalette(initialQuery = "") {
+  cmdkState.open = true;
+  cmdkState.query = initialQuery;
+  cmdkState.selectedIdx = 0;
+  closePopover();
+  renderCommandPalette(true);
+}
+
+function closeCommandPalette() {
+  cmdkState.open = false;
+  const bd = document.getElementById("cmdkBackdrop");
+  if (bd) {
+    bd.classList.remove("show");
+    bd.replaceChildren();
+  }
+}
+
+function renderCommandPalette(focusInput = false) {
+  const bd = document.getElementById("cmdkBackdrop");
+  if (!bd || !cmdkState.open) return;
+
+  let modal = bd.querySelector(".cmdk-modal");
+  let inp = bd.querySelector(".cmdk-input");
+  let resBox = bd.querySelector(".cmdk-results");
+
+  if (!modal) {
+    bd.replaceChildren();
+    bd.classList.add("show");
+    bd.onclick = (e) => {
+      if (e.target === bd) closeCommandPalette();
+    };
+
+    modal = el("div", "cmdk-modal");
+    const inpWrap = el("div", "cmdk-input-wrap");
+    inpWrap.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+    inp = document.createElement("input");
+    inp.className = "cmdk-input";
+    inp.id = "cmdkInput";
+    inp.placeholder = "搜索会话、联系人、AI Harness 或快捷操作…";
+    inp.value = cmdkState.query;
+    inp.oninput = () => {
+      cmdkState.query = inp.value;
+      cmdkState.selectedIdx = 0;
+      renderCommandPalette(false);
+    };
+    inp.onkeydown = (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (cmdkState.items.length > 0) {
+          cmdkState.selectedIdx = (cmdkState.selectedIdx + 1) % cmdkState.items.length;
+          renderCommandPalette(false);
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (cmdkState.items.length > 0) {
+          cmdkState.selectedIdx = (cmdkState.selectedIdx - 1 + cmdkState.items.length) % cmdkState.items.length;
+          renderCommandPalette(false);
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const chosen = cmdkState.items[cmdkState.selectedIdx];
+        if (chosen && typeof chosen.run === "function") chosen.run();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeCommandPalette();
+      }
+    };
+    inpWrap.appendChild(inp);
+    inpWrap.appendChild(el("span", "kbd-cap", "Esc"));
+    modal.appendChild(inpWrap);
+
+    resBox = el("div", "cmdk-results");
+    modal.appendChild(resBox);
+
+    const foot = el("div", "cmdk-foot");
+    foot.appendChild(el("span", "", "↑ ↓ 选择 · Enter 执行 · Esc 关闭"));
+    foot.appendChild(el("span", "", "零落盘 · 仅本地内存搜索"));
+    modal.appendChild(foot);
+    bd.appendChild(modal);
+  }
+
+  const sections = buildCommandPaletteItems(cmdkState.query);
+  const flat = [];
+  resBox.replaceChildren();
+
+  for (const sec of sections) {
+    resBox.appendChild(el("div", "cmdk-group-lbl", sec.label));
+    for (const item of sec.items) {
+      const idx = flat.length;
+      flat.push(item);
+      const isAct = idx === cmdkState.selectedIdx;
+      const btn = el("button", "cmdk-item" + (isAct ? " active" : ""));
+      btn.type = "button";
+      btn.setAttribute("data-cmdk-idx", String(idx));
+      if (item.avatarArgs) {
+        const av = makeAvatar(...item.avatarArgs);
+        av.style.transform = "scale(0.86)";
+        btn.appendChild(av);
+      } else {
+        btn.appendChild(el("span", "cmdk-item-icon", item.icon || "⌘"));
+      }
+      const b = el("div", "cmdk-item-body");
+      b.appendChild(el("div", "cmdk-item-title", item.title));
+      if (item.subtitle) b.appendChild(el("div", "cmdk-item-sub", item.subtitle));
+      btn.appendChild(b);
+      if (item.tag) btn.appendChild(el("span", "cmdk-item-tag", item.tag));
+      btn.onmouseenter = () => {
+        if (cmdkState.selectedIdx !== idx) {
+          cmdkState.selectedIdx = idx;
+          for (const n of resBox.querySelectorAll(".cmdk-item")) {
+            n.classList.toggle("active", n.getAttribute("data-cmdk-idx") === String(idx));
+          }
+        }
+      };
+      btn.onclick = () => item.run();
+      resBox.appendChild(btn);
+    }
+  }
+  cmdkState.items = flat;
+
+  if (flat.length === 0) {
+    const empty = el("div", "empty-state");
+    empty.style.padding = "28px 16px";
+    empty.appendChild(el("p", "", "未找到匹配「" + cmdkState.query + "」的会话、AI 或快捷操作"));
+    resBox.appendChild(empty);
+  } else {
+    if (cmdkState.selectedIdx >= flat.length) cmdkState.selectedIdx = 0;
+    const actNode = resBox.querySelector('.cmdk-item[data-cmdk-idx="' + cmdkState.selectedIdx + '"]');
+    if (actNode && typeof actNode.scrollIntoView === "function") {
+      try { actNode.scrollIntoView({ block: "nearest" }); } catch (_) {}
+    }
+  }
+
+  if (focusInput && inp) {
+    inp.focus();
+    try { inp.select(); } catch (_) {}
+  }
+}
+
+// ---- In-Chat @AI Copilot Draft Trigger (strictly RAM-only) ----
+async function triggerInChatAiDraft(chId, convId, harness, mode = "draft", instruction = "起草回复", focusMsg = null) {
+  const ck = chatKey(chId, convId);
+  const entry = chatEntryFor(chId, convId);
+  const cached = historyCache[ck];
+  const ringMsgs = (latestState && latestState.messages || []).filter(m =>
+    m.envelope && m.envelope.source === chId && m.envelope.conversation_id === convId
+  );
+  const rawMsgs = (cached && cached.length > 0 ? cached : ringMsgs).slice(-12);
+  const ctx = [];
+  for (const m of rawMsgs) {
+    if (m && typeof m.text === "string" && m.text.trim()) {
+      ctx.push({
+        sender: (m.envelope && m.envelope.sender_hash) || "对方",
+        text: m.text,
+        timestamp_ms: m.envelope && m.envelope.timestamp_ms
+      });
+    }
+  }
+  if (focusMsg && focusMsg.text) {
+    ctx.push({
+      sender: focusMsg.sender || "对方",
+      text: focusMsg.text,
+      timestamp_ms: focusMsg.timestamp_ms
+    });
+  }
+
+  const harnessId = harness ? harness.id : "";
+  const harnessName = harness ? harness.name : "本地 AI";
+  const harnessCh = harness ? harness.channel : "harness";
+
+  aiDraftByChat[ck] = {
+    loading: true,
+    harness_id: harnessId,
+    harness_name: harnessName,
+    harness_channel: harnessCh,
+    mode,
+    instruction,
+    draft: "",
+    status: "loading",
+    note: mode === "handoff" ? ("正在移交给 " + harnessName + "…") : ("正在请 " + harnessName + " 在内存中整理…")
+  };
+  atAiState.open = false;
+  renderMain();
+
+  try {
+    const resp = await api("/api/ai/draft", "POST", {
+      channel: chId,
+      conversation_id: convId,
+      title: entry && entry.title,
+      kind: entry && entry.kind,
+      harness_id: harnessId || undefined,
+      harness_channel: harnessCh || undefined,
+      instruction,
+      mode,
+      context_messages: ctx
+    });
+    if (!aiDraftByChat[ck]) return; // User cancelled while loading
+    aiDraftByChat[ck] = {
+      loading: false,
+      harness_id: resp.harness_id || harnessId,
+      harness_name: resp.harness_name || harnessName,
+      harness_channel: harnessCh,
+      mode: resp.mode || mode,
+      instruction,
+      draft: resp.draft || "",
+      status: resp.status || "ready",
+      note: resp.note || ""
+    };
+    if (resp.status === "handed_off") {
+      showToast(resp.note || ("已移交给 " + (resp.harness_name || harnessName)));
+      await refresh(false);
+    } else {
+      renderMain();
+    }
+  } catch (e) {
+    if (!aiDraftByChat[ck]) return;
+    aiDraftByChat[ck] = {
+      loading: false,
+      harness_id: harnessId,
+      harness_name: harnessName,
+      harness_channel: harnessCh,
+      mode,
+      instruction,
+      draft: "",
+      status: "error",
+      note: "调用本地 AI 协作失败：" + e.message
+    };
+    renderMain();
+  }
+}
 
 function emptyStateScaffold() {
   return {
@@ -2796,26 +4477,6 @@ async function locateInSourceApp({ channel, target_kind = "conversation", target
   }
 }
 
-function attachLocateToAvatar(avWrap, target) {
-  avWrap.classList.add("locatable");
-  avWrap.setAttribute("data-locate-avatar", "1");
-  avWrap.setAttribute("role", "button");
-  avWrap.tabIndex = 0;
-  avWrap.title = "在原应用中定位并高亮";
-  avWrap.onclick = (ev) => {
-    ev.stopPropagation();
-    locateInSourceApp(target);
-  };
-  avWrap.onkeydown = (ev) => {
-    if (ev.key === "Enter" || ev.key === " ") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      locateInSourceApp(target);
-    }
-  };
-  return avWrap;
-}
-
 function makeRowLocateButton(target) {
   const btn = el("button", "row-ghost-btn");
   btn.type = "button";
@@ -3093,8 +4754,13 @@ async function loadConversationMessages(channelId, convId, silent = true) {
 
 function selectChatEntry(channelId, convId) {
   selectedChat = { channel_id: channelId, conversation_id: convId };
+  clearUnreadFor(channelId, convId);
+  unseenActiveCount = 0;
+  forceScrollBottomNext = true;
+  atAiState.open = false;
   closePopover();
   syncInspectorShellClass();
+  renderChromeMeta();
   renderSidebar();
   renderMain();
   renderInspector();
@@ -3262,25 +4928,201 @@ function buildPolicySegmented(currentPolicy, onChange, small = false) {
   return wrap;
 }
 
+const APPLE_CHEVRON_SVG = '<svg class="apple-dd-chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5L9 4.5"/></svg>';
+const APPLE_CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.2 8.4 6.6 11.8 13 4.6"/></svg>';
+
+let activeAppleMenu = null; // { trigger, options, value, focusIdx, onSelect }
+
+function closeAppleDropdown(restoreFocus = false) {
+  const portal = document.getElementById("appleMenuPortal");
+  if (portal) {
+    portal.classList.remove("show");
+    portal.replaceChildren();
+  }
+  if (activeAppleMenu) {
+    const trig = activeAppleMenu.trigger;
+    if (trig) {
+      trig.classList.remove("open");
+      trig.setAttribute("aria-expanded", "false");
+      if (restoreFocus) {
+        try { trig.focus(); } catch (_) {}
+      }
+    }
+    activeAppleMenu = null;
+  }
+}
+
+function openAppleDropdown(trigger, options, currentValue, onSelect) {
+  const portal = document.getElementById("appleMenuPortal");
+  if (!portal) return;
+  if (activeAppleMenu && activeAppleMenu.trigger === trigger) {
+    closeAppleDropdown(false);
+    return;
+  }
+  closeAppleDropdown(false);
+
+  const selectedIdx = Math.max(0, options.findIndex(o => o.value === currentValue));
+  activeAppleMenu = {
+    trigger,
+    options,
+    value: currentValue,
+    focusIdx: selectedIdx,
+    onSelect
+  };
+
+  trigger.classList.add("open");
+  trigger.setAttribute("aria-expanded", "true");
+
+  const renderMenuItems = () => {
+    portal.replaceChildren();
+    options.forEach((opt, idx) => {
+      const isSel = opt.value === currentValue;
+      const isFoc = activeAppleMenu && idx === activeAppleMenu.focusIdx;
+      const item = el("button", "apple-menu-item" + (isSel ? " selected" : "") + (isFoc ? " focused" : ""));
+      item.type = "button";
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", isSel ? "true" : "false");
+      item.setAttribute("data-menu-idx", String(idx));
+
+      if (opt.dotColor) {
+        const dot = el("span", "apple-dd-dot");
+        dot.style.background = opt.dotColor;
+        item.appendChild(dot);
+      }
+      item.appendChild(el("span", "apple-menu-item-label", opt.label));
+      if (typeof opt.count === "number") {
+        item.appendChild(el("span", "apple-menu-item-count", String(opt.count)));
+      }
+      const chk = el("span", "apple-menu-check");
+      chk.innerHTML = APPLE_CHECK_SVG;
+      item.appendChild(chk);
+
+      item.onmouseenter = () => {
+        if (!activeAppleMenu) return;
+        activeAppleMenu.focusIdx = idx;
+        for (const n of portal.querySelectorAll(".apple-menu-item")) {
+          n.classList.toggle("focused", n.getAttribute("data-menu-idx") === String(idx));
+        }
+      };
+      item.onclick = (ev) => {
+        ev.stopPropagation();
+        const chosen = opt.value;
+        closeAppleDropdown(true);
+        if (typeof onSelect === "function") onSelect(chosen, opt);
+      };
+      portal.appendChild(item);
+    });
+  };
+  renderMenuItems();
+
+  // Position cleanly in viewport portal so it NEVER clips inside overflow-hidden containers
+  const rect = trigger.getBoundingClientRect();
+  const minW = Math.max(Math.round(rect.width), 172);
+  portal.style.minWidth = minW + "px";
+  portal.style.left = "0px";
+  portal.style.top = "0px";
+  portal.classList.add("show");
+
+  const mRect = portal.getBoundingClientRect();
+  const margin = 8;
+  let left = rect.left;
+  if (left + mRect.width > window.innerWidth - margin) {
+    left = Math.max(margin, rect.right - mRect.width);
+  }
+  if (left < margin) left = margin;
+
+  let top = rect.bottom + 6;
+  let origin = "top center";
+  if (top + mRect.height > window.innerHeight - margin && rect.top - mRect.height - 6 >= margin) {
+    top = rect.top - mRect.height - 6;
+    origin = "bottom center";
+  } else if (top + mRect.height > window.innerHeight - margin) {
+    top = Math.max(margin, window.innerHeight - mRect.height - margin);
+  }
+  portal.style.left = Math.round(left) + "px";
+  portal.style.top = Math.round(top) + "px";
+  portal.style.transformOrigin = origin;
+
+  activeAppleMenu.renderMenuItems = renderMenuItems;
+}
+
+function buildAppleDropdown({ options = [], value = "", variant = "field", title = "", ariaLabel = "", activeWhenNonEmpty = false, onChange = null }) {
+  let currentVal = value;
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.setAttribute("data-apple-dropdown", "1");
+  trigger.setAttribute("aria-controls", "appleMenuPortal");
+  trigger.setAttribute("aria-expanded", "false");
+  if (title) trigger.title = title;
+  if (ariaLabel || title) trigger.setAttribute("aria-label", ariaLabel || title);
+
+  const mainSpan = el("span", "apple-dd-main");
+  const dotSpan = el("span", "apple-dd-dot");
+  const lblSpan = el("span", "apple-dd-label");
+  mainSpan.appendChild(dotSpan);
+  mainSpan.appendChild(lblSpan);
+  trigger.appendChild(mainSpan);
+
+  const chevWrap = document.createElement("span");
+  chevWrap.style.display = "inline-flex";
+  chevWrap.innerHTML = APPLE_CHEVRON_SVG;
+  trigger.appendChild(chevWrap);
+
+  const syncVisual = () => {
+    const curOpt = options.find(o => o.value === currentVal) || options[0] || { value: currentVal, label: String(currentVal || "") };
+    lblSpan.textContent = curOpt.label;
+    if (curOpt.dotColor) {
+      dotSpan.style.display = "inline-block";
+      dotSpan.style.background = curOpt.dotColor;
+    } else {
+      dotSpan.style.display = "none";
+    }
+    const isAct = activeWhenNonEmpty && !!currentVal;
+    trigger.className = "apple-dd-trigger " + variant + (isAct ? " active" : "") +
+      (activeAppleMenu && activeAppleMenu.trigger === trigger ? " open" : "");
+  };
+  syncVisual();
+
+  trigger.onclick = (ev) => {
+    ev.stopPropagation();
+    openAppleDropdown(trigger, options, currentVal, (nextVal) => {
+      if (nextVal === currentVal) return;
+      currentVal = nextVal;
+      syncVisual();
+      if (typeof onChange === "function") onChange(nextVal);
+    });
+  };
+  trigger.onkeydown = (e) => {
+    if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+      if (!activeAppleMenu || activeAppleMenu.trigger !== trigger) {
+        e.preventDefault();
+        trigger.click();
+      }
+    }
+  };
+
+  Object.defineProperty(trigger, "value", {
+    get: () => currentVal,
+    set: (v) => {
+      currentVal = v;
+      syncVisual();
+    }
+  });
+  return trigger;
+}
+
+window.addEventListener("resize", () => closeAppleDropdown(false));
+
 function buildHarnessField(initialHarness, onChange) {
   const wrap = el("div", "");
   wrap.style.minWidth = "0";
   wrap.style.width = "100%";
-  const sel = el("select", "sel");
   const isCustom = !!initialHarness && !KNOWN_HARNESSES.includes(initialHarness);
-  const optEmpty = el("option", "", "未指定");
-  optEmpty.value = "";
-  sel.appendChild(optEmpty);
+  const options = [{ value: "", label: "未指定" }];
   for (const h of KNOWN_HARNESSES) {
-    const o = el("option", "", h);
-    o.value = h;
-    if (!isCustom && initialHarness === h) o.selected = true;
-    sel.appendChild(o);
+    options.push({ value: h, label: h });
   }
-  const optCustom = el("option", "", "自定义...");
-  optCustom.value = "__custom__";
-  if (isCustom) optCustom.selected = true;
-  sel.appendChild(optCustom);
+  options.push({ value: "__custom__", label: "自定义..." });
 
   const customInp = el("input", "inp");
   customInp.placeholder = "输入自定义 Harness 名称";
@@ -3288,15 +5130,22 @@ function buildHarnessField(initialHarness, onChange) {
   customInp.style.marginTop = "6px";
   customInp.style.display = isCustom ? "block" : "none";
 
-  sel.onchange = () => {
-    if (sel.value === "__custom__") {
-      customInp.style.display = "block";
-      onChange(customInp.value.trim());
-    } else {
-      customInp.style.display = "none";
-      onChange(sel.value);
+  const sel = buildAppleDropdown({
+    options,
+    value: isCustom ? "__custom__" : (initialHarness || ""),
+    variant: "field",
+    title: "选择 AI Harness",
+    onChange: (nextVal) => {
+      if (nextVal === "__custom__") {
+        customInp.style.display = "block";
+        customInp.focus();
+        onChange(customInp.value.trim());
+      } else {
+        customInp.style.display = "none";
+        onChange(nextVal);
+      }
     }
-  };
+  });
   customInp.oninput = () => onChange(customInp.value.trim());
 
   wrap.appendChild(sel);
@@ -3522,6 +5371,7 @@ function syncInspectorShellClass() {
 }
 
 function closePopover() {
+  closeAppleDropdown(false);
   const pop = document.getElementById("actionPopover");
   pop.classList.remove("show", "left-anchor");
   pop.replaceChildren();
@@ -3536,6 +5386,7 @@ function openPopover(builderFn, leftAnchor = false) {
 }
 
 function closeModal() {
+  closeAppleDropdown(false);
   const bd = document.getElementById("modalBackdrop");
   bd.classList.remove("show");
   bd.replaceChildren();
@@ -3565,10 +5416,16 @@ function openManualAddModal() {
   cvInp.placeholder = "好友或群组 ID";
   const tInp = el("input", "inp");
   tInp.placeholder = "显示名称";
-  const kSel = el("select", "sel");
-  for (const [k, l] of [["direct", "私聊"], ["group", "群聊"], ["channel", "频道"]]) {
-    const o = el("option", "", l); o.value = k; kSel.appendChild(o);
-  }
+  const kSel = buildAppleDropdown({
+    options: [
+      { value: "direct", label: "私聊" },
+      { value: "group", label: "群聊" },
+      { value: "channel", label: "频道" }
+    ],
+    value: "direct",
+    variant: "field",
+    title: "会话类型"
+  });
   const oInp = el("input", "inp");
   oInp.placeholder = "群主（可选）";
   const gInp = el("input", "inp");
@@ -3680,23 +5537,53 @@ document.getElementById("sbSearch").oninput = (e) => {
   renderSidebar();
 };
 
+const cmdkHintBtn = document.getElementById("cmdkTriggerHint");
+if (cmdkHintBtn) {
+  cmdkHintBtn.onclick = () => openCommandPalette("");
+}
+
 document.addEventListener("keydown", (e) => {
+  if (activeAppleMenu) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      activeAppleMenu.focusIdx = (activeAppleMenu.focusIdx + 1) % activeAppleMenu.options.length;
+      if (activeAppleMenu.renderMenuItems) activeAppleMenu.renderMenuItems();
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      activeAppleMenu.focusIdx = (activeAppleMenu.focusIdx - 1 + activeAppleMenu.options.length) % activeAppleMenu.options.length;
+      if (activeAppleMenu.renderMenuItems) activeAppleMenu.renderMenuItems();
+      return;
+    }
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      const chosen = activeAppleMenu.options[activeAppleMenu.focusIdx];
+      const cb = activeAppleMenu.onSelect;
+      closeAppleDropdown(true);
+      if (chosen && typeof cb === "function") cb(chosen.value, chosen);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeAppleDropdown(true);
+      return;
+    }
+  }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
     const k = (e.key || "").toLowerCase();
     if (k === "k") {
       e.preventDefault();
-      if (currentView !== "chats" && currentView !== "directory") {
-        switchView("chats");
-      }
-      const inp = document.getElementById("sbSearch");
-      if (inp) {
-        inp.focus();
-        try { inp.select(); } catch (_) {}
+      if (cmdkState.open) {
+        closeCommandPalette();
+      } else {
+        openCommandPalette("");
       }
       return;
     }
     if (k === ",") {
       e.preventDefault();
+      closeCommandPalette();
       switchView("channels");
       return;
     }
@@ -3704,7 +5591,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     const bd = document.getElementById("modalBackdrop");
     const pop = document.getElementById("actionPopover");
-    if (bd && bd.classList.contains("show")) {
+    if (cmdkState.open) {
+      closeCommandPalette();
+    } else if (atAiState.open) {
+      atAiState.open = false;
+      renderMain();
+    } else if (bd && bd.classList.contains("show")) {
       closeModal();
     } else if (pop && pop.classList.contains("show")) {
       closePopover();
@@ -3715,6 +5607,23 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.addEventListener("click", (e) => {
+  const menuPortal = document.getElementById("appleMenuPortal");
+  if (activeAppleMenu && menuPortal && menuPortal.classList.contains("show")) {
+    if (!menuPortal.contains(e.target) && (!activeAppleMenu.trigger || !activeAppleMenu.trigger.contains(e.target))) {
+      closeAppleDropdown(false);
+    }
+  }
+  const atPop = document.getElementById("atAiPopover");
+  if (atPop && atPop.classList.contains("show")) {
+    const atBtn = document.getElementById("composerAtAiBtn");
+    const ta = document.getElementById("chatComposerInput");
+    if (!atPop.contains(e.target) && (!atBtn || !atBtn.contains(e.target)) && (!ta || !ta.contains(e.target))) {
+      atAiState.open = false;
+      atAiState.startPos = -1;
+      atPop.classList.remove("show");
+      if (atBtn) atBtn.classList.remove("active");
+    }
+  }
   const pop = document.getElementById("actionPopover");
   if (!pop.classList.contains("show")) return;
   if (pop.contains(e.target)) return;
@@ -3890,8 +5799,16 @@ function renderChromeMeta() {
   if (!latestState) return;
   const pendingApr = (latestState.approvals || []).filter(a => a.meta.state === "pending").length;
   const bApr = document.getElementById("badgeApprovals");
-  bApr.textContent = String(pendingApr);
-  bApr.classList.toggle("show", pendingApr > 0);
+  if (bApr) {
+    bApr.textContent = pendingApr > 99 ? "99+" : String(pendingApr);
+    bApr.classList.toggle("show", pendingApr > 0);
+  }
+  const unreadTotal = totalChatsUnreadCount();
+  const bChats = document.getElementById("badgeChatsUnread");
+  if (bChats) {
+    bChats.textContent = unreadTotal > 99 ? "99+" : String(unreadTotal);
+    bChats.classList.toggle("show", unreadTotal > 0);
+  }
   const permDot = document.getElementById("dotSettingsPerm");
   if (permDot) {
     permDot.classList.toggle("show", hasMissingMacPermissions());
@@ -3910,7 +5827,25 @@ function renderSidebar() {
   headActs.replaceChildren();
   filters.replaceChildren();
   list.replaceChildren();
-  if (!latestState) return;
+  if (!latestState) {
+    // Crisp shimmer skeleton rows during initial load (never raw "Loading...")
+    for (let i = 0; i < 6; i++) {
+      const skRow = el("div", "skeleton-row");
+      skRow.appendChild(el("div", "skel-block skeleton-av"));
+      const lines = el("div", "skeleton-lines");
+      const l1 = el("div", "skel-block");
+      l1.style.height = "12px";
+      l1.style.width = (52 + (i % 3) * 14) + "%";
+      const l2 = el("div", "skel-block");
+      l2.style.height = "10px";
+      l2.style.width = (68 + ((i + 1) % 3) * 10) + "%";
+      lines.appendChild(l1);
+      lines.appendChild(l2);
+      skRow.appendChild(lines);
+      list.appendChild(skRow);
+    }
+    return;
+  }
 
   if (currentView === "chats") {
     titleNode.textContent = "Chats";
@@ -3958,23 +5893,32 @@ function renderSidebar() {
     filters.appendChild(pGrp);
 
     const chMap = new Map();
-    for (const r of unifiedChats) chMap.set(r.channel_id, r.channel_display_name || channelDisplayName(r.channel_id));
+    const chCounts = new Map();
+    for (const r of unifiedChats) {
+      chMap.set(r.channel_id, r.channel_display_name || channelDisplayName(r.channel_id));
+      chCounts.set(r.channel_id, (chCounts.get(r.channel_id) || 0) + 1);
+    }
     if (chMap.size > 0) {
-      const wrap = el("div", "ch-select-wrap");
-      const sel = el("select", "ch-select" + (rosterFilter.channel ? " active" : ""));
-      sel.title = "按渠道筛选";
-      const optAll = el("option", "", "全渠道");
-      optAll.value = "";
-      sel.appendChild(optAll);
+      const chOpts = [{ value: "", label: "全渠道", count: unifiedChats.length }];
       for (const [cid, cname] of chMap.entries()) {
-        const opt = el("option", "", cname);
-        opt.value = cid;
-        if (rosterFilter.channel === cid) opt.selected = true;
-        sel.appendChild(opt);
+        const micro = resolveChannelMicro(cid, cname);
+        chOpts.push({
+          value: cid,
+          label: cname,
+          dotColor: micro && micro.bg ? micro.bg : "var(--accent)",
+          count: chCounts.get(cid) || 0
+        });
       }
-      sel.onchange = () => { rosterFilter.channel = sel.value; renderSidebar(); };
-      wrap.appendChild(sel);
-      filters.appendChild(wrap);
+      const chDd = buildAppleDropdown({
+        options: chOpts,
+        value: rosterFilter.channel || "",
+        variant: "pill",
+        title: "按渠道筛选",
+        ariaLabel: "按渠道筛选",
+        activeWhenNonEmpty: true,
+        onChange: (val) => { rosterFilter.channel = val; renderSidebar(); }
+      });
+      filters.appendChild(chDd);
     }
 
     const q = searchText.trim().toLowerCase();
@@ -4019,16 +5963,9 @@ function renderSidebar() {
       const row = el("div", "chat-row" + (isSel ? " selected" : ""));
       row.setAttribute("data-chat-row", entry.channel_id + ":" + entry.conversation_id);
       row.setAttribute("data-in-roster", entry.in_roster ? "true" : "false");
-      row.appendChild(attachLocateToAvatar(
-        makeAvatar(entry.title || entry.conversation_id, entry.channel_id + ":" + entry.conversation_id, entry.channel_id, chName, "", entry.avatar),
-        {
-          channel: entry.channel_id,
-          target_kind: "conversation",
-          target_id: entry.conversation_id,
-          display_name: entry.title || entry.conversation_id,
-          kind: entry.kind || "direct"
-        }
-      ));
+      row.appendChild(
+        makeAvatar(entry.title || entry.conversation_id, entry.channel_id + ":" + entry.conversation_id, entry.channel_id, chName, "", entry.avatar)
+      );
 
       const body = el("div", "chat-body");
       const line1 = el("div", "chat-line1");
@@ -4040,9 +5977,12 @@ function renderSidebar() {
       const line2 = el("div", "chat-line2");
       line2.appendChild(renderRowSubtitle(entry));
       const pendCount = pendingApprovalsCountFor(entry.channel_id, entry.conversation_id);
-      const badgeNum = pendCount > 0 ? pendCount : (entry.unread_count || 0);
+      const effUnread = isSel ? 0 : effectiveUnreadFor(entry.channel_id, entry.conversation_id, entry.unread_count);
+      const badgeNum = pendCount > 0 ? pendCount : effUnread;
       if (badgeNum > 0) {
-        line2.appendChild(el("span", "unread-dot", String(badgeNum)));
+        const dot = el("span", "unread-dot", badgeNum > 99 ? "99+" : String(badgeNum));
+        dot.title = pendCount > 0 ? (pendCount + " 条待确认回复") : (effUnread + " 条未读消息");
+        line2.appendChild(dot);
       }
       body.appendChild(line2);
       row.appendChild(body);
@@ -4104,19 +6044,27 @@ function renderSidebar() {
 
     const channels = latestState.channels || [];
     if (channels.length > 1) {
-      const wrap = el("div", "ch-select-wrap");
-      wrap.style.marginLeft = "4px";
-      const sel = el("select", "ch-select" + (directoryChannelFilter ? " active" : ""));
-      const o0 = el("option", "", "全渠道"); o0.value = ""; sel.appendChild(o0);
+      const chOpts = [{ value: "", label: "全渠道" }];
       for (const ch of channels) {
-        const o = el("option", "", ch.display_name || ch.channel_id);
-        o.value = ch.channel_id;
-        if (directoryChannelFilter === ch.channel_id) o.selected = true;
-        sel.appendChild(o);
+        const cname = ch.display_name || ch.channel_id;
+        const micro = resolveChannelMicro(ch.channel_id, cname);
+        chOpts.push({
+          value: ch.channel_id,
+          label: cname,
+          dotColor: micro && micro.bg ? micro.bg : "var(--accent)"
+        });
       }
-      sel.onchange = () => { directoryChannelFilter = sel.value; renderSidebar(); };
-      wrap.appendChild(sel);
-      filters.appendChild(wrap);
+      const chDd = buildAppleDropdown({
+        options: chOpts,
+        value: directoryChannelFilter || "",
+        variant: "pill",
+        title: "按渠道筛选",
+        ariaLabel: "按渠道筛选",
+        activeWhenNonEmpty: true,
+        onChange: (val) => { directoryChannelFilter = val; renderSidebar(); }
+      });
+      chDd.style.marginLeft = "4px";
+      filters.appendChild(chDd);
     }
 
     const allItems = buildDirectoryItems();
@@ -4395,9 +6343,33 @@ function renderMain() {
   const prevSelStart = hadComposerFocus ? prevTa.selectionStart : null;
   const prevSelEnd = hadComposerFocus ? prevTa.selectionEnd : null;
 
+  const prevCanvas = document.getElementById("chatCanvas");
+  if (prevCanvas && selectedChat) {
+    const ck = chatKey(selectedChat.channel_id, selectedChat.conversation_id);
+    const distFromBottom = prevCanvas.scrollHeight - prevCanvas.scrollTop - prevCanvas.clientHeight;
+    chatScrollState = {
+      key: ck,
+      scrollTop: prevCanvas.scrollTop,
+      nearBottom: distFromBottom <= 72,
+      msgCount: Number(prevCanvas.getAttribute("data-msg-count")) || 0
+    };
+  }
+
   const root = document.getElementById("mainContent");
   root.replaceChildren();
-  if (!latestState) return;
+  if (!latestState) {
+    const stage = el("div", "chat-stage");
+    const sk = el("div", "skeleton-chat");
+    sk.style.padding = "32px 28px";
+    for (const [w, out] of [["42%", false], ["58%", true], ["36%", false], ["48%", true]]) {
+      const b = el("div", "skel-block skeleton-bub" + (out ? " out" : ""));
+      b.style.width = w;
+      sk.appendChild(b);
+    }
+    stage.appendChild(sk);
+    root.appendChild(stage);
+    return;
+  }
 
   if (currentView === "chats") {
     renderChatPane(root, hadComposerFocus, prevSelStart, prevSelEnd);
@@ -4412,6 +6384,107 @@ function renderMain() {
   }
 }
 
+function renderAtAiPopoverInto(pop, chId, convId, ta) {
+  pop.replaceChildren();
+  pop.classList.toggle("show", !!atAiState.open);
+  if (!atAiState.open) return;
+
+  const harnesses = getConnectedAiHarnesses();
+  const q = (atAiState.query || "").trim().toLowerCase();
+  const matched = harnesses.filter(h => {
+    if (!q) return true;
+    return (h.name + " " + h.id + " " + h.subtitle).toLowerCase().includes(q);
+  });
+  if (atAiState.selectedIdx >= matched.length) atAiState.selectedIdx = 0;
+
+  const head = el("div", "at-ai-head");
+  head.appendChild(el("span", "", "@AI 本地协作者（仅内存上下文）"));
+  const closeBtn = el("button", "btn ghost sm", "✕");
+  closeBtn.type = "button";
+  closeBtn.style.height = "22px";
+  closeBtn.style.padding = "0 6px";
+  closeBtn.onclick = () => {
+    atAiState.open = false;
+    pop.classList.remove("show");
+  };
+  head.appendChild(closeBtn);
+  pop.appendChild(head);
+
+  const intents = el("div", "at-ai-intents");
+  for (const [mode, label] of [
+    ["draft", "起草回复"],
+    ["summarize", "总结会话"],
+    ["handoff", "移交此 AI 接管"]
+  ]) {
+    const chip = el("button", "fpill" + (atAiState.intent === mode ? " active" : ""), label);
+    chip.type = "button";
+    chip.setAttribute("data-ai-intent", mode);
+    chip.onclick = (ev) => {
+      ev.stopPropagation();
+      atAiState.intent = mode;
+      renderAtAiPopoverInto(pop, chId, convId, ta);
+    };
+    intents.appendChild(chip);
+  }
+  pop.appendChild(intents);
+
+  const list = el("div", "at-ai-list");
+  if (matched.length === 0) {
+    const empty = el("div", "muted", harnesses.length === 0
+      ? "暂无在线本地 AI Harness（启用 AI Harness 插件后自动发现）"
+      : "未找到匹配的本地 AI Harness");
+    empty.style.padding = "10px 6px";
+    empty.style.fontSize = "12px";
+    list.appendChild(empty);
+  } else {
+    matched.forEach((h, idx) => {
+      const item = el("button", "at-ai-item" + (idx === atAiState.selectedIdx ? " active" : ""));
+      item.type = "button";
+      item.setAttribute("data-at-ai-idx", String(idx));
+      const av = makeAvatar(h.name, "harness:" + h.id, h.channel, "AI", "sm", h.avatar);
+      av.style.transform = "scale(0.86)";
+      item.appendChild(av);
+
+      const meta = el("div", "at-ai-item-meta");
+      meta.appendChild(el("div", "at-ai-item-name", h.name));
+      meta.appendChild(el("div", "at-ai-item-sub", h.subtitle));
+      item.appendChild(meta);
+
+      const dot = el("span", "status-dot " + (h.live ? "ok" : "warn"));
+      item.appendChild(dot);
+
+      item.onmouseenter = () => {
+        atAiState.selectedIdx = idx;
+        for (const b of list.querySelectorAll(".at-ai-item")) {
+          b.classList.toggle("active", b.getAttribute("data-at-ai-idx") === String(idx));
+        }
+      };
+      item.onclick = (ev) => {
+        ev.stopPropagation();
+        const ck = chatKey(chId, convId);
+        let customInst = "";
+        if (ta && atAiState.startPos >= 0) {
+          const val = ta.value || "";
+          const before = val.slice(0, atAiState.startPos);
+          const after = val.slice(ta.selectionStart != null ? ta.selectionStart : val.length);
+          const remaining = (before + after).trim();
+          ta.value = remaining;
+          draftCache[ck] = remaining;
+          customInst = remaining;
+        }
+        atAiState.open = false;
+        atAiState.startPos = -1;
+        const intentLabel = atAiState.intent === "summarize"
+          ? "总结会话"
+          : (atAiState.intent === "handoff" ? "移交此 AI 接管" : (customInst || "起草回复"));
+        triggerInChatAiDraft(chId, convId, h, atAiState.intent, intentLabel);
+      };
+      list.appendChild(item);
+    });
+  }
+  pop.appendChild(list);
+}
+
 function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = null) {
   if (!selectedChat) {
     const stage = el("div", "chat-stage");
@@ -4420,7 +6493,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
     ico.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>';
     emp.appendChild(ico);
     emp.appendChild(el("h3", "", "选择一个会话"));
-    emp.appendChild(el("p", "", "从左侧选择任意会话开始交流。消息仅驻留内存，所有 AI 起草回复均需你确认后才会发送。"));
+    emp.appendChild(el("p", "", "从左侧选择任意会话开始交流，或按 ⌘K 瞬间跳转。消息仅驻留内存，所有 AI 起草回复均需你确认后才会发送。"));
     stage.appendChild(emp);
     root.appendChild(stage);
     return;
@@ -4439,16 +6512,9 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   // 1. Unified 52px Translucent Frosted Header
   const hdr = el("div", "pane-header");
   const left = el("div", "hdr-left");
-  left.appendChild(attachLocateToAvatar(
-    makeAvatar(title, chId + ":" + convId, chId, chName, "hdr", entry && entry.avatar),
-    {
-      channel: chId,
-      target_kind: "conversation",
-      target_id: convId,
-      display_name: title,
-      kind: (entry && entry.kind) || "direct"
-    }
-  ));
+  left.appendChild(
+    makeAvatar(title, chId + ":" + convId, chId, chName, "hdr", entry && entry.avatar)
+  );
 
   const meta = el("div", "hdr-meta");
   meta.appendChild(el("div", "hdr-name", title));
@@ -4461,6 +6527,38 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   hdr.appendChild(left);
 
   const acts = el("div", "hdr-actions");
+
+  // Subtle clean AI Takeover Status Capsule in Chat Header (1-click switch / pause)
+  if (activeActor) {
+    const pill = el("button", "takeover-pill");
+    pill.type = "button";
+    pill.setAttribute("data-pop-trigger", "1");
+    pill.setAttribute("data-takeover-pill", "1");
+    pill.title = "点击切换 AI 或暂停接管";
+    pill.appendChild(el("span", "takeover-pill-dot"));
+    pill.appendChild(el("span", "takeover-pill-label", "AI 接管 · " + resolveActorDisplayName(activeActor)));
+    pill.appendChild(el("span", "takeover-pill-act", "切换 / 暂停"));
+    pill.onclick = () => {
+      if (sess) openHandoffPopover(sess, title);
+      else openTakeoverPopover(chId, convId, title, entry);
+    };
+    acts.appendChild(pill);
+  }
+
+  const locHdrBtn = el("button", "icon-btn");
+  locHdrBtn.type = "button";
+  locHdrBtn.setAttribute("data-locate-btn", "1");
+  locHdrBtn.title = "在原应用中定位并高亮";
+  locHdrBtn.setAttribute("aria-label", "在原应用中定位并高亮");
+  locHdrBtn.innerHTML = LOCATE_ICON_SVG;
+  locHdrBtn.onclick = () => locateInSourceApp({
+    channel: chId,
+    target_kind: "conversation",
+    target_id: convId,
+    display_name: title,
+    kind: (entry && entry.kind) || "direct"
+  });
+  acts.appendChild(locHdrBtn);
 
   const aiBtn = el("button", "icon-btn");
   aiBtn.setAttribute("data-pop-trigger", "1");
@@ -4490,6 +6588,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   // 2. Chat Stage
   const stage = el("div", "chat-stage");
   const canvas = el("div", "chat-canvas");
+  canvas.id = "chatCanvas";
 
   const cached = historyCache[ck];
   const ringMsgs = (latestState.messages || []).filter(m =>
@@ -4497,10 +6596,26 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   );
   const msgs = cached && cached.length > 0 ? cached : ringMsgs;
 
+  // Prune optimistic entries already reflected in server history or pending approvals
+  const pendingHere = (latestState.approvals || []).filter(a =>
+    a.meta.state === "pending" && a.meta.channel === chId && a.meta.target === convId
+  );
+  const rawOpt = optimisticMessages[ck] || [];
+  const optList = rawOpt.filter(o => {
+    if (o.status === "sent" && msgs.some(m => m && m.text === o.text && (m.envelope && (m.envelope.timestamp_ms || 0) >= o.timestamp_ms - 5000))) {
+      return false;
+    }
+    return true;
+  });
+  optimisticMessages[ck] = optList;
+
+  const totalDisplayed = msgs.length + optList.length;
+  canvas.setAttribute("data-msg-count", String(totalDisplayed));
+
   const actorIds = new Set((latestState.actors || []).map(a => a.actor_id));
   if (activeActor) actorIds.add(activeActor);
 
-  if (msgs.length === 0) {
+  if (totalDisplayed === 0) {
     const emp = el("div", "empty-state");
     emp.appendChild(el("div", "date-divider", "今天"));
     const pl = (latestState.plugins || []).find(p => p.channel_id === chId || p.id === chId);
@@ -4516,15 +6631,13 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
     );
 
     if (loadingChats.has(ck)) {
-      const card = el("div", "chat-empty-card");
-      const dots = el("div", "pulse-dots");
-      dots.appendChild(el("span", ""));
-      dots.appendChild(el("span", ""));
-      dots.appendChild(el("span", ""));
-      card.appendChild(dots);
-      card.appendChild(el("h3", "", "正在同步近期消息"));
-      card.appendChild(el("p", "", "正在从 " + chName + " 内存通道拉取最新对话…"));
-      emp.appendChild(card);
+      const sk = el("div", "skeleton-chat");
+      for (const [w, out] of [["44%", false], ["56%", true], ["34%", false]]) {
+        const b = el("div", "skel-block skeleton-bub" + (out ? " out" : ""));
+        b.style.width = w;
+        sk.appendChild(b);
+      }
+      canvas.appendChild(sk);
     } else if (needsScreenPerm) {
       const card = el("div", "chat-empty-card");
       card.appendChild(el("span", "chip warn", "需要 macOS 屏幕录制权限"));
@@ -4534,6 +6647,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
       permBtn.onclick = () => switchView("channels", "general");
       card.appendChild(permBtn);
       emp.appendChild(card);
+      canvas.appendChild(emp);
     } else if (pl && !pl.enabled) {
       const card = el("div", "chat-empty-card");
       card.appendChild(el("span", "chip off", "渠道未启用"));
@@ -4543,48 +6657,74 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
       enBtn.onclick = () => switchView("channels", "channels");
       card.appendChild(enBtn);
       emp.appendChild(card);
+      canvas.appendChild(emp);
     } else {
-      emp.appendChild(el("p", "", "暂无内存消息，可点击右上角刷新或在下方直接输入消息。"));
+      emp.appendChild(el("p", "", "暂无内存消息，可点击右上角刷新，或在下方直接输入消息、输入 @ 召唤本地 AI 协助起草。"));
+      canvas.appendChild(emp);
     }
-    canvas.appendChild(emp);
   } else {
     let lastDay = null;
     let prevSender = null;
     let prevOut = null;
+    let prevTs = 0;
+    const GROUP_WINDOW_MS = 3 * 60 * 1000; // Group consecutive messages from same sender within 3 minutes
 
     for (let i = 0; i < msgs.length; i++) {
       const msg = msgs[i];
       const env = msg.envelope || {};
-      const day = dayBucket(env.timestamp_ms);
+      const msgTs = Number(env.timestamp_ms) || 0;
+      const day = dayBucket(msgTs);
       if (day !== lastDay) {
-        canvas.appendChild(el("div", "date-divider", formatDateDivider(env.timestamp_ms)));
+        canvas.appendChild(el("div", "date-divider", formatDateDivider(msgTs)));
         lastDay = day;
         prevSender = null;
         prevOut = null;
+        prevTs = 0;
       }
 
       const sender = env.sender_hash || "";
       const isHumanOut = sender === "human" || sender === "self" || sender === "me";
       const isAiOut = !isHumanOut && (actorIds.has(sender) || sender.startsWith("ai-"));
       const isOut = isHumanOut || isAiOut;
-      const isGrouped = prevOut === isOut && prevSender === sender;
+      const withinWindow = prevTs === 0 || msgTs === 0 || Math.abs(msgTs - prevTs) <= GROUP_WINDOW_MS;
+      const isGrouped = prevOut === isOut && prevSender === sender && withinWindow;
 
       const wrap = el("div", "bubble-wrap" + (isOut ? " out" : "") + (isGrouped ? " grouped" : "") + (i === 0 ? " first" : ""));
+      const rowEl = el("div", "bubble-row");
+
+      // Subtle circular mini-avatar on group chats for incoming messages
+      if (!isOut && isGroup) {
+        const miniAv = el("div", "bubble-mini-av" + (isGrouped ? " spacer" : ""));
+        if (!isGrouped) {
+          const initial = (sender || "?").trim().slice(0, 1).toUpperCase();
+          miniAv.textContent = initial;
+          miniAv.style.background = SENDER_PALETTE[hashCode(sender || "g") % SENDER_PALETTE.length];
+          miniAv.title = sender;
+        }
+        rowEl.appendChild(miniAv);
+      }
+
       const bub = el("div", "bubble");
 
       if (isAiOut && !isGrouped) {
-        bub.appendChild(el("div", "bubble-ai-lbl", "AI · " + sender));
+        bub.appendChild(el("div", "bubble-ai-lbl", "AI · " + resolveActorDisplayName(sender)));
       } else if (!isOut && isGroup && sender && !isGrouped) {
         const sLbl = el("div", "bubble-sender", sender);
         sLbl.style.color = SENDER_PALETTE[hashCode(sender) % SENDER_PALETTE.length];
         bub.appendChild(sLbl);
       }
 
+      if (env.reply_to) {
+        const quoted = msgs.find(x => x && x.envelope && x.envelope.message_id === env.reply_to);
+        const refText = quoted && quoted.text ? quoted.text.replace(/\s+/g, " ").slice(0, 48) : ("引用消息 " + env.reply_to);
+        bub.appendChild(el("div", "bubble-quote-ref", refText));
+      }
+
       const content = el("div", "bubble-content");
-      content.appendChild(el("span", "bubble-text", msg.text === null ? "[仅元数据]" : msg.text));
+      content.appendChild(renderRichMessageText(msg.text));
 
       const metaInline = el("span", "bubble-meta");
-      const ts = formatClock(env.timestamp_ms);
+      const ts = formatClock(msgTs);
       if (ts) metaInline.appendChild(el("span", "", ts));
       if (isOut) {
         const chk = document.createElement("span");
@@ -4594,19 +6734,140 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
       }
       content.appendChild(metaInline);
       bub.appendChild(content);
-      wrap.appendChild(bub);
+
+      // Subtle frosted hover micro-toolbar: 复制 / 引用回复 / 让 AI 起草 / 定位到原应用
+      const hoverBar = el("div", "bubble-hover-bar");
+      hoverBar.setAttribute("data-bubble-toolbar", "1");
+
+      const copyBtn = el("button", "bh-btn", "复制");
+      copyBtn.type = "button";
+      copyBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        try {
+          await copyTextSafe(msg.text || "");
+          showToast("已复制消息内容");
+        } catch (_) { showToast("复制失败", true); }
+      };
+      hoverBar.appendChild(copyBtn);
+
+      const quoteBtn = el("button", "bh-btn", "引用回复");
+      quoteBtn.type = "button";
+      quoteBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        quotedMessageByChat[ck] = {
+          message_id: env.message_id || ("msg_" + i),
+          sender: isOut ? "我" : (sender || title),
+          text: msg.text || "[仅元数据]"
+        };
+        focusComposerNext = true;
+        renderMain();
+      };
+      hoverBar.appendChild(quoteBtn);
+
+      const aiDraftBtn = el("button", "bh-btn ai", "AI 起草");
+      aiDraftBtn.type = "button";
+      aiDraftBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        const harnesses = getConnectedAiHarnesses();
+        const chosen = harnesses[0] || null;
+        triggerInChatAiDraft(chId, convId, chosen, "draft", "针对这条消息起草回复", {
+          sender: isOut ? "我" : (sender || title),
+          text: msg.text || "",
+          timestamp_ms: msgTs
+        });
+      };
+      hoverBar.appendChild(aiDraftBtn);
+
+      const locBtn = el("button", "bh-btn", "定位");
+      locBtn.type = "button";
+      locBtn.title = "在原应用中定位并高亮";
+      locBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        locateInSourceApp({
+          channel: chId,
+          target_kind: "conversation",
+          target_id: convId,
+          display_name: title,
+          kind: (entry && entry.kind) || "direct"
+        });
+      };
+      hoverBar.appendChild(locBtn);
+
+      bub.appendChild(hoverBar);
+      rowEl.appendChild(bub);
+      wrap.appendChild(rowEl);
       canvas.appendChild(wrap);
 
       prevSender = sender;
       prevOut = isOut;
+      prevTs = msgTs;
+    }
+
+    // Optimistic outgoing bubbles (sending / staged / failed with inline retry)
+    for (const opt of optList) {
+      const wrap = el("div", "bubble-wrap out");
+      const bub = el("div", "bubble" + (opt.status === "sending" ? " bubble-opt-sending" : "") + (opt.status === "failed" ? " bubble-opt-failed" : ""));
+      if (opt.quotePreview) {
+        bub.appendChild(el("div", "bubble-quote-ref", opt.quotePreview));
+      }
+      const content = el("div", "bubble-content");
+      content.appendChild(renderRichMessageText(opt.text));
+      const metaInline = el("span", "bubble-meta");
+      metaInline.appendChild(el("span", "", formatClock(opt.timestamp_ms)));
+      if (opt.status === "sending") {
+        metaInline.appendChild(el("span", "", "· 发送中…"));
+      } else if (opt.status === "staged") {
+        metaInline.appendChild(el("span", "", "· 待确认"));
+      } else if (opt.status === "sent") {
+        metaInline.appendChild(el("span", "", "· 已发送"));
+      }
+      content.appendChild(metaInline);
+      bub.appendChild(content);
+
+      if (opt.status === "failed") {
+        const stRow = el("div", "bubble-status-row err");
+        stRow.appendChild(el("span", "", "发送失败：" + (opt.error || "请重试")));
+        const retryBtn = el("button", "retry-link", "重试");
+        retryBtn.type = "button";
+        retryBtn.onclick = () => sendOptimisticMessage(chId, convId, opt.text, opt.replyTo, opt.quotePreview, sess, opt.localId);
+        const editBtn = el("button", "bh-btn", "填回编辑");
+        editBtn.type = "button";
+        editBtn.onclick = () => {
+          draftCache[ck] = opt.text;
+          optimisticMessages[ck] = (optimisticMessages[ck] || []).filter(x => x.localId !== opt.localId);
+          focusComposerNext = true;
+          renderMain();
+        };
+        const delBtn = el("button", "bh-btn", "移除");
+        delBtn.type = "button";
+        delBtn.onclick = () => {
+          optimisticMessages[ck] = (optimisticMessages[ck] || []).filter(x => x.localId !== opt.localId);
+          renderMain();
+        };
+        stRow.appendChild(retryBtn);
+        stRow.appendChild(editBtn);
+        stRow.appendChild(delBtn);
+        bub.appendChild(stRow);
+      }
+      wrap.appendChild(bub);
+      canvas.appendChild(wrap);
     }
   }
   stage.appendChild(canvas);
 
+  // Floating "新消息 ↓" pill when scrolled up reading history
+  const newMsgPill = el("button", "new-msg-pill" + (unseenActiveCount > 0 ? " show" : ""));
+  newMsgPill.id = "newMsgPill";
+  newMsgPill.type = "button";
+  newMsgPill.textContent = unseenActiveCount > 1 ? (unseenActiveCount + " 条新消息 ↓") : "新消息 ↓";
+  newMsgPill.onclick = () => {
+    unseenActiveCount = 0;
+    newMsgPill.classList.remove("show");
+    canvas.scrollTo({ top: canvas.scrollHeight, behavior: "smooth" });
+  };
+  stage.appendChild(newMsgPill);
+
   // Serene Floating White Approval Sheet
-  const pendingHere = (latestState.approvals || []).filter(a =>
-    a.meta.state === "pending" && a.meta.channel === chId && a.meta.target === convId
-  );
   const aprWrap = el("div", "floating-approvals" + (pendingHere.length > 0 ? " show" : ""));
   for (const item of pendingHere) {
     const m = item.meta;
@@ -4631,8 +6892,14 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
         await api("/api/approvals/" + encodeURIComponent(m.approval_id) + "/approve", "POST", {
           expected_body_sha256: m.body_sha256
         });
+        if (optimisticMessages[ck]) {
+          optimisticMessages[ck] = optimisticMessages[ck].map(o =>
+            o.status === "staged" ? Object.assign({}, o, { status: "sent" }) : o
+          );
+        }
         showToast(m.plugin_action ? ("已确认并执行 " + m.plugin_action) : "已确认发送");
         await refresh();
+        loadConversationMessages(chId, convId, true);
       } catch (e) { showToast("发送失败: " + e.message, true); }
     };
     const noBtn = el("button", "pill-cancel", "取消");
@@ -4650,9 +6917,149 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   }
   stage.appendChild(aprWrap);
   root.appendChild(stage);
-  canvas.scrollTop = canvas.scrollHeight;
 
-  // 3. Frosted Floating Pill Composer
+  // Smart Scroll Preservation vs Auto-Scroll
+  const sameChat = chatScrollState.key === ck;
+  if (!sameChat || forceScrollBottomNext || chatScrollState.nearBottom) {
+    forceScrollBottomNext = false;
+    unseenActiveCount = 0;
+    newMsgPill.classList.remove("show");
+    canvas.scrollTop = canvas.scrollHeight;
+  } else {
+    canvas.scrollTop = chatScrollState.scrollTop;
+    const added = totalDisplayed - (chatScrollState.msgCount || 0);
+    if (added > 0) {
+      unseenActiveCount += added;
+      newMsgPill.textContent = unseenActiveCount > 1 ? (unseenActiveCount + " 条新消息 ↓") : "新消息 ↓";
+      newMsgPill.classList.add("show");
+    }
+  }
+  canvas.onscroll = () => {
+    const dist = canvas.scrollHeight - canvas.scrollTop - canvas.clientHeight;
+    if (dist <= 48 && unseenActiveCount > 0) {
+      unseenActiveCount = 0;
+      newMsgPill.classList.remove("show");
+    }
+  };
+
+  // 3. Composer Stack: Inline AI Draft Card + Quote Preview Bar + Floating @AI Popover + Pill Composer
+  const stack = el("div", "composer-stack");
+
+  // 3a. Inline AI Collaboration Draft Card
+  const aiDraft = aiDraftByChat[ck];
+  if (aiDraft) {
+    const card = el("div", "ai-draft-card");
+    card.setAttribute("data-ai-draft-card", "1");
+
+    const head = el("div", "ai-draft-head");
+    const ttl = el("div", "ai-draft-title");
+    ttl.appendChild(el("span", "apr-dot"));
+    const modeTitle = aiDraft.mode === "summarize"
+      ? "会话总结"
+      : (aiDraft.mode === "handoff" ? "AI 接管状态" : "AI 协作草稿");
+    ttl.appendChild(el("span", "", (aiDraft.harness_name || "本地 AI") + " · " + modeTitle));
+    head.appendChild(ttl);
+
+    const dismissX = el("button", "btn ghost sm", "✕");
+    dismissX.type = "button";
+    dismissX.style.height = "22px";
+    dismissX.style.padding = "0 6px";
+    dismissX.onclick = () => {
+      delete aiDraftByChat[ck];
+      renderMain();
+    };
+    head.appendChild(dismissX);
+    card.appendChild(head);
+
+    if (aiDraft.loading) {
+      const sh1 = el("div", "skel-block"); sh1.style.height = "12px"; sh1.style.width = "88%";
+      const sh2 = el("div", "skel-block"); sh2.style.height = "12px"; sh2.style.width = "64%";
+      card.appendChild(sh1);
+      card.appendChild(sh2);
+      if (aiDraft.note) card.appendChild(el("div", "ai-draft-note", aiDraft.note));
+    } else {
+      if (aiDraft.draft) {
+        card.appendChild(el("div", "ai-draft-body", aiDraft.draft));
+      }
+      if (aiDraft.note) {
+        card.appendChild(el("div", "ai-draft-note", aiDraft.note));
+      }
+
+      const actsRow = el("div", "ai-draft-acts");
+      if (aiDraft.draft) {
+        const fillBtn = el("button", "btn sm pill", "填入输入框编辑");
+        fillBtn.type = "button";
+        fillBtn.onclick = () => {
+          draftCache[ck] = aiDraft.draft;
+          delete aiDraftByChat[ck];
+          focusComposerNext = true;
+          renderMain();
+        };
+        actsRow.appendChild(fillBtn);
+
+        if (aiDraft.mode !== "summarize") {
+          const approveSendBtn = el("button", "btn primary sm pill", "审批并发送");
+          approveSendBtn.type = "button";
+          approveSendBtn.onclick = async () => {
+            const textToSend = aiDraft.draft;
+            delete aiDraftByChat[ck];
+            await sendOptimisticMessage(chId, convId, textToSend, null, null, sess, null);
+          };
+          actsRow.appendChild(approveSendBtn);
+        }
+      }
+      const switchBtn = el("button", "btn sm pill", "换个 AI");
+      switchBtn.type = "button";
+      switchBtn.onclick = () => {
+        atAiState.open = true;
+        atAiState.query = "";
+        atAiState.selectedIdx = 0;
+        atAiState.startPos = -1;
+        renderMain();
+      };
+      actsRow.appendChild(switchBtn);
+
+      const cancelBtn = el("button", "btn ghost sm pill", "取消");
+      cancelBtn.type = "button";
+      cancelBtn.onclick = () => {
+        delete aiDraftByChat[ck];
+        renderMain();
+      };
+      actsRow.appendChild(cancelBtn);
+      card.appendChild(actsRow);
+    }
+    stack.appendChild(card);
+  }
+
+  // 3b. Inline Quote Preview Bar
+  const activeQuote = quotedMessageByChat[ck];
+  if (activeQuote) {
+    const qBar = el("div", "quote-preview-bar");
+    qBar.setAttribute("data-quote-bar", "1");
+    const qBody = el("div", "quote-preview-body");
+    qBody.appendChild(el("div", "quote-preview-sender", "引用 " + (activeQuote.sender || "消息")));
+    qBody.appendChild(el("div", "quote-preview-text", String(activeQuote.text || "").replace(/\s+/g, " ")));
+    qBar.appendChild(qBody);
+    const qClose = el("button", "icon-btn", "✕");
+    qClose.type = "button";
+    qClose.title = "取消引用";
+    qClose.style.width = "26px";
+    qClose.style.height = "26px";
+    qClose.style.fontSize = "12px";
+    qClose.onclick = () => {
+      delete quotedMessageByChat[ck];
+      renderMain();
+    };
+    qBar.appendChild(qClose);
+    stack.appendChild(qBar);
+  }
+
+  // 3c. Floating @AI Popover (above composer)
+  const atAiPop = el("div", "at-ai-popover");
+  atAiPop.id = "atAiPopover";
+  stack.appendChild(atAiPop);
+
+  // 3d. Frosted Floating Pill Composer
   const compBar = el("div", "composer-bar");
 
   const plusBtn = el("button", "icon-btn");
@@ -4666,16 +7073,53 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   };
   compBar.appendChild(plusBtn);
 
+  const atAiBtn = el("button", "composer-ai-btn" + (atAiState.open ? " active" : ""));
+  atAiBtn.type = "button";
+  atAiBtn.id = "composerAtAiBtn";
+  atAiBtn.title = "召唤本地 AI 协助起草、总结或接管（输入 @ 也可触发）";
+  atAiBtn.textContent = "@AI";
+  compBar.appendChild(atAiBtn);
+
   const pill = el("div", "composer-pill");
   const ta = document.createElement("textarea");
   ta.id = "chatComposerInput";
   ta.rows = 1;
   ta.value = draftCache[ck] || "";
-  ta.placeholder = "输入消息";
+  ta.placeholder = "输入消息，或输入 @ 召唤本地 AI…";
+
+  atAiBtn.onclick = (ev) => {
+    ev.stopPropagation();
+    atAiState.open = !atAiState.open;
+    atAiState.query = "";
+    atAiState.selectedIdx = 0;
+    atAiState.startPos = -1;
+    atAiBtn.classList.toggle("active", atAiState.open);
+    renderAtAiPopoverInto(atAiPop, chId, convId, ta);
+    if (atAiState.open) ta.focus();
+  };
+
   ta.oninput = () => {
     draftCache[ck] = ta.value;
     ta.style.height = "auto";
     ta.style.height = Math.min(ta.scrollHeight, 108) + "px";
+
+    // Detect `@` trigger at start of text or after whitespace
+    const caret = ta.selectionStart != null ? ta.selectionStart : ta.value.length;
+    const beforeCaret = ta.value.slice(0, caret);
+    const match = beforeCaret.match(/(^|\s)@([^\s@]{0,32})$/);
+    if (match) {
+      atAiState.open = true;
+      atAiState.query = match[2] || "";
+      atAiState.startPos = caret - match[2].length - 1;
+      atAiState.selectedIdx = 0;
+      atAiBtn.classList.add("active");
+      renderAtAiPopoverInto(atAiPop, chId, convId, ta);
+    } else if (atAiState.open && atAiState.startPos >= 0) {
+      atAiState.open = false;
+      atAiState.startPos = -1;
+      atAiBtn.classList.remove("active");
+      renderAtAiPopoverInto(atAiPop, chId, convId, ta);
+    }
   };
   pill.appendChild(ta);
   compBar.appendChild(pill);
@@ -4687,28 +7131,65 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   const submitDraft = async () => {
     const text = ta.value;
     if (!text.trim()) return;
-    try {
-      await api("/api/messages/prepare", "POST", {
-        channel: chId,
-        target: convId,
-        text,
-        session_id: sess ? sess.session_id : undefined
-      });
-      ta.value = "";
-      delete draftCache[ck];
-      showToast("已生成待确认回复");
-      await refresh();
-    } catch (e) { showToast("提交失败: " + e.message, true); }
+    const qRef = quotedMessageByChat[ck] || null;
+    ta.value = "";
+    delete draftCache[ck];
+    delete quotedMessageByChat[ck];
+    atAiState.open = false;
+    atAiState.startPos = -1;
+    await sendOptimisticMessage(
+      chId,
+      convId,
+      text,
+      qRef ? qRef.message_id : null,
+      qRef ? ((qRef.sender ? qRef.sender + ": " : "") + qRef.text) : null,
+      sess,
+      null
+    );
   };
   sendBtn.onclick = submitDraft;
   ta.onkeydown = (e) => {
+    if (atAiState.open) {
+      const items = atAiPop.querySelectorAll(".at-ai-item");
+      if (e.key === "ArrowDown" && items.length > 0) {
+        e.preventDefault();
+        atAiState.selectedIdx = (atAiState.selectedIdx + 1) % items.length;
+        renderAtAiPopoverInto(atAiPop, chId, convId, ta);
+        return;
+      }
+      if (e.key === "ArrowUp" && items.length > 0) {
+        e.preventDefault();
+        atAiState.selectedIdx = (atAiState.selectedIdx - 1 + items.length) % items.length;
+        renderAtAiPopoverInto(atAiPop, chId, convId, ta);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && items.length > 0) {
+        e.preventDefault();
+        const activeBtn = items[atAiState.selectedIdx] || items[0];
+        if (activeBtn) activeBtn.click();
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        atAiState.open = false;
+        atAiState.startPos = -1;
+        atAiBtn.classList.remove("active");
+        renderAtAiPopoverInto(atAiPop, chId, convId, ta);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submitDraft();
     }
   };
   compBar.appendChild(sendBtn);
-  root.appendChild(compBar);
+  stack.appendChild(compBar);
+  root.appendChild(stack);
+
+  if (atAiState.open) {
+    renderAtAiPopoverInto(atAiPop, chId, convId, ta);
+  }
 
   if (restoreFocus || focusComposerNext) {
     focusComposerNext = false;
@@ -4716,6 +7197,49 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
     if (restoreFocus && selStart !== null && selEnd !== null) {
       try { ta.setSelectionRange(selStart, selEnd); } catch (_) {}
     }
+  }
+}
+
+async function sendOptimisticMessage(chId, convId, text, replyTo, quotePreview, sess, retryLocalId = null) {
+  const ck = chatKey(chId, convId);
+  const localId = retryLocalId || ("opt_" + (nextOptimisticSeq++));
+  const list = optimisticMessages[ck] ? [...optimisticMessages[ck]] : [];
+  const existingIdx = list.findIndex(x => x.localId === localId);
+  const entryObj = {
+    localId,
+    text,
+    timestamp_ms: Date.now(),
+    status: "sending",
+    error: null,
+    replyTo: replyTo || null,
+    quotePreview: quotePreview || null
+  };
+  if (existingIdx >= 0) list[existingIdx] = entryObj;
+  else list.push(entryObj);
+  optimisticMessages[ck] = list;
+  forceScrollBottomNext = true;
+  renderMain();
+
+  try {
+    const resp = await api("/api/messages/prepare", "POST", {
+      channel: chId,
+      target: convId,
+      text,
+      reply_to: replyTo || undefined,
+      session_id: sess ? sess.session_id : undefined
+    });
+    const nextStatus = resp && resp.sent ? "sent" : "staged";
+    optimisticMessages[ck] = (optimisticMessages[ck] || []).map(x =>
+      x.localId === localId ? Object.assign({}, x, { status: nextStatus, error: null }) : x
+    );
+    showToast(nextStatus === "sent" ? "消息已发送" : "已生成待确认回复");
+    await refresh();
+  } catch (e) {
+    optimisticMessages[ck] = (optimisticMessages[ck] || []).map(x =>
+      x.localId === localId ? Object.assign({}, x, { status: "failed", error: e.message }) : x
+    );
+    showToast("提交失败: " + e.message, true);
+    renderMain();
   }
 }
 
@@ -4753,15 +7277,9 @@ function renderInspector() {
     ? ((entry.source === "ai_takeover" ? "AI 自动纳入 · " : "AI 接管中 · ") + entry.active_actor_id)
     : (rEntry ? "已纳入管理" : "实时会话 · 未纳入");
   const ident = el("div", "insp-identity");
-  ident.appendChild(attachLocateToAvatar(
-    makeAvatar(inspTitle, chId + ":" + convId, chId, chName, "hdr", entry && entry.avatar),
-    {
-      channel: chId,
-      target_kind: (entry && (entry.kind === "group" || entry.kind === "channel")) ? "group_owner" : "contact",
-      target_id: convId,
-      display_name: inspTitle
-    }
-  ));
+  ident.appendChild(
+    makeAvatar(inspTitle, chId + ":" + convId, chId, chName, "hdr", entry && entry.avatar)
+  );
   const identMeta = el("div", "insp-identity-meta");
   identMeta.appendChild(el("div", "insp-identity-name", inspTitle));
   identMeta.appendChild(el("div", "muted", chName + " · " + statusDesc));
@@ -4880,17 +7398,16 @@ function renderInspector() {
   };
 
   const secondaryScope = (entry && (entry.kind === "group" || entry.kind === "channel")) ? "group" : "contact";
-  const scopeSel = el("select", "sel");
-  for (const [sv, sl] of [
-    ["conversation", "仅此会话"],
-    [secondaryScope, secondaryScope === "group" ? "此群组" : "此联系人"]
-  ]) {
-    const o = el("option", "", sl);
-    o.value = sv;
-    if (draft.scope === sv) o.selected = true;
-    scopeSel.appendChild(o);
-  }
-  scopeSel.onchange = () => updateDraft({ scope: scopeSel.value });
+  const scopeSel = buildAppleDropdown({
+    options: [
+      { value: "conversation", label: "仅此会话" },
+      { value: secondaryScope, label: secondaryScope === "group" ? "此群组" : "此联系人" }
+    ],
+    value: draft.scope,
+    variant: "field",
+    title: "覆盖层级",
+    onChange: (val) => updateDraft({ scope: val })
+  });
   const lfScope = el("label", "fld");
   lfScope.appendChild(el("span", "", "覆盖层级"));
   lfScope.appendChild(scopeSel);
@@ -5076,10 +7593,16 @@ function openTakeoverPopover(chId, convId, title, entry) {
     pop.appendChild(h);
 
     const aInp = el("input", "inp"); aInp.placeholder = "AI 成员 ID（如 ai-support）";
-    const vSel = el("select", "sel");
-    for (const v of ["source_body", "handoff_payload", "metadata"]) {
-      const o = el("option", "", v); o.value = v; vSel.appendChild(o);
-    }
+    const vSel = buildAppleDropdown({
+      options: [
+        { value: "source_body", label: "source_body（源消息正文）" },
+        { value: "handoff_payload", label: "handoff_payload（仅交接摘要）" },
+        { value: "metadata", label: "metadata（仅元数据）" }
+      ],
+      value: "source_body",
+      variant: "field",
+      title: "可见范围"
+    });
     const f1 = el("label", "fld"); f1.style.marginTop = "10px"; f1.appendChild(el("span", "", "AI 成员")); f1.appendChild(aInp); pop.appendChild(f1);
     const f2 = el("label", "fld"); f2.appendChild(el("span", "", "可见范围")); f2.appendChild(vSel); pop.appendChild(f2);
 
@@ -5113,10 +7636,16 @@ function openHandoffPopover(sess, title) {
     pop.appendChild(h);
 
     const toInp = el("input", "inp"); toInp.placeholder = "交接给目标 AI（如 ai-specialist）";
-    const vSel = el("select", "sel");
-    for (const v of ["source_body", "handoff_payload", "metadata"]) {
-      const o = el("option", "", v); o.value = v; vSel.appendChild(o);
-    }
+    const vSel = buildAppleDropdown({
+      options: [
+        { value: "source_body", label: "source_body（源消息正文）" },
+        { value: "handoff_payload", label: "handoff_payload（仅交接摘要）" },
+        { value: "metadata", label: "metadata（仅元数据）" }
+      ],
+      value: "source_body",
+      variant: "field",
+      title: "可见范围"
+    });
     const noteInp = el("input", "inp"); noteInp.placeholder = "内存交接说明（可选）";
 
     for (const [l, n] of [["目标 AI", toInp], ["可见范围", vSel], ["交接说明", noteInp]]) {
@@ -5218,16 +7747,9 @@ function renderDirectoryWorkspace(root) {
   heroCard.setAttribute("data-contact-profile", chId + ":" + convId);
   const hero = el("div", "profile-hero");
 
-  hero.appendChild(attachLocateToAvatar(
-    makeAvatar(active.title, chId + ":" + convId, chId, chName, "lg", active.avatar),
-    {
-      channel: chId,
-      target_kind: isGroup ? "group_owner" : "contact",
-      target_id: convId,
-      display_name: active.title,
-      kind: active.kind
-    }
-  ));
+  hero.appendChild(
+    makeAvatar(active.title, chId + ":" + convId, chId, chName, "lg", active.avatar)
+  );
 
   hero.appendChild(el("h2", "profile-name", active.title));
 
@@ -5740,19 +8262,42 @@ function renderGoalsWorkspace(root) {
   const dInp = el("input", "inp"); dInp.placeholder = "目标描述";
   const cInp = el("input", "inp"); cInp.placeholder = "渠道（可选）";
   const tInp = el("input", "inp"); tInp.placeholder = "目标会话（可选）";
-  const aSel = el("select", "sel");
-  const aNone = el("option", "", "无扩展动作（仅消息 / 计算）");
-  aNone.value = "";
-  aSel.appendChild(aNone);
+  const aOpts = [{ value: "", label: "无扩展动作（仅消息 / 计算）" }];
   for (const pl of (latestState.plugins || [])) {
     for (const act of (pl.actions || [])) {
-      const opt = el("option", "", pl.channel_id + " · " + act.name + (act.requires_approval ? "（需确认）" : ""));
-      opt.value = pl.channel_id + ":" + act.name;
-      aSel.appendChild(opt);
+      aOpts.push({
+        value: pl.channel_id + ":" + act.name,
+        label: pl.channel_id + " · " + act.name + (act.requires_approval ? "（需确认）" : "")
+      });
     }
   }
   const apInp = el("input", "inp mono");
   apInp.placeholder = '{"message":"hello"}';
+  const sTxt = el("textarea", "txt mono");
+  sTxt.value = '[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"Analyze context"}]';
+  const aSel = buildAppleDropdown({
+    options: aOpts,
+    value: "",
+    variant: "field",
+    title: "Plugin Extension Action",
+    onChange: (val) => {
+      if (!val) return;
+      const [ch, actName] = val.split(":");
+      if (!cInp.value.trim()) cInp.value = ch;
+      let paramsObj = {};
+      if (apInp.value.trim()) {
+        try { paramsObj = JSON.parse(apInp.value); } catch (_) {}
+      }
+      try {
+        const arr = JSON.parse(sTxt.value);
+        if (Array.isArray(arr) && arr.length > 0) {
+          arr[0].plugin_action = actName;
+          arr[0].action_params = paramsObj;
+          sTxt.value = JSON.stringify(arr, null, 2);
+        }
+      } catch (_) {}
+    }
+  });
 
   for (const [l, n] of [
     ["描述", dInp],
@@ -5771,25 +8316,6 @@ function renderGoalsWorkspace(root) {
   const lfSteps = el("label", "fld");
   lfSteps.style.marginBottom = "0";
   lfSteps.appendChild(el("span", "", "执行步骤 DAG (JSON)"));
-  const sTxt = el("textarea", "txt mono");
-  sTxt.value = '[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"Analyze context"}]';
-  aSel.onchange = () => {
-    if (!aSel.value) return;
-    const [ch, actName] = aSel.value.split(":");
-    if (!cInp.value.trim()) cInp.value = ch;
-    let paramsObj = {};
-    if (apInp.value.trim()) {
-      try { paramsObj = JSON.parse(apInp.value); } catch (_) {}
-    }
-    try {
-      const arr = JSON.parse(sTxt.value);
-      if (Array.isArray(arr) && arr.length > 0) {
-        arr[0].plugin_action = actName;
-        arr[0].action_params = paramsObj;
-        sTxt.value = JSON.stringify(arr, null, 2);
-      }
-    } catch (_) {}
-  };
   lfSteps.appendChild(sTxt);
   rNew.appendChild(lfSteps);
   cardNew.appendChild(rNew);
@@ -6824,6 +9350,7 @@ async function refresh(isBackgroundPoll = false) {
       }
     }
 
+    reconcileIncomingUnreadsFromState(next);
     latestState = next;
     const ml = latestState && latestState.daemon && latestState.daemon.mobile_listener;
     if (activePairing && ml && ml.listening === false) {
@@ -6838,6 +9365,7 @@ async function refresh(isBackgroundPoll = false) {
           channel_id: unified[0].channel_id,
           conversation_id: unified[0].conversation_id
         };
+        clearUnreadFor(selectedChat.channel_id, selectedChat.conversation_id);
         autoSelected = selectedChat;
       }
     }
@@ -6852,6 +9380,9 @@ async function refresh(isBackgroundPoll = false) {
     }
 
     renderAll(isBackgroundPoll);
+    if (cmdkState.open) {
+      renderCommandPalette(false);
+    }
     if (autoSelected) {
       loadConversationMessages(autoSelected.channel_id, autoSelected.conversation_id, true);
     }
@@ -6863,8 +9394,11 @@ async function refresh(isBackgroundPoll = false) {
 }
 
 initPaneResizer();
+renderSidebar();
+renderMain();
 refresh(false);
-setInterval(() => refresh(true), 3000);
+connectSse();
+resetFallbackPollTimer();
 setInterval(() => {
   if (!activePairing || !activePairing.expires_at_ms) return;
   const node = document.querySelector("[data-pair-countdown]");
