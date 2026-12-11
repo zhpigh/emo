@@ -165,6 +165,26 @@ pub fn build_init_script(platform: &str, native_titlebar: bool, version: &str) -
       return callDesktopIpc("relaunch_app");
     }}
 
+    function dragWindow() {{
+      if (!window.ipc || typeof window.ipc.postMessage !== "function") return false;
+      try {{
+        window.ipc.postMessage(JSON.stringify({{ type: "drag_window" }}));
+        return true;
+      }} catch (_) {{
+        return false;
+      }}
+    }}
+
+    function toggleMaximize() {{
+      if (!window.ipc || typeof window.ipc.postMessage !== "function") return false;
+      try {{
+        window.ipc.postMessage(JSON.stringify({{ type: "toggle_maximize" }}));
+        return true;
+      }} catch (_) {{
+        return false;
+      }}
+    }}
+
     Object.defineProperty(window, "__EMO_DESKTOP__", {{
       value: Object.freeze({{
         platform: "{platform}",
@@ -175,18 +195,58 @@ pub fn build_init_script(platform: &str, native_titlebar: bool, version: &str) -
         checkPermissions: checkPermissions,
         requestScreenRecording: requestScreenRecording,
         requestAccessibility: requestAccessibility,
-        relaunchApp: relaunchApp
+        relaunchApp: relaunchApp,
+        dragWindow: dragWindow,
+        toggleMaximize: toggleMaximize
       }}),
       writable: false,
       configurable: false
     }});
+
+    var DRAG_REGION_SELECTOR = '[data-drag-region="true"], .rail, .sb-head, .pane-header, .list-header, .chat-header, .detail-header, .main-header';
+    var HEADER_DBLCLICK_SELECTOR = '[data-drag-region="true"]:not(.rail):not([data-drag-dblclick="false"]), .sb-head, .pane-header, .list-header, .chat-header, .detail-header, .main-header';
+    var INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, label, [role="button"], [role="switch"], [role="combobox"], [role="menuitem"], [contenteditable], .no-drag, .emo-select, .emo-select-trigger, .apple-dd, .apple-dd-trigger, .nav-btn, .rail-btn, .icon-btn, .pill-btn, .btn, .fpill, .seg-btn, .resize-handle, .pane-resizer';
+    var OVERLAY_SELECTOR = '.modal-backdrop, .cmdk-backdrop, .popover, .apple-menu';
+
+    function resolveTargetElement(target) {{
+      if (!target) return null;
+      return target.nodeType === 1 ? target : target.parentElement;
+    }}
+
+    if (!window.__EMO_DRAG_HANDLER_INSTALLED__) {{
+      window.__EMO_DRAG_HANDLER_INSTALLED__ = true;
+      document.addEventListener("mousedown", function (e) {{
+        if (e.button !== 0 || e.detail !== 1) return;
+        if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+        var el = resolveTargetElement(e.target);
+        if (!el || typeof el.closest !== "function") return;
+        if (el.closest(OVERLAY_SELECTOR)) return;
+        if (!el.closest(DRAG_REGION_SELECTOR)) return;
+        if (el.closest(INTERACTIVE_SELECTOR)) return;
+        e.preventDefault();
+        dragWindow();
+      }}, false);
+
+      document.addEventListener("dblclick", function (e) {{
+        if (e.button !== 0) return;
+        var el = resolveTargetElement(e.target);
+        if (!el || typeof el.closest !== "function") return;
+        if (el.closest(OVERLAY_SELECTOR)) return;
+        if (el.closest(".rail")) return;
+        if (!el.closest(HEADER_DBLCLICK_SELECTOR)) return;
+        if (el.closest(INTERACTIVE_SELECTOR)) return;
+        e.preventDefault();
+        toggleMaximize();
+      }}, false);
+    }}
   }} catch (_) {{}}
 
   function applyDesktopChrome() {{
     var root = document.documentElement;
     if (!root) return;
     root.classList.add("emo-desktop", "emo-desktop-{platform}");
-    var css = {css_literal:?};
+    var baseDragCss = '[data-drag-region="true"], .rail, .sb-head, .pane-header {{ -webkit-user-select: none; user-select: none; }}\n';
+    var css = baseDragCss + {css_literal:?};
     if (css && !document.getElementById("emo-desktop-native-chrome")) {{
       var style = document.createElement("style");
       style.id = "emo-desktop-native-chrome";
@@ -223,6 +283,13 @@ mod tests {
         assert!(js.contains("requestScreenRecording: requestScreenRecording"));
         assert!(js.contains("requestAccessibility: requestAccessibility"));
         assert!(js.contains("relaunchApp: relaunchApp"));
+        assert!(js.contains("dragWindow: dragWindow"));
+        assert!(js.contains("toggleMaximize: toggleMaximize"));
+        assert!(js.contains("type: \"drag_window\""));
+        assert!(js.contains("type: \"toggle_maximize\""));
+        assert!(js.contains("data-drag-region=\"true\""));
+        assert!(js.contains("e.button !== 0 || e.detail !== 1"));
+        assert!(js.contains("dblclick"));
         assert!(js.contains("type: \"flash_rect\""));
         assert!(js.contains("window.ipc.postMessage"));
         assert!(js.contains("emo-desktop-macos"));

@@ -54,6 +54,8 @@ pub enum UserEvent {
     Shutdown,
     ToggleWindow,
     CloseWindow,
+    DragWindow,
+    ToggleMaximize,
     FlashRect(FlashRequest),
     ClearOverlay(u64),
     CheckPermissions(u64),
@@ -322,6 +324,7 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
     let ipc_proxy = proxy.clone();
     let webview_builder = WebViewBuilder::new()
         .with_url(&target_url)
+        .with_accept_first_mouse(true)
         .with_initialization_script(init_script)
         .with_ipc_handler(move |req| {
             // Fail closed: only accept IPC messages from the exact bound loopback origin.
@@ -345,6 +348,8 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
                         UserEvent::RequestAccessibility(req_id)
                     }
                     DesktopIpcRequest::RelaunchApp { req_id } => UserEvent::RelaunchApp(req_id),
+                    DesktopIpcRequest::DragWindow => UserEvent::DragWindow,
+                    DesktopIpcRequest::ToggleMaximize => UserEvent::ToggleMaximize,
                 };
                 let _ = ipc_proxy.send_event(ev);
             }
@@ -482,6 +487,12 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
                     &loop_child,
                     control_flow,
                 );
+            }
+            Event::UserEvent(UserEvent::DragWindow) => {
+                let _ = window.drag_window();
+            }
+            Event::UserEvent(UserEvent::ToggleMaximize) => {
+                window.set_maximized(!window.is_maximized());
             }
             Event::UserEvent(UserEvent::CheckPermissions(req_id)) => {
                 let snap = check_permissions();

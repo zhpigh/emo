@@ -300,7 +300,7 @@ pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
         .stderr(Stdio::piped());
     #[cfg(windows)]
     apply_windows_child_flags(&mut probe_cmd, false);
-    let status_probe = probe_cmd.output();
+    let status_probe = output_with_etxtbsy_retry(&mut probe_cmd);
 
     let already_running = status_probe.as_ref().is_ok_and(|out| {
         out.status.success() && daemon_status_is_running(&String::from_utf8_lossy(&out.stdout))
@@ -496,6 +496,36 @@ impl Drop for UiChildGuard {
     }
 }
 
+fn is_etxtbsy(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::ExecutableFileBusy || err.raw_os_error() == Some(26)
+}
+
+fn spawn_with_etxtbsy_retry(cmd: &mut Command) -> std::io::Result<Child> {
+    for attempt in 0..10 {
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(err) if is_etxtbsy(&err) && attempt < 9 => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    cmd.spawn()
+}
+
+fn output_with_etxtbsy_retry(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    for attempt in 0..10 {
+        match cmd.output() {
+            Ok(out) => return Ok(out),
+            Err(err) if is_etxtbsy(&err) && attempt < 9 => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    cmd.output()
+}
+
 /// Spawn `emo ui --port 0`, wait up to `timeout` for its authenticated
 /// `http://127.0.0.1:<port>/?token=...` stdout line, and return the URL,
 /// validated origin, and RAII child guard.
@@ -512,8 +542,7 @@ pub fn spawn_emo_ui(
         .stderr(Stdio::piped());
     #[cfg(windows)]
     apply_windows_child_flags(&mut ui_cmd, false);
-    let mut child = ui_cmd
-        .spawn()
+    let mut child = spawn_with_etxtbsy_retry(&mut ui_cmd)
         .map_err(|e| format!("failed to spawn `{}` ui: {e}", emo_bin.display()))?;
 
     let stdout = child
@@ -726,20 +755,31 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn spawn_emo_ui_parses_url_and_cleans_up_child() {
+    fn write_executable_script(path: &Path, content: &str) {
+        use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
 
+        let tmp = path.with_extension("tmp");
+        {
+            let mut f = File::create(&tmp).expect("create temp script");
+            f.write_all(content.as_bytes()).expect("write temp script");
+            let mut perms = f.metadata().unwrap().permissions();
+            perms.set_mode(0o755);
+            f.set_permissions(perms).unwrap();
+            let _ = f.sync_all();
+        }
+        fs::rename(&tmp, path).expect("rename temp script");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_emo_ui_parses_url_and_cleans_up_child() {
         let root = make_temp_dir("spawn-ok");
         let fake_emo = root.join("emo");
-        fs::write(
+        write_executable_script(
             &fake_emo,
             "#!/bin/sh\necho 'http://127.0.0.1:45678/?token=testtoken123'\nexec /bin/sleep 30\n",
-        )
-        .expect("write fake emo");
-        let mut perms = fs::metadata(&fake_emo).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&fake_emo, perms).unwrap();
+        );
 
         let (url, origin, guard) =
             spawn_emo_ui(&fake_emo, Duration::from_secs(3)).expect("spawn fake emo ui");
@@ -764,14 +804,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn spawn_emo_ui_times_out_cleanly_without_orphaning() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = make_temp_dir("spawn-timeout");
         let fake_emo = root.join("emo");
-        fs::write(&fake_emo, "#!/bin/sh\nexec /bin/sleep 30\n").expect("write silent emo");
-        let mut perms = fs::metadata(&fake_emo).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&fake_emo, perms).unwrap();
+        write_executable_script(&fake_emo, "#!/bin/sh\nexec /bin/sleep 30\n");
 
         let err = spawn_emo_ui(&fake_emo, Duration::from_millis(120))
             .expect_err("silent child should time out");
@@ -902,8 +937,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn ensure_daemon_running_succeeds_with_pretty_printed_daemon_status() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = make_temp_dir("daemon-pretty-json");
         let marker = root.join("running.pid");
         let fake_emo = root.join("emo");
@@ -911,10 +944,7 @@ mod tests {
             "#!/bin/sh\nMARKER=\"{}\"\ncase \"$1 $2\" in\n  \"daemon status\")\n    if [ -f \"$MARKER\" ]; then\n      printf '{{\\n  \"running\": true,\\n  \"pid\": 12345,\\n  \"channels\": []\\n}}\\n'\n    else\n      printf '{{\\n  \"running\": false,\\n  \"pid\": null,\\n  \"channels\": []\\n}}\\n'\n    fi\n    ;;\n  \"daemon \")\n    echo \"$$\" > \"$MARKER\"\n    exec /bin/sleep 30\n    ;;\n  *)\n    exit 1\n    ;;\nesac\n",
             marker.display()
         );
-        fs::write(&fake_emo, script).expect("write fake emo");
-        let mut perms = fs::metadata(&fake_emo).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&fake_emo, perms).unwrap();
+        write_executable_script(&fake_emo, &script);
 
         ensure_daemon_running(&fake_emo).expect("pretty-printed status should report ready");
         assert!(marker.is_file(), "direct child daemon should have started");
@@ -931,8 +961,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn ensure_daemon_running_upgrades_stale_pretty_already_running_and_accepts_fresh() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = make_temp_dir("daemon-stale-pretty");
         let marker = root.join("restarted.pid");
         let stopped = root.join("stopped");
@@ -943,10 +971,7 @@ mod tests {
             marker.display(),
             stopped.display()
         );
-        fs::write(&fake_emo, script).expect("write fake emo");
-        let mut perms = fs::metadata(&fake_emo).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&fake_emo, perms).unwrap();
+        write_executable_script(&fake_emo, &script);
 
         ensure_daemon_running(&fake_emo).expect("stale pretty-printed daemon should be upgraded");
         assert!(stopped.is_file(), "stale daemon should have been stopped");
@@ -966,10 +991,7 @@ mod tests {
             "#!/bin/sh\nSTOPPED=\"{}\"\ncase \"$1 $2\" in\n  \"daemon status\")\n    printf '{{\\n  \"running\": true,\\n  \"pid\": 33333\\n}}\\n'\n    ;;\n  \"daemon start\")\n    printf '{{\\n  \"already_running\": true,\\n  \"pid\": 33333,\\n  \"exe_sha256\": \"deadbeef\"\\n}}\\n'\n    ;;\n  \"daemon stop\")\n    touch \"$STOPPED\"\n    exit 1\n    ;;\n  *)\n    exit 1\n    ;;\nesac\n",
             fresh_stop.display()
         );
-        fs::write(&fresh_emo, fresh_script).expect("write fresh fake emo");
-        let mut perms = fs::metadata(&fresh_emo).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&fresh_emo, perms).unwrap();
+        write_executable_script(&fresh_emo, &fresh_script);
 
         ensure_daemon_running(&fresh_emo).expect("fresh pretty-printed daemon should be kept");
         assert!(
