@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Emo" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/emo_light_bg</item>
+        <item name="android:statusBarColor">@color/emo_light_bg</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorPrimary">@color/emo_obsidian</item>
+        <item name="android:colorAccent">@color/emo_emerald</item>
+    </style>
+</resources>

@@ -1,0 +1,6 @@
+# Generated Android APK staging & Rust JNI build outputs
+build/
+rust-jni/target/
+*.apk
+*.idsig
+*.keystore
