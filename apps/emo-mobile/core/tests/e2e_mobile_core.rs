@@ -4,7 +4,8 @@ use emo_mobile_core::{
     CryptoError, EncryptedFrame, EncryptedSession, FrameDirection, IncomingApprovalInput,
     IncomingMessageInput, MOBILE_TRANSPORT_AAD, MessageDirection, MobileEngine, PairingError,
     RosterFilter, RosterSource, SessionRole, StateLimits, X25519Keypair, canonical_channel_badge,
-    compute_key_fingerprint, decode_public_key, emo_mobile_dispatch_json, emo_mobile_free_string,
+    compute_key_fingerprint, decode_public_key, emo_mobile_disk_body_bytes,
+    emo_mobile_dispatch_json, emo_mobile_free_string, emo_mobile_parse_pairing_uri,
     emo_mobile_version, encode_avatar_data_uri, format_pairing_uri, parse_pairing_uri,
     read_metadata_only_file, sha256_hex, write_metadata_only_file,
 };
@@ -596,6 +597,30 @@ fn c_abi_ffi_round_trip_and_safety() {
     unsafe { emo_mobile_free_string(snap_ptr) };
     assert_eq!(snap_val["ok"], true);
     assert_eq!(snap_val["result"]["stats"]["disk_body_bytes"], 0);
+    assert_eq!(emo_mobile_disk_body_bytes(), 0);
+
+    // Direct C-ABI pairing URI validator must never leak raw pairing code.
+    let kp = X25519Keypair::generate();
+    let sample_uri = format_pairing_uri(
+        "tcp://192.168.1.10:9876",
+        &kp.public_bytes(),
+        "FFI-CODE-123456",
+        None,
+        Some("mac-ios-test"),
+        None,
+    )
+    .unwrap();
+    let uri_c = CString::new(sample_uri).unwrap();
+    let parse_ptr = unsafe { emo_mobile_parse_pairing_uri(uri_c.as_ptr(), 0) };
+    let parse_raw = unsafe { CStr::from_ptr(parse_ptr) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    unsafe { emo_mobile_free_string(parse_ptr) };
+    assert!(!parse_raw.contains("FFI-CODE-123456"));
+    let parse_val: Value = serde_json::from_str(&parse_raw).unwrap();
+    assert_eq!(parse_val["ok"], true);
+    assert_eq!(parse_val["result"]["endpoint"], "tcp://192.168.1.10:9876");
 }
 
 #[test]
