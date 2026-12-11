@@ -325,6 +325,10 @@ fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() 
 301 201 codex /opt/homebrew/bin/codex --model gpt-5.4 -p {PROMPT_CANARY}
 302 201 node node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --model claude-sonnet-4-5
 303 201 language_server_macos /Applications/Orca.app/Contents/Resources/agy-sessions/language_server_macos
+304 1 /Applications/Antigravity.app/Contents/MacOS/Antigravity /Applications/Antigravity.app/Contents/MacOS/Antigravity
+305 304 language_server /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity
+306 304 Antigravity /Applications/Antigravity.app/Contents/Frameworks/Antigravity.app --type=renderer
+307 201 agy /Users/dev/.local/bin/agy acp --cwd /Users/dev/orca/workspaces/emo/penguin --app-data-dir /Users/dev/Library/Application Support/orca/agy-sessions/a20e54be50f4
 "
     );
 
@@ -429,10 +433,41 @@ fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() 
                 ids.contains(&"bridge:gemini:gemini-live"),
                 "missing gemini bridge sock: {ids:?}"
             );
+            assert!(
+                ids.contains(&"local:antigravity:pid-304"),
+                "missing Antigravity.app main process: {ids:?}"
+            );
+            assert!(
+                !ids.contains(&"local:antigravity:pid-305"),
+                "child language_server under Antigravity.app must be deduplicated: {ids:?}"
+            );
+            assert!(
+                !ids.contains(&"local:antigravity:pid-306"),
+                "Electron renderer helper must be filtered out: {ids:?}"
+            );
+            assert!(
+                ids.contains(&"local:antigravity:pid-307"),
+                "missing agy workspace session: {ids:?}"
+            );
+            let mut seen_titles = std::collections::HashSet::new();
             for conv in &conversations {
                 assert!(
                     !conv.title.contains(PROMPT_CANARY),
                     "prompt args must never appear in discovered conversation title"
+                );
+                let low = conv.title.to_ascii_lowercase();
+                assert!(
+                    !low.starts_with("antigravity · antigravity")
+                        && !low.starts_with("codex · codex")
+                        && !low.starts_with("claude code · claude code")
+                        && !low.starts_with("gemini · gemini"),
+                    "duplicate harness prefix must never appear in conversation title: {}",
+                    conv.title
+                );
+                assert!(
+                    seen_titles.insert(conv.title.clone()),
+                    "every discovered conversation must have a distinct title (collision on `{}`)",
+                    conv.title
                 );
                 let av = conv
                     .avatar
@@ -441,6 +476,16 @@ fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() 
                 assert!(av.starts_with("data:image/svg+xml;base64,"));
                 assert!(av.len() < 1024);
             }
+            let agy_ws = conversations
+                .iter()
+                .find(|c| c.conversation_id == "local:antigravity:pid-307")
+                .expect("agy workspace session");
+            assert_eq!(agy_ws.title, "emo · penguin");
+            let agy_app = conversations
+                .iter()
+                .find(|c| c.conversation_id == "local:antigravity:pid-304")
+                .expect("Antigravity.app session");
+            assert_eq!(agy_app.title, "Antigravity");
         }
         other => panic!("expected Conversations, got {other:?}"),
     }
