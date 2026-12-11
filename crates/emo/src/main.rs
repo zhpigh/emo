@@ -496,6 +496,9 @@ enum GoalCmd {
     Show { goal_id: String },
     /// Dispatch ready steps of a goal via the autonomous routing engine.
     Dispatch { goal_id: String },
+    /// Autonomously advance a Goal DAG in topological order (halting at explicit human approval gates).
+    #[command(alias = "advance")]
+    Run { goal_id: String },
     /// Cancel a goal and zeroize its in-memory payloads.
     Cancel { goal_id: String },
 }
@@ -616,6 +619,15 @@ enum ResponderCmd {
     List {
         #[arg(long)]
         channel: Option<String>,
+    },
+    /// Inspect recent metadata-only inbound routing and anti-loop circuit-breaker events.
+    Events {
+        #[arg(long)]
+        channel: Option<String>,
+        #[arg(long)]
+        conversation: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
     },
 }
 
@@ -1016,6 +1028,7 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                 },
                 GoalCmd::Show { goal_id } => IpcCommand::GetGoal { goal_id },
                 GoalCmd::Dispatch { goal_id } => IpcCommand::DispatchGoal { goal_id },
+                GoalCmd::Run { goal_id } => IpcCommand::RunGoal { goal_id },
                 GoalCmd::Cancel { goal_id } => IpcCommand::CancelGoal { goal_id },
             };
             let data = client
@@ -1106,6 +1119,15 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                     target_id: target,
                 },
                 ResponderCmd::List { channel } => IpcCommand::ResponderList { channel },
+                ResponderCmd::Events {
+                    channel,
+                    conversation,
+                    limit,
+                } => IpcCommand::ResponderEvents {
+                    channel,
+                    conversation_id: conversation,
+                    limit,
+                },
             };
             let data = client
                 .call(command)

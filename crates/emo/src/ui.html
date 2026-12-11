@@ -1934,6 +1934,128 @@
   .step-line.awaiting_approval { border-left-color: var(--warn); }
   .step-line.failed, .step-line.canceled { border-left-color: var(--err); }
 
+  /* Stage 3 Visual DAG Step Pipeline & Live Routing/Breaker Status */
+  .dag-pipeline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .dag-step-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+  }
+  .dag-arrow {
+    color: var(--text-tertiary);
+    font-size: 13px;
+    font-weight: 600;
+    user-select: none;
+    flex-shrink: 0;
+  }
+  .dag-node {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 176px;
+    max-width: 290px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: var(--bg-workspace);
+    border: 1px solid var(--hairline-group);
+    transition: border-color .15s ease, background .15s ease;
+  }
+  .dag-node.completed { border-color: rgba(0, 168, 132, 0.34); }
+  .dag-node.running, .dag-node.dispatched { border-color: rgba(0, 122, 255, 0.36); }
+  .dag-node.awaiting_approval { border-color: var(--warn-border); background: var(--warn-tint); }
+  .dag-node.failed, .dag-node.canceled { border-color: rgba(217, 48, 37, 0.32); }
+  .dag-node-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .dag-node-id {
+    font-size: 12.5px;
+    font-weight: 620;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dag-node-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .dag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+  }
+  .dag-chip::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+    opacity: 0.85;
+  }
+  .dag-chip.pending, .dag-chip.ready { background: var(--bg-pill); color: var(--text-secondary); }
+  .dag-chip.running, .dag-chip.dispatched { background: rgba(0, 122, 255, 0.11); color: #0066d6; }
+  :root[data-theme="dark"] .dag-chip.running,
+  :root[data-theme="dark"] .dag-chip.dispatched { background: rgba(10, 132, 255, 0.22); color: #64b5ff; }
+  .dag-chip.awaiting_approval { background: var(--warn-soft); color: var(--warn); }
+  .dag-chip.completed { background: var(--accent-soft); color: var(--pill-active-text); }
+  .dag-chip.failed, .dag-chip.canceled, .dag-chip.circuit_broken { background: var(--err-soft); color: var(--err); }
+  .dag-actor-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1.5px 7px;
+    border-radius: 6px;
+    background: var(--bg-surface);
+    border: 0.5px solid var(--border-control);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 560;
+    color: var(--text);
+  }
+  .dag-gate-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1.5px 6px;
+    border-radius: 6px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 10px;
+    font-weight: 600;
+  }
+  .routing-row-tripped {
+    background: var(--warn-tint);
+  }
+  .routing-meta-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
   .action-item-box {
     padding: 10px 12px;
     border-radius: 9px;
@@ -2300,6 +2422,8 @@ function emptyStateScaffold() {
     roster: [],
     responder_rules: [],
     responder_global: {},
+    responder_events: [],
+    responder_circuit_breakers: [],
     macos_permissions: null
   };
 }
@@ -4130,6 +4254,20 @@ function renderSidebar() {
   } else if (currentView === "goals") {
     titleNode.textContent = "Goals";
     const goals = latestState.goals || [];
+    const breakers = latestState.responder_circuit_breakers || [];
+    if (breakers.length > 0) {
+      const brRow = el("div", "chat-row compact routing-row-tripped");
+      const brBody = el("div", "chat-body");
+      const brL1 = el("div", "chat-line1");
+      brL1.appendChild(el("span", "chat-name", "AI 自动路由熔断已触发"));
+      brL1.appendChild(el("span", "dag-chip circuit_broken", breakers.length + " 会话"));
+      brBody.appendChild(brL1);
+      const brL2 = el("div", "chat-line2");
+      brL2.appendChild(el("span", "chat-sub", "已安全降级为人工确认，等待处理"));
+      brBody.appendChild(brL2);
+      brRow.appendChild(brBody);
+      list.appendChild(brRow);
+    }
     if (goals.length === 0) {
       const emp = el("div", "empty-state");
       emp.appendChild(el("p", "", "暂无 AI 任务"));
@@ -4141,10 +4279,12 @@ function renderSidebar() {
       const b = el("div", "chat-body");
       const l1 = el("div", "chat-line1");
       l1.appendChild(el("span", "chat-name", g.description || g.goal_id));
-      l1.appendChild(el("span", "chip", g.state));
+      l1.appendChild(el("span", "dag-chip " + (g.state || "pending"), g.state || "pending"));
       b.appendChild(l1);
       const l2 = el("div", "chat-line2");
-      l2.appendChild(el("span", "chat-sub", (g.channel ? channelDisplayName(g.channel) : "通用") + " · " + (g.steps || []).length + " 步"));
+      const steps = g.steps || [];
+      const doneCnt = steps.filter(s => s.state === "completed").length;
+      l2.appendChild(el("span", "chat-sub", (g.channel ? channelDisplayName(g.channel) : "通用") + " · " + doneCnt + "/" + steps.length + " 步"));
       b.appendChild(l2);
       r.appendChild(b);
       list.appendChild(r);
@@ -5368,14 +5508,112 @@ function renderApprovalsWorkspace(root) {
 }
 
 // ---- TAB 4: Goals & Dispatch (Apple Inset Grouped) ----
+function dagStepStateDisplay(rawState) {
+  const st = String(rawState || "pending");
+  if (st === "dispatched") return { cls: "running", label: "running" };
+  if (st === "ready") return { cls: "pending", label: "pending" };
+  return { cls: st, label: st };
+}
+
+function responderEventLabel(kind) {
+  switch (kind) {
+    case "circuit_breaker_tripped": return { cls: "circuit_broken", text: "熔断已触发 · 降级人工确认" };
+    case "require_approval_pending": return { cls: "awaiting_approval", text: "需确认 · 待 Harness 响应" };
+    case "auto_reply_routed": return { cls: "running", text: "自动回复路由" };
+    case "auto_reply_sent": return { cls: "completed", text: "已自动回复" };
+    case "manual_only": return { cls: "pending", text: "仅人工" };
+    default: return { cls: "pending", text: kind || "routing" };
+  }
+}
+
+function breakerReasonLabel(reason) {
+  switch (reason) {
+    case "rate_limit_exceeded": return "触发频率上限";
+    case "self_echo_body": return "拦截自回声消息";
+    case "self_echo_sender": return "拦截自身发送回环";
+    case "ai_hop_limit_exceeded": return "拦截 AI 互发跳数上限";
+    default: return reason || "防死循环熔断";
+  }
+}
+
 function renderGoalsWorkspace(root) {
+  const activeBreakers = latestState.responder_circuit_breakers || [];
+  const responderEvents = latestState.responder_events || [];
+
   const hdr = el("div", "pane-header");
   hdr.appendChild(el("div", "hdr-name", "AI 任务编排"));
   hdr.appendChild(el("span", "muted", "Goals & Dispatch"));
+  if (activeBreakers.length > 0) {
+    const bPill = el("span", "dag-chip circuit_broken", "熔断保护 · " + activeBreakers.length);
+    bPill.style.marginLeft = "auto";
+    hdr.appendChild(bPill);
+  } else if (responderEvents.length > 0) {
+    const rPill = el("span", "dag-chip completed", "AI 自动路由活跃 · " + responderEvents.length);
+    rPill.style.marginLeft = "auto";
+    hdr.appendChild(rPill);
+  }
   root.appendChild(hdr);
 
   const ws = el("div", "workspace-scroll");
   const inner = el("div", "ws-inner");
+
+  // Section 0: Live AI Auto-Routing & Anti-Loop Circuit Breaker Status (metadata-only)
+  if (activeBreakers.length > 0 || responderEvents.length > 0) {
+    const secRoute = el("div", "ig-section");
+    const headRoute = el("div", "ig-header");
+    headRoute.appendChild(el("h3", "ig-title", "AI 自动路由与熔断状态"));
+    if (activeBreakers.length > 0) {
+      headRoute.appendChild(el("span", "dag-chip circuit_broken", "已熔断 " + activeBreakers.length + " 路 · 降级人工确认"));
+    } else {
+      headRoute.appendChild(el("span", "dag-chip completed", "防死循环保护正常"));
+    }
+    secRoute.appendChild(headRoute);
+
+    const cardRoute = el("div", "ig-card");
+    for (const cb of activeBreakers) {
+      const row = el("div", "ig-row stack routing-row-tripped");
+      const top = el("div", "row-between");
+      const lhs = el("div", "row-inline");
+      lhs.appendChild(el("span", "dag-chip circuit_broken", "熔断降级"));
+      lhs.appendChild(el("strong", "", channelDisplayName(cb.channel) + " · " + cb.conversation_id));
+      top.appendChild(lhs);
+      top.appendChild(el("span", "dag-actor-badge", cb.harness + (cb.model ? "/" + cb.model : "")));
+      row.appendChild(top);
+      const meta = el("div", "routing-meta-line");
+      meta.appendChild(el("span", "", breakerReasonLabel(cb.reason)));
+      meta.appendChild(el("span", "", "· 60s 轮次 " + cb.turns_in_window + "/" + cb.max_auto_turns_per_min));
+      if (cb.ai_hop_count > 0) meta.appendChild(el("span", "", "· AI 跳数 " + cb.ai_hop_count));
+      meta.appendChild(el("span", "", "· 当前策略已降级为 require_approval"));
+      row.appendChild(meta);
+      cardRoute.appendChild(row);
+    }
+    const breakerKeys = new Set(activeBreakers.map(cb => cb.channel + ":" + cb.conversation_id));
+    const recentEvents = responderEvents
+      .filter(ev => !(ev.kind === "circuit_breaker_tripped" && breakerKeys.has(ev.channel + ":" + ev.conversation_id)))
+      .slice(0, activeBreakers.length > 0 ? 2 : 3);
+    for (const ev of recentEvents) {
+      const row = el("div", "ig-row stack" + (ev.circuit_breaker_tripped ? " routing-row-tripped" : ""));
+      const top = el("div", "row-between");
+      const lhs = el("div", "row-inline");
+      const badge = responderEventLabel(ev.kind);
+      lhs.appendChild(el("span", "dag-chip " + badge.cls, badge.text));
+      lhs.appendChild(el("strong", "", channelDisplayName(ev.channel) + " · " + ev.conversation_id));
+      top.appendChild(lhs);
+      if (ev.takeover_identity || ev.harness) {
+        top.appendChild(el("span", "dag-actor-badge", ev.takeover_identity || ev.harness));
+      }
+      row.appendChild(top);
+      const meta = el("div", "routing-meta-line");
+      meta.appendChild(el("span", "", "命中层级: " + (ev.matched_scope || "global")));
+      meta.appendChild(el("span", "", "· 生效策略: " + (ev.effective_policy || ev.policy)));
+      if (ev.auto_surfaced) meta.appendChild(el("span", "", "· 已自动上浮至名册"));
+      if (ev.reason) meta.appendChild(el("span", "", "· " + breakerReasonLabel(ev.reason)));
+      row.appendChild(meta);
+      cardRoute.appendChild(row);
+    }
+    secRoute.appendChild(cardRoute);
+    inner.appendChild(secRoute);
+  }
 
   // Section 1: Online AI Actors
   const secActors = el("div", "ig-section");
@@ -5390,14 +5628,107 @@ function renderGoalsWorkspace(root) {
   const actRow = el("div", "row-inline");
   if (actors.length === 0) actRow.appendChild(el("span", "muted", "暂无已注册的 AI 成员"));
   for (const a of actors) {
-    actRow.appendChild(el("span", "chip ok", a.actor_id + " · " + (a.capabilities || []).join("/") + " · " + a.active_steps + "/" + a.max_concurrency));
+    const label = (a.display_name ? a.display_name + " (" + a.actor_id + ")" : a.actor_id)
+      + " · " + (a.capabilities || []).join("/")
+      + " · " + a.active_steps + "/" + a.max_concurrency;
+    actRow.appendChild(el("span", "dag-chip " + (a.healthy ? "completed" : "pending"), label));
   }
   rActors.appendChild(actRow);
   cardActors.appendChild(rActors);
   secActors.appendChild(cardActors);
   inner.appendChild(secActors);
 
-  // Section 2: Create & Dispatch Goal
+  // Section 2: Goals List with Live Visual DAG Step Progress
+  const goals = (latestState.goals || []).slice().reverse();
+  if (goals.length > 0) {
+    const secGoals = el("div", "ig-section");
+    const hGoals = el("div", "ig-header");
+    hGoals.appendChild(el("h3", "ig-title", "任务列表与 DAG 进度"));
+    hGoals.appendChild(el("span", "chip", goals.length + " 个目标"));
+    secGoals.appendChild(hGoals);
+    const cardGoals = el("div", "ig-card");
+    for (const g of goals) {
+      const row = el("div", "ig-row stack");
+      const top = el("div", "row-between");
+      top.appendChild(el("strong", "", g.description || g.goal_id));
+      top.appendChild(el("span", "dag-chip " + (g.state || "pending"), g.state || "pending"));
+      row.appendChild(top);
+      const steps = g.steps || [];
+      const doneCnt = steps.filter(s => s.state === "completed").length;
+      const subText = (g.channel ? channelDisplayName(g.channel) + " · " + (g.target || "*") : "通用")
+        + " · 进度 " + doneCnt + "/" + steps.length
+        + " · 派发 " + g.total_dispatches + " 次";
+      row.appendChild(el("div", "muted", subText));
+
+      // Visual DAG step progress pipeline
+      const pipe = el("div", "dag-pipeline");
+      steps.forEach((st, idx) => {
+        const wrap = el("div", "dag-step-wrap");
+        if (idx > 0) {
+          wrap.appendChild(el("span", "dag-arrow", "→"));
+        }
+        const disp = dagStepStateDisplay(st.state);
+        const node = el("div", "dag-node " + disp.cls);
+        const nTop = el("div", "dag-node-top");
+        nTop.appendChild(el("span", "dag-node-id", st.step_id));
+        nTop.appendChild(el("span", "dag-chip " + disp.cls, disp.label));
+        node.appendChild(nTop);
+
+        const nMeta = el("div", "dag-node-meta");
+        if (st.assigned_actor_id) {
+          nMeta.appendChild(el("span", "dag-actor-badge", st.assigned_actor_id));
+        } else if ((st.required_capabilities || []).length > 0) {
+          nMeta.appendChild(el("span", "", "能力: " + st.required_capabilities.join(", ")));
+        }
+        if (st.outbound_delivery) {
+          nMeta.appendChild(el("span", "dag-gate-pill", "外发需确认"));
+        }
+        if (st.plugin_action) {
+          nMeta.appendChild(el("span", "dag-gate-pill", st.plugin_action));
+        }
+        if ((st.depends_on || []).length > 0) {
+          nMeta.appendChild(el("span", "", "← " + st.depends_on.join(", ")));
+        }
+        node.appendChild(nMeta);
+        wrap.appendChild(node);
+        pipe.appendChild(wrap);
+      });
+      row.appendChild(pipe);
+
+      if (g.state === "pending" || g.state === "running" || g.state === "awaiting_approval") {
+        const acts = el("div", "row-inline");
+        acts.style.marginTop = "6px";
+        const runBtn = el("button", "btn sm primary pill", "自动推进 / 运行");
+        runBtn.onclick = async () => {
+          try {
+            const res = await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/run", "POST", {});
+            const st = res && res.goal ? res.goal.state : "";
+            if (st === "awaiting_approval") {
+              showToast("已推进至人工确认门禁，请在「待确认」中审批");
+            } else if (st === "completed") {
+              showToast("目标 DAG 已全部完成");
+            } else {
+              showToast("已推进目标执行");
+            }
+            await refresh();
+          } catch (e) { showToast(e.message, true); }
+        };
+        const dB = el("button", "btn sm pill", "仅派发");
+        dB.onclick = async () => { try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/dispatch", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
+        const cB = el("button", "btn sm danger pill", "取消");
+        cB.onclick = async () => { try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/cancel", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
+        acts.appendChild(runBtn);
+        acts.appendChild(dB);
+        acts.appendChild(cB);
+        row.appendChild(acts);
+      }
+      cardGoals.appendChild(row);
+    }
+    secGoals.appendChild(cardGoals);
+    inner.appendChild(secGoals);
+  }
+
+  // Section 3: Create & Dispatch Goal
   const secNew = el("div", "ig-section");
   const headNew = el("div", "ig-header");
   headNew.appendChild(el("h3", "ig-title", "新建并派发目标"));
@@ -5495,46 +5826,6 @@ function renderGoalsWorkspace(root) {
   cardNew.appendChild(fNew);
   secNew.appendChild(cardNew);
   inner.appendChild(secNew);
-
-  // Section 3: Goals List
-  const goals = (latestState.goals || []).slice().reverse();
-  if (goals.length > 0) {
-    const secGoals = el("div", "ig-section");
-    const hGoals = el("div", "ig-header");
-    hGoals.appendChild(el("h3", "ig-title", "任务列表"));
-    secGoals.appendChild(hGoals);
-    const cardGoals = el("div", "ig-card");
-    for (const g of goals) {
-      const row = el("div", "ig-row stack");
-      const top = el("div", "row-between");
-      top.appendChild(el("strong", "", g.description || g.goal_id));
-      top.appendChild(el("span", "chip", g.state));
-      row.appendChild(top);
-      row.appendChild(el("div", "muted", (g.channel ? channelDisplayName(g.channel) + " · " + (g.target || "*") : "通用") + " · 派发 " + g.total_dispatches + " 次"));
-      for (const st of (g.steps || [])) {
-        const sl = el("div", "step-line " + st.state);
-        sl.textContent = st.step_id
-          + " · " + st.state
-          + (st.assigned_actor_id ? " · " + st.assigned_actor_id : "")
-          + (st.plugin_action ? " · " + st.plugin_action : "");
-        row.appendChild(sl);
-      }
-      if (g.state === "pending" || g.state === "running" || g.state === "awaiting_approval") {
-        const acts = el("div", "row-inline");
-        acts.style.marginTop = "4px";
-        const dB = el("button", "btn sm primary pill", "派发");
-        dB.onclick = async () => { try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/dispatch", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
-        const cB = el("button", "btn sm danger pill", "取消");
-        cB.onclick = async () => { try { await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/cancel", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
-        acts.appendChild(dB);
-        acts.appendChild(cB);
-        row.appendChild(acts);
-      }
-      cardGoals.appendChild(row);
-    }
-    secGoals.appendChild(cardGoals);
-    inner.appendChild(secGoals);
-  }
 
   // Section 4: Active AI Sessions
   const sessions = latestState.sessions || [];

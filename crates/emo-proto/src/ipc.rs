@@ -288,6 +288,10 @@ pub enum IpcCommand {
     DispatchGoal {
         goal_id: String,
     },
+    #[serde(alias = "goal.run", alias = "goal.advance", alias = "advance_goal")]
+    RunGoal {
+        goal_id: String,
+    },
     CancelGoal {
         goal_id: String,
     },
@@ -349,6 +353,15 @@ pub enum IpcCommand {
     ResponderList {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<String>,
+    },
+    #[serde(alias = "responder.events")]
+    ResponderEvents {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
     },
 }
 
