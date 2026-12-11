@@ -447,3 +447,96 @@ fn e2e_per_channel_opt_in_contact_and_chat_scopes_dedup_and_drag_markup() {
 
     let _ = run_emo(&emo_bin, &emo_home, &["daemon", "stop"]);
 }
+
+fn css_block<'a>(html: &'a str, selector: &str) -> &'a str {
+    let idx = html
+        .find(selector)
+        .unwrap_or_else(|| panic!("CSS selector `{selector}` missing"));
+    let rest = &html[idx..];
+    let open = rest.find('{').expect("opening brace");
+    let close = rest[open..].find('}').expect("closing brace");
+    &rest[open + 1..open + close]
+}
+
+#[test]
+fn regression_scope_modal_compact_layout_and_toast_clear_of_send_button() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let desktop_html = fs::read_to_string(manifest_dir.join("src/ui.html")).unwrap();
+    let mobile_html =
+        fs::read_to_string(manifest_dir.join("../../apps/emo-mobile/shared-ui/index.html"))
+            .unwrap();
+
+    // 1. Scope modal width & compact segmented control (must NOT inherit width: 100% or oversized min-width).
+    let scope_sheet = css_block(&desktop_html, ".modal-sheet.scope-sheet {");
+    assert!(
+        scope_sheet.contains("width: min(700px, 92vw);"),
+        "scope-sheet must use min(700px, 92vw): {scope_sheet}"
+    );
+
+    let scope_seg = css_block(&desktop_html, ".scope-sheet .seg-ctrl {");
+    assert!(
+        scope_seg.contains("width: auto;") && scope_seg.contains("min-width: 0;"),
+        "scope-sheet .seg-ctrl must override width: 100% with compact width: auto + min-width: 0: {scope_seg}"
+    );
+    assert!(
+        !scope_seg.contains("width: 100%"),
+        "scope-sheet .seg-ctrl must never stretch to 100%: {scope_seg}"
+    );
+
+    let scope_seg_btn = css_block(&desktop_html, ".scope-sheet .seg-btn {");
+    assert!(
+        scope_seg_btn.contains("padding: 4px 12px;") && scope_seg_btn.contains("flex: 0 0 auto;"),
+        "scope-sheet .seg-btn must stay compact: {scope_seg_btn}"
+    );
+
+    // 2. Left channel info shrinks cleanly with ellipsis; right actions & pick button never shrink/clip.
+    let scope_meta = css_block(&desktop_html, ".scope-channel-meta {");
+    assert!(
+        scope_meta.contains("flex: 1 1 0;")
+            && scope_meta.contains("min-width: 0;")
+            && scope_meta.contains("overflow: hidden;"),
+        "scope-channel-meta must truncate cleanly: {scope_meta}"
+    );
+
+    let scope_actions = css_block(
+        &desktop_html,
+        ".scope-channel-controls,\n  .scope-channel-actions {",
+    );
+    assert!(
+        scope_actions.contains("display: flex;")
+            && scope_actions.contains("gap: 8px;")
+            && scope_actions.contains("flex-shrink: 0;"),
+        "scope-channel-actions must stay flex-shrink: 0: {scope_actions}"
+    );
+
+    let pick_btn = css_block(&desktop_html, ".scope-pick-btn {");
+    assert!(
+        pick_btn.contains("white-space: nowrap;")
+            && pick_btn.contains("flex-shrink: 0;")
+            && pick_btn.contains("padding: 5px 11px;")
+            && pick_btn.contains("border-radius: 8px;"),
+        "scope-pick-btn must stay crisp and unclipped: {pick_btn}"
+    );
+
+    // Clicking a channel row in selected mode toggles picker (excluding clicks inside .seg-ctrl).
+    assert!(desktop_html.contains("scope-channel-row\" + (!isAll ? \" pickable\" : \"\")"));
+    assert!(desktop_html.contains(r#"closest(".seg-ctrl, .scope-pick-btn")"#));
+
+    // 3. Toast must never overlap the bottom-right green Send button.
+    let toast_css = css_block(&desktop_html, "  .toast {");
+    assert!(
+        toast_css.contains("top: 64px;") && !toast_css.contains("bottom: 20px;"),
+        "desktop .toast must not float at bottom: 20px over the Send button: {toast_css}"
+    );
+    assert!(
+        !mobile_html.contains(".toast {\n      bottom: 20px;"),
+        "mobile desktop-breakpoint .toast must not float at bottom: 20px over composer"
+    );
+
+    // 4. Filter bar segmented control must not stretch to 100% and clip sibling dropdown pill.
+    let filter_seg = css_block(&desktop_html, ".filter-bar .seg-ctrl {");
+    assert!(
+        filter_seg.contains("width: auto;") && filter_seg.contains("min-width: 0;"),
+        "filter-bar .seg-ctrl must keep width: auto + min-width: 0: {filter_seg}"
+    );
+}

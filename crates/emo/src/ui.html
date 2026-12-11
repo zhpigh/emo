@@ -433,6 +433,7 @@
     justify-content: space-between;
     gap: 8px;
     flex-shrink: 0;
+    min-width: 0;
   }
   .sb-title {
     font-size: 20px;
@@ -441,6 +442,10 @@
     color: var(--text);
     margin: 0;
     line-height: 1.2;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .icon-btn {
     position: relative;
@@ -514,11 +519,16 @@
   .filter-bar {
     display: flex;
     align-items: center;
-    gap: 5px;
+    flex-wrap: wrap;
+    gap: 5px 4px;
     padding: 0 12px 10px;
     flex-shrink: 0;
     min-width: 0;
-    overflow: hidden;
+  }
+  .filter-bar .seg-ctrl {
+    width: auto;
+    flex: 1 1 0;
+    min-width: 0;
   }
   .fpill {
     flex-shrink: 0;
@@ -527,12 +537,13 @@
     background: var(--bg-pill);
     color: var(--text-secondary);
     border-radius: 999px;
-    padding: 0 9px;
+    padding: 0 8px;
     font-size: 11.5px;
     font-weight: 520;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
+    white-space: nowrap;
     transition: background 0.12s ease, color 0.12s ease;
   }
   .fpill:hover { background: var(--bg-pill-hover); color: var(--text); }
@@ -891,9 +902,11 @@
     display: flex;
     align-items: center;
     gap: 11px;
+    flex: 1 1 0;
     min-width: 0;
+    overflow: hidden;
   }
-  .hdr-meta { min-width: 0; }
+  .hdr-meta { flex: 1 1 0; min-width: 0; overflow: hidden; }
   .hdr-name {
     font-size: 14.5px;
     font-weight: 600;
@@ -1425,7 +1438,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 8px 16px;
     padding: 10px 16px;
     min-height: 44px;
     position: relative;
@@ -1434,6 +1448,7 @@
   .ig-row.stack {
     flex-direction: column;
     align-items: stretch;
+    flex-wrap: nowrap;
     gap: 10px;
   }
   .ig-row + .ig-row::before {
@@ -1451,7 +1466,7 @@
     transition: background 0.3s ease;
   }
   .ig-label-col {
-    flex: 1;
+    flex: 1 1 180px;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -1593,7 +1608,7 @@
     transition: color 0.12s ease;
   }
   .plugin-micro-link:hover { color: var(--err); }
-  details.sub-disc.inline-disc { margin-top: 0; }
+  details.sub-disc.inline-disc { margin-top: 0; max-width: 100%; min-width: 0; }
   details.sub-disc.inline-disc > summary {
     font-size: 11.5px;
     color: var(--text-secondary);
@@ -1653,6 +1668,10 @@
     align-items: center;
     gap: 6px;
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+    max-width: 100%;
+    text-align: right;
+    word-break: break-word;
   }
 
   /* Apple Contact Profile Hero Card */
@@ -1800,6 +1819,7 @@
     top: 58px;
     right: 20px;
     width: 316px;
+    max-width: calc(100vw - 24px);
     background: var(--surface-popover);
     border: 1px solid var(--border-popover);
     backdrop-filter: saturate(180%) blur(20px);
@@ -1828,7 +1848,7 @@
   .modal-backdrop.show { display: flex; }
   .modal-sheet {
     width: 100%;
-    max-width: 460px;
+    max-width: min(460px, calc(100vw - 32px));
     background: var(--surface-popover);
     border: 1px solid var(--border-popover);
     backdrop-filter: saturate(180%) blur(20px);
@@ -2087,12 +2107,14 @@
 
   .toast {
     position: fixed;
-    right: 20px;
-    bottom: 20px;
-    max-width: 420px;
-    padding: 10px 14px;
+    top: 64px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: min(440px, calc(100vw - 32px));
+    padding: 9px 14px;
     border-radius: 11px;
     background: var(--bg-elevated);
+    border: 0.5px solid var(--border-popover);
     backdrop-filter: saturate(180%) blur(20px);
     -webkit-backdrop-filter: saturate(180%) blur(20px);
     color: var(--text);
@@ -2319,15 +2341,16 @@
   }
   .apple-dd-trigger.pill {
     height: 26px;
-    padding: 0 9px 0 11px;
+    padding: 0 8px 0 10px;
     border-radius: 999px;
     border: 1px solid transparent;
     background: var(--bg-pill);
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 520;
-    max-width: 124px;
-    flex-shrink: 0;
+    max-width: 116px;
+    min-width: 0;
+    flex-shrink: 1;
   }
   .apple-dd-trigger.pill:hover {
     background: var(--bg-pill-hover);
@@ -2526,7 +2549,9 @@
     font-size: 11.5px;
     font-weight: 560;
     cursor: pointer;
-    max-width: 230px;
+    max-width: min(210px, 28vw);
+    min-width: 0;
+    flex-shrink: 1;
     transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
   }
   .takeover-pill:hover {
@@ -3127,8 +3152,8 @@
 
   /* Apple Frosted Sync Scope Sheet (Chats & Contacts opt-in loading scope) */
   .modal-sheet.scope-sheet {
-    width: min(680px, calc(100vw - 40px));
-    max-width: min(680px, calc(100vw - 40px));
+    width: min(700px, 92vw);
+    max-width: min(700px, 92vw);
     max-height: min(84vh, 720px);
     display: flex;
     flex-direction: column;
@@ -3146,25 +3171,33 @@
     padding: 14px 18px;
     border-bottom: 0.5px solid var(--hairline);
     flex-shrink: 0;
+    min-width: 0;
   }
   .scope-sheet-head-left {
     display: flex;
     align-items: center;
     gap: 12px;
+    flex: 1 1 0;
     min-width: 0;
+    overflow: hidden;
   }
   .scope-sheet .modal-title {
     white-space: nowrap;
     flex-shrink: 0;
   }
   .scope-sheet .seg-ctrl {
+    width: auto;
+    min-width: 0;
+    height: auto;
     flex-shrink: 0;
   }
   .scope-sheet .seg-btn {
+    flex: 0 0 auto;
     white-space: nowrap;
     overflow: visible;
     text-overflow: clip;
-    padding: 0 11px;
+    padding: 4px 12px;
+    line-height: 1.35;
   }
   .scope-sheet-body {
     flex: 1;
@@ -3187,26 +3220,36 @@
     border-radius: 12px;
     overflow: hidden;
   }
+  .scope-channel-card > [data-scope-channel] + [data-scope-channel] {
+    border-top: 0.5px solid var(--hairline);
+  }
   .scope-channel-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 14px;
-    border-bottom: 0.5px solid var(--hairline);
+    padding: 12px 16px;
+    min-width: 0;
   }
-  .scope-channel-row:last-child {
-    border-bottom: none;
+  .scope-channel-row.pickable {
+    cursor: pointer;
+    transition: background 100ms ease;
+  }
+  .scope-channel-row.pickable:hover {
+    background: var(--bg-row-hover);
   }
   .scope-channel-left {
     display: flex;
     align-items: center;
     gap: 10px;
+    flex: 1 1 0;
     min-width: 0;
-    flex: 1;
+    overflow: hidden;
   }
   .scope-channel-meta {
+    flex: 1 1 0;
     min-width: 0;
+    overflow: hidden;
   }
   .scope-channel-name {
     font-size: 13.5px;
@@ -3220,28 +3263,36 @@
     font-size: 12px;
     color: var(--text-muted);
     margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .scope-channel-status.all-mode {
     color: var(--pill-active-text);
   }
-  .scope-channel-controls {
+  .scope-channel-controls,
+  .scope-channel-actions {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-shrink: 0;
   }
   .scope-pick-btn {
-    height: 28px;
-    padding: 0 11px;
-    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 11px;
+    border-radius: 8px;
     border: 0.5px solid var(--border-control);
     background: var(--bg-control);
     color: var(--text);
     font-size: 12px;
     font-weight: 500;
+    line-height: 1.35;
     cursor: pointer;
     transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
     white-space: nowrap;
+    flex-shrink: 0;
   }
   .scope-pick-btn:hover {
     background: var(--bg-hover);
@@ -3363,10 +3414,13 @@
     padding: 12px 18px;
     border-top: 0.5px solid var(--hairline);
     flex-shrink: 0;
+    min-width: 0;
   }
   .scope-foot-note {
     font-size: 11.5px;
     color: var(--text-muted);
+    flex: 1 1 0;
+    min-width: 0;
   }
   .scope-badge-inline {
     display: inline-flex;
@@ -3397,6 +3451,8 @@
     align-items: center;
     gap: 4px;
     margin-right: 2px;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
   }
   .hdr-scope-pill:hover {
@@ -3443,7 +3499,7 @@
   <section id="listSidebar" class="sidebar">
     <div class="sb-head" data-drag-region="true">
       <h1 id="sbTitle" class="sb-title">Chats</h1>
-      <div id="sbHeadActions" class="row-inline" style="gap:2px;"></div>
+      <div id="sbHeadActions" class="row-inline" style="gap:2px;flex-shrink:0;flex-wrap:nowrap;"></div>
     </div>
     <div id="sbSearchWrap" class="sb-search-wrap">
       <div class="search-box">
@@ -6047,7 +6103,25 @@ async function openSyncScopeSheet(initialResource = "contacts", focusChannel = n
         const wrap = el("div", "");
         wrap.setAttribute("data-scope-channel", ch.channel_id);
 
-        const row = el("div", "scope-channel-row");
+        const togglePicker = () => {
+          if (isExpanded) {
+            expandedChannel = null;
+          } else {
+            expandedChannel = ch.channel_id;
+            pickerSearch = "";
+            pickerKind = "all";
+            ensurePickerLoaded(activeResource, ch.channel_id);
+          }
+          renderSheet();
+        };
+
+        const row = el("div", "scope-channel-row" + (!isAll ? " pickable" : ""));
+        if (!isAll) {
+          row.onclick = (ev) => {
+            if (ev.target && typeof ev.target.closest === "function" && ev.target.closest(".seg-ctrl, .scope-pick-btn")) return;
+            togglePicker();
+          };
+        }
         const left = el("div", "scope-channel-left");
         left.appendChild(makeAvatar(ch.display_name, ch.channel_id, ch.channel_id, ch.display_name, "sm"));
         const meta = el("div", "scope-channel-meta");
@@ -6061,13 +6135,14 @@ async function openSyncScopeSheet(initialResource = "contacts", focusChannel = n
         left.appendChild(meta);
         row.appendChild(left);
 
-        const ctrls = el("div", "scope-channel-controls");
+        const ctrls = el("div", "scope-channel-controls scope-channel-actions");
         const modeSeg = el("div", "seg-ctrl sm");
         for (const [mv, ml] of [["selected", "仅指定"], ["all", "加载全部"]]) {
           const mb = el("button", "seg-btn" + (draft.mode === mv ? " active" : ""), ml);
           mb.type = "button";
           mb.setAttribute("data-scope-mode", ch.channel_id + ":" + mv);
-          mb.onclick = () => {
+          mb.onclick = (ev) => {
+            ev.stopPropagation();
             if (draft.mode !== mv) {
               draft.mode = mv;
               draft.dirty = true;
@@ -6090,20 +6165,15 @@ async function openSyncScopeSheet(initialResource = "contacts", focusChannel = n
           const pickBtn = el(
             "button",
             "scope-pick-btn" + (isExpanded ? " open" : ""),
-            isExpanded ? "收起列表" : ("挑选" + noun)
+            isExpanded ? "收起" : "挑选"
           );
           pickBtn.type = "button";
+          pickBtn.title = isExpanded ? "收起列表" : ("挑选" + noun);
+          pickBtn.setAttribute("aria-label", isExpanded ? "收起列表" : ("挑选" + noun));
           pickBtn.setAttribute("data-scope-pick", ch.channel_id);
-          pickBtn.onclick = () => {
-            if (isExpanded) {
-              expandedChannel = null;
-            } else {
-              expandedChannel = ch.channel_id;
-              pickerSearch = "";
-              pickerKind = "all";
-              ensurePickerLoaded(activeResource, ch.channel_id);
-            }
-            renderSheet();
+          pickBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            togglePicker();
           };
           ctrls.appendChild(pickBtn);
         }
@@ -6250,6 +6320,8 @@ async function openSyncScopeSheet(initialResource = "contacts", focusChannel = n
     foot.appendChild(el("span", "scope-foot-note", "仅存渠道范围与 ID 元数据 · 正文与头像 0 落盘"));
     const footActs = el("div", "row-inline");
     footActs.style.gap = "8px";
+    footActs.style.flexShrink = "0";
+    footActs.style.flexWrap = "nowrap";
     const cancelBtn = el("button", "btn sm pill", "取消");
     cancelBtn.type = "button";
     cancelBtn.onclick = closeModal;
@@ -8883,8 +8955,13 @@ function renderApprovalsWorkspace(root) {
       const row = el("div", "ig-row stack");
       const top = el("div", "row-between");
       const lhs = el("div", "row-inline");
+      lhs.style.flex = "1 1 0";
+      lhs.style.minWidth = "0";
+      lhs.style.flexWrap = "nowrap";
       lhs.appendChild(makeAvatar(title, m.channel + ":" + m.target, m.channel, chName, "sm", vis.avatar));
       const meta = el("div", "");
+      meta.style.minWidth = "0";
+      meta.style.flex = "1";
       meta.appendChild(el("div", "hdr-name", m.plugin_action ? (title + " · " + m.plugin_action) : title));
       meta.appendChild(el("div", "muted", chName + " · " + (m.plugin_action ? (m.requested_by + " 请求执行动作") : (m.requested_by + " 起草")) + (m.created_at_ms ? (" · " + formatRowTime(m.created_at_ms)) : "")));
       lhs.appendChild(meta);
@@ -9264,18 +9341,24 @@ function renderGoalsWorkspace(root) {
     for (const s of sessions) {
       const row = el("div", "ig-row inset-avatar");
       const lhs = el("div", "row-inline");
+      lhs.style.flex = "1 1 0";
+      lhs.style.minWidth = "0";
+      lhs.style.flexWrap = "nowrap";
       const chName = channelDisplayName(s.channel);
       const rEntry = rosterEntryFor(s.channel, s.conversation_id);
       const vis = lookupVisualFor(s.channel, s.conversation_id);
       const name = (rEntry && rEntry.title) || s.conversation_id;
       lhs.appendChild(makeAvatar(name, s.channel + ":" + s.conversation_id, s.channel, chName, "sm", vis.avatar));
       const info = el("div", "");
+      info.style.minWidth = "0";
+      info.style.flex = "1";
       info.appendChild(el("div", "hdr-name", name));
       info.appendChild(el("div", "muted", chName + " · " + (s.assigned_actor_id || "未分配")));
       lhs.appendChild(info);
       row.appendChild(lhs);
 
       const rhs = el("div", "row-inline");
+      rhs.style.flexShrink = "0";
       rhs.appendChild(el("span", "chip", s.state));
       if (s.state !== "resolved") {
         const hB = el("button", "btn sm", "交接");
@@ -9728,7 +9811,7 @@ function renderSettingsChannels(inner) {
             else expandedPluginCreds.delete(p.id);
           };
           det.appendChild(el("summary", "", "配置凭据（只写）"));
-          const wrap = el("div", ""); wrap.style.marginTop = "8px"; wrap.style.minWidth = "280px";
+          const wrap = el("div", ""); wrap.style.marginTop = "8px"; wrap.style.width = "100%"; wrap.style.maxWidth = "400px"; wrap.style.minWidth = "0";
           const inputs = {};
           for (const k of envKeys) {
             const lbl = el("label", "fld"); lbl.appendChild(el("span", "", k + ((p.required_env || []).includes(k) ? " *" : "")));
@@ -9760,7 +9843,7 @@ function renderSettingsChannels(inner) {
             else expandedPluginActions.delete(p.id);
           };
           aDet.appendChild(el("summary", "", "扩展动作 (" + p.actions.length + ")"));
-          const aWrap = el("div", ""); aWrap.style.minWidth = "320px";
+          const aWrap = el("div", ""); aWrap.style.width = "100%"; aWrap.style.maxWidth = "440px"; aWrap.style.minWidth = "0";
           for (const act of p.actions) {
             const ab = el("div", "action-item-box");
             ab.appendChild(el("strong", "", act.name + (act.requires_approval ? " · 需确认" : "")));
