@@ -3,8 +3,11 @@
 //! embedded `ui.html` via `include_str!`.
 
 use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use emo_core::{constant_time_eq, generate_hex_token};
 use emo_daemon::{EmoHome, IpcClient, render_qr};
@@ -14,10 +17,359 @@ use emo_proto::{
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
 
 const UI_HTML: &str = include_str!("ui.html");
 const MAX_HTTP_BODY: usize = 256 * 1024;
+const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+const SSE_WATCHER_INTERVAL: Duration = Duration::from_millis(1000);
+const AI_DRAFT_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_AI_CONTEXT_MESSAGES: usize = 16;
+const MAX_AI_CONTEXT_CHARS: usize = 600;
+
+#[derive(Debug, Clone)]
+struct SseEvent {
+    event: &'static str,
+    data_json: String,
+}
+
+#[derive(Clone)]
+struct SseHub {
+    tx: broadcast::Sender<SseEvent>,
+}
+
+impl SseHub {
+    fn new() -> Self {
+        let (tx, _) = broadcast::channel(128);
+        Self { tx }
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<SseEvent> {
+        self.tx.subscribe()
+    }
+
+    fn publish(&self, event: &'static str, payload: &Value) {
+        if self.tx.receiver_count() == 0 {
+            return;
+        }
+        if let Ok(data_json) = serde_json::to_string(payload) {
+            let _ = self.tx.send(SseEvent { event, data_json });
+        }
+    }
+
+    fn spawn_watcher(&self, client: Arc<IpcClient>) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(SSE_WATCHER_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut prev: Option<StateFingerprints> = None;
+
+            loop {
+                ticker.tick().await;
+                if hub.tx.receiver_count() == 0 {
+                    prev = None;
+                    continue;
+                }
+                let next = collect_state_fingerprints(&client).await;
+                let now_ms = now_unix_ms();
+                if let Some(ref old) = prev {
+                    if next.conversations_hash != old.conversations_hash {
+                        hub.publish(
+                            "conversations_updated",
+                            &json!({
+                                "ts_ms": now_ms,
+                                "count": next.conversations_count,
+                            }),
+                        );
+                    }
+                    if next.messages_hash != old.messages_hash {
+                        hub.publish(
+                            "messages_updated",
+                            &json!({
+                                "ts_ms": now_ms,
+                                "max_seq": next.messages_max_seq,
+                                "conversations": next.latest_message_meta,
+                            }),
+                        );
+                    }
+                    if next.approvals_hash != old.approvals_hash {
+                        hub.publish(
+                            "approvals_updated",
+                            &json!({
+                                "ts_ms": now_ms,
+                                "pending": next.approvals_pending,
+                                "total": next.approvals_total,
+                            }),
+                        );
+                    }
+                    if next.plugins_hash != old.plugins_hash {
+                        hub.publish(
+                            "plugins_updated",
+                            &json!({
+                                "ts_ms": now_ms,
+                                "connected": next.plugins_connected,
+                                "total": next.plugins_total,
+                            }),
+                        );
+                    }
+                    if next.goals_hash != old.goals_hash {
+                        hub.publish(
+                            "goals_updated",
+                            &json!({
+                                "ts_ms": now_ms,
+                                "count": next.goals_count,
+                            }),
+                        );
+                    }
+                    if next.sessions_hash != old.sessions_hash {
+                        hub.publish(
+                            "sessions_updated",
+                            &json!({
+                                "ts_ms": now_ms,
+                                "count": next.sessions_count,
+                            }),
+                        );
+                    }
+                }
+                prev = Some(next);
+            }
+        });
+    }
+}
+
+#[derive(Debug, Default)]
+struct StateFingerprints {
+    conversations_hash: u64,
+    conversations_count: usize,
+    messages_hash: u64,
+    messages_max_seq: u64,
+    latest_message_meta: Vec<Value>,
+    approvals_hash: u64,
+    approvals_pending: usize,
+    approvals_total: usize,
+    plugins_hash: u64,
+    plugins_connected: usize,
+    plugins_total: usize,
+    goals_hash: u64,
+    goals_count: usize,
+    sessions_hash: u64,
+    sessions_count: usize,
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+async fn collect_state_fingerprints(client: &IpcClient) -> StateFingerprints {
+    let call_timeout = Duration::from_secs(2);
+    let (convs_res, msgs_res, aprs_res, plugs_res, goals_res, sess_res) = tokio::join!(
+        tokio::time::timeout(
+            call_timeout,
+            client.call(IpcCommand::ListConversations { channel: None })
+        ),
+        tokio::time::timeout(
+            call_timeout,
+            client.call(IpcCommand::ReadMessages {
+                channel: None,
+                conversation_id: None,
+                since_seq: None,
+                limit: Some(60),
+            })
+        ),
+        tokio::time::timeout(
+            call_timeout,
+            client.call(IpcCommand::ListApprovals {
+                pending_only: false,
+            })
+        ),
+        tokio::time::timeout(call_timeout, client.call(IpcCommand::ListPlugins)),
+        tokio::time::timeout(
+            call_timeout,
+            client.call(IpcCommand::ListGoals { state: None })
+        ),
+        tokio::time::timeout(call_timeout, client.call(IpcCommand::ListSessions)),
+    );
+
+    let mut fp = StateFingerprints::default();
+
+    // Conversations metadata fingerprint (never hashes or stores avatars/bodies).
+    if let Ok(Ok(v)) = convs_res
+        && let Some(arr) = v.get("conversations").and_then(Value::as_array)
+    {
+        fp.conversations_count = arr.len();
+        let mut h = DefaultHasher::new();
+        arr.len().hash(&mut h);
+        for item in arr {
+            item.get("channel").and_then(Value::as_str).hash(&mut h);
+            item.get("conversation_id")
+                .and_then(Value::as_str)
+                .hash(&mut h);
+            item.get("title").and_then(Value::as_str).hash(&mut h);
+            item.get("unread_count")
+                .and_then(Value::as_u64)
+                .hash(&mut h);
+            item.get("last_timestamp_ms")
+                .or_else(|| item.get("last_activity_ms"))
+                .and_then(Value::as_u64)
+                .hash(&mut h);
+        }
+        fp.conversations_hash = h.finish();
+    }
+
+    // Messages metadata-only fingerprint (strictly Envelope metadata, zero text/body).
+    if let Ok(Ok(v)) = msgs_res
+        && let Some(arr) = v.get("messages").and_then(Value::as_array)
+    {
+        let mut h = DefaultHasher::new();
+        arr.len().hash(&mut h);
+        let mut per_conv: BTreeMap<(String, String), (u64, u64, String)> = BTreeMap::new();
+        for item in arr {
+            let seq = item.get("seq").and_then(Value::as_u64).unwrap_or(0);
+            if seq > fp.messages_max_seq {
+                fp.messages_max_seq = seq;
+            }
+            let env = item.get("envelope").unwrap_or(&Value::Null);
+            let ch = env
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let cid = env
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mid = env
+                .get("message_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let ts = env.get("timestamp_ms").and_then(Value::as_u64).unwrap_or(0);
+            let sender = env
+                .get("sender_hash")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            seq.hash(&mut h);
+            ch.hash(&mut h);
+            cid.hash(&mut h);
+            mid.hash(&mut h);
+            ts.hash(&mut h);
+            if !ch.is_empty() && !cid.is_empty() {
+                let slot = per_conv
+                    .entry((ch.to_string(), cid.to_string()))
+                    .or_insert((0, 0, String::new()));
+                if seq >= slot.0 && ts >= slot.1 {
+                    *slot = (seq, ts, sender.to_string());
+                }
+            }
+        }
+        fp.messages_hash = h.finish();
+        fp.latest_message_meta = per_conv
+            .into_iter()
+            .map(|((ch, cid), (seq, ts, sender))| {
+                json!({
+                    "channel": ch,
+                    "conversation_id": cid,
+                    "seq": seq,
+                    "timestamp_ms": ts,
+                    "sender_hash": sender,
+                })
+            })
+            .collect();
+    }
+
+    // Approvals metadata fingerprint (id + state only, zero preview/body).
+    if let Ok(Ok(v)) = aprs_res
+        && let Some(arr) = v.get("approvals").and_then(Value::as_array)
+    {
+        fp.approvals_total = arr.len();
+        let mut h = DefaultHasher::new();
+        arr.len().hash(&mut h);
+        for item in arr {
+            let meta = item.get("meta").unwrap_or(item);
+            let id = meta
+                .get("approval_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let state = meta
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if state == "pending" {
+                fp.approvals_pending += 1;
+            }
+            id.hash(&mut h);
+            state.hash(&mut h);
+        }
+        fp.approvals_hash = h.finish();
+    }
+
+    // Plugins status fingerprint.
+    if let Ok(Ok(v)) = plugs_res
+        && let Some(arr) = v.get("plugins").and_then(Value::as_array)
+    {
+        fp.plugins_total = arr.len();
+        let mut h = DefaultHasher::new();
+        arr.len().hash(&mut h);
+        for item in arr {
+            let enabled = item
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let connected = item
+                .get("connected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if connected {
+                fp.plugins_connected += 1;
+            }
+            item.get("id").and_then(Value::as_str).hash(&mut h);
+            enabled.hash(&mut h);
+            connected.hash(&mut h);
+            item.get("last_error").and_then(Value::as_str).hash(&mut h);
+        }
+        fp.plugins_hash = h.finish();
+    }
+
+    // Goals fingerprint.
+    if let Ok(Ok(v)) = goals_res
+        && let Some(arr) = v.get("goals").and_then(Value::as_array)
+    {
+        fp.goals_count = arr.len();
+        let mut h = DefaultHasher::new();
+        arr.len().hash(&mut h);
+        for item in arr {
+            item.get("goal_id").and_then(Value::as_str).hash(&mut h);
+            item.get("state").and_then(Value::as_str).hash(&mut h);
+            item.get("updated_at_ms")
+                .and_then(Value::as_u64)
+                .hash(&mut h);
+        }
+        fp.goals_hash = h.finish();
+    }
+
+    // Sessions fingerprint.
+    if let Ok(Ok(v)) = sess_res
+        && let Some(arr) = v.get("sessions").and_then(Value::as_array)
+    {
+        fp.sessions_count = arr.len();
+        let mut h = DefaultHasher::new();
+        arr.len().hash(&mut h);
+        for item in arr {
+            item.get("session_id").and_then(Value::as_str).hash(&mut h);
+            item.get("assigned_actor_id")
+                .and_then(Value::as_str)
+                .hash(&mut h);
+            item.get("revision").and_then(Value::as_u64).hash(&mut h);
+            item.get("state").and_then(Value::as_str).hash(&mut h);
+        }
+        fp.sessions_hash = h.finish();
+    }
+
+    fp
+}
 
 #[cfg(target_os = "macos")]
 mod macos_perms {
@@ -79,6 +431,8 @@ pub async fn run_ui(home: EmoHome, port: u16) -> Result<(), String> {
     let token = Arc::new(generate_hex_token(32));
     let home_arc = Arc::new(home.clone());
     let client = Arc::new(IpcClient::new(home, Actor::human()));
+    let sse_hub = SseHub::new();
+    sse_hub.spawn_watcher(Arc::clone(&client));
 
     // Print the local token-gated URL to stdout and flush immediately.
     println!("http://{}/?token={}", local_addr, token);
@@ -95,8 +449,9 @@ pub async fn run_ui(home: EmoHome, port: u16) -> Result<(), String> {
                         let token = Arc::clone(&token);
                         let client = Arc::clone(&client);
                         let home_ref = Arc::clone(&home_arc);
+                        let hub = sse_hub.clone();
                         tokio::spawn(async move {
-                            let _ = handle_http(stream, &token, &client, &home_ref).await;
+                            let _ = handle_http(stream, &token, &client, &home_ref, &hub).await;
                         });
                     }
                     Err(_) => break,
@@ -112,6 +467,7 @@ async fn handle_http(
     expected_token: &str,
     client: &IpcClient,
     home: &EmoHome,
+    sse_hub: &SseHub,
 ) -> Result<(), String> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
@@ -196,6 +552,10 @@ async fn handle_http(
                 UI_HTML.as_bytes(),
             )
             .await
+        }
+        ("GET", "/api/events") => handle_sse(reader.into_inner(), write_half, sse_hub).await,
+        ("POST", "/api/ai/draft") => {
+            handle_ai_draft(&mut write_half, client, sse_hub, &body_bytes).await
         }
         ("GET", "/api/state") => {
             let daemon = client
@@ -571,7 +931,7 @@ async fn handle_http(
                 .filter(|s| !s.trim().is_empty())
                 .map(ToOwned::to_owned);
             let visibility = parse_visibility(req_body.get("visibility").and_then(Value::as_str));
-            forward_ipc(
+            let res = forward_ipc(
                 &mut write_half,
                 client,
                 IpcCommand::TakeoverConversation {
@@ -584,7 +944,10 @@ async fn handle_http(
                     visibility,
                 },
             )
-            .await
+            .await;
+            sse_hub.publish("sessions_updated", &json!({ "ts_ms": now_unix_ms() }));
+            sse_hub.publish("conversations_updated", &json!({ "ts_ms": now_unix_ms() }));
+            res
         }
 
         // ---- Generic Channels / Plugins / Secrets / Interactive Auth ----
@@ -1179,7 +1542,7 @@ async fn handle_http(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
-            forward_ipc(
+            let res = forward_ipc(
                 &mut write_half,
                 client,
                 IpcCommand::PrepareSend {
@@ -1193,7 +1556,17 @@ async fn handle_http(
                     group_id,
                 },
             )
-            .await
+            .await;
+            let ts = now_unix_ms();
+            sse_hub.publish("approvals_updated", &json!({ "ts_ms": ts }));
+            sse_hub.publish(
+                "messages_updated",
+                &json!({
+                    "ts_ms": ts,
+                    "conversations": [{ "channel": channel, "conversation_id": target, "timestamp_ms": ts }]
+                }),
+            );
+            res
         }
 
         // ---- Approvals ----
@@ -1207,7 +1580,7 @@ async fn handle_http(
                 .get("expected_body_sha256")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            forward_ipc(
+            let res = forward_ipc(
                 &mut write_half,
                 client,
                 IpcCommand::ApproveSend {
@@ -1215,19 +1588,25 @@ async fn handle_http(
                     expected_body_sha256: expected_sha,
                 },
             )
-            .await
+            .await;
+            let ts = now_unix_ms();
+            sse_hub.publish("approvals_updated", &json!({ "ts_ms": ts }));
+            sse_hub.publish("messages_updated", &json!({ "ts_ms": ts }));
+            res
         }
         ("POST", p) if p.starts_with("/api/approvals/") && p.ends_with("/reject") => {
             let approval_id = decode_segment(
                 p.trim_start_matches("/api/approvals/")
                     .trim_end_matches("/reject"),
             );
-            forward_ipc(
+            let res = forward_ipc(
                 &mut write_half,
                 client,
                 IpcCommand::RejectSend { approval_id },
             )
-            .await
+            .await;
+            sse_hub.publish("approvals_updated", &json!({ "ts_ms": now_unix_ms() }));
+            res
         }
 
         // ---- Stage 2 Sessions & Handoffs ----
@@ -2420,9 +2799,670 @@ fn build_locate_ok_response(channel: &str, conversation_id: Option<&str>, resp: 
     })
 }
 
+async fn handle_sse(
+    mut read_half: OwnedReadHalf,
+    mut write_half: OwnedWriteHalf,
+    sse_hub: &SseHub,
+) -> Result<(), String> {
+    let mut rx = sse_hub.subscribe();
+    let header = "HTTP/1.1 200 OK\r\n\
+                  Content-Type: text/event-stream; charset=utf-8\r\n\
+                  Cache-Control: no-cache, no-store\r\n\
+                  Connection: keep-alive\r\n\
+                  X-Accel-Buffering: no\r\n\
+                  X-Content-Type-Options: nosniff\r\n\r\n";
+    write_half
+        .write_all(header.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let connected_frame = format!(
+        "event: connected\ndata: {}\n\n",
+        json!({ "ok": true, "ts_ms": now_unix_ms() })
+    );
+    write_half
+        .write_all(connected_frame.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    write_half.flush().await.map_err(|e| e.to_string())?;
+
+    let mut heartbeat = tokio::time::interval(SSE_HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // First tick fires immediately; consume it so heartbeats occur every 15s.
+    heartbeat.tick().await;
+
+    let mut eof_buf = [0u8; 16];
+    loop {
+        tokio::select! {
+            recv_res = rx.recv() => {
+                match recv_res {
+                    Ok(ev) => {
+                        let frame = format_sse_frame(ev.event, &ev.data_json);
+                        if write_half.write_all(frame.as_bytes()).await.is_err()
+                            || write_half.flush().await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let frame = format_sse_frame(
+                            "conversations_updated",
+                            &json!({ "ts_ms": now_unix_ms(), "lagged": true }).to_string(),
+                        );
+                        if write_half.write_all(frame.as_bytes()).await.is_err()
+                            || write_half.flush().await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = heartbeat.tick() => {
+                if write_half.write_all(b": keepalive\n\n").await.is_err()
+                    || write_half.flush().await.is_err()
+                {
+                    break;
+                }
+            }
+            read_res = read_half.read(&mut eof_buf) => {
+                match read_res {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn format_sse_frame(event: &str, data_json: &str) -> String {
+    let clean_event = event.replace(['\r', '\n'], "");
+    let clean_data = data_json.replace(['\r', '\n'], " ");
+    format!("event: {clean_event}\ndata: {clean_data}\n\n")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AiContextMessage {
+    sender: String,
+    text: String,
+    timestamp_ms: Option<u64>,
+}
+
+fn parse_ai_context_messages(raw: Option<&Value>) -> Vec<AiContextMessage> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let start = arr.len().saturating_sub(MAX_AI_CONTEXT_MESSAGES);
+    arr[start..]
+        .iter()
+        .filter_map(|item| {
+            let text = item
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let clipped: String = text.chars().take(MAX_AI_CONTEXT_CHARS).collect();
+            let sender = item
+                .get("sender")
+                .or_else(|| item.get("sender_hash"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("对方")
+                .chars()
+                .take(64)
+                .collect();
+            let timestamp_ms = item.get("timestamp_ms").and_then(Value::as_u64);
+            Some(AiContextMessage {
+                sender,
+                text: clipped,
+                timestamp_ms,
+            })
+        })
+        .collect()
+}
+
+fn infer_ai_draft_mode(explicit_mode: Option<&str>, instruction: &str) -> &'static str {
+    match explicit_mode
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("summarize" | "summary") => return "summarize",
+        Some("handoff" | "takeover") => return "handoff",
+        Some("draft" | "reply") => return "draft",
+        _ => {}
+    }
+    let low = instruction.to_ascii_lowercase();
+    if instruction.contains("总结")
+        || instruction.contains("摘要")
+        || low.contains("summar")
+        || low.contains("recap")
+    {
+        "summarize"
+    } else if instruction.contains("接管")
+        || instruction.contains("移交")
+        || low.contains("handoff")
+        || low.contains("takeover")
+    {
+        "handoff"
+    } else {
+        "draft"
+    }
+}
+
+fn clip_preview_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+fn synthesize_in_memory_draft(
+    mode: &str,
+    harness_name: &str,
+    instruction: &str,
+    context: &[AiContextMessage],
+) -> String {
+    if mode == "summarize" {
+        if context.is_empty() {
+            return format!(
+                "【{harness_name} 会话摘要】当前会话暂无可读取的内存消息，发送或同步消息后即可生成要点总结。"
+            );
+        }
+        let mut unique_senders: Vec<&str> = Vec::new();
+        for msg in context {
+            if !unique_senders.contains(&msg.sender.as_str()) {
+                unique_senders.push(msg.sender.as_str());
+            }
+        }
+        let recent_highlights: Vec<String> = context
+            .iter()
+            .rev()
+            .take(3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m| {
+                let single_line = m.text.replace(['\r', '\n'], " ");
+                format!("• {}：{}", m.sender, clip_preview_chars(&single_line, 72))
+            })
+            .collect();
+        return format!(
+            "【会话要点 · 最近 {} 条内存消息（{} 位参与者）】\n{}\n\n建议下一步：确认关键待办并给出明确回复时间。",
+            context.len(),
+            unique_senders.len(),
+            recent_highlights.join("\n")
+        );
+    }
+
+    let latest_inbound = context
+        .iter()
+        .rev()
+        .find(|m| {
+            let low = m.sender.to_ascii_lowercase();
+            low != "self" && low != "me" && low != "human"
+        })
+        .or_else(|| context.last());
+
+    let trimmed_inst = instruction.trim();
+    let has_custom_inst = !trimmed_inst.is_empty()
+        && trimmed_inst != "起草回复"
+        && trimmed_inst != "帮我起草回复"
+        && trimmed_inst != "draft";
+
+    match (latest_inbound, has_custom_inst) {
+        (Some(msg), true) => {
+            let snippet = clip_preview_chars(&msg.text.replace(['\r', '\n'], " "), 48);
+            format!("收到，关于「{snippet}」，{trimmed_inst}。如有需要补充的地方请随时告诉我。")
+        }
+        (Some(msg), false) => {
+            let snippet = clip_preview_chars(&msg.text.replace(['\r', '\n'], " "), 48);
+            if msg.text.contains('?') || msg.text.contains('？') || msg.text.contains("吗") {
+                format!("收到，关于你提到的「{snippet}」，我这边确认一下后很快回复你。")
+            } else {
+                format!("收到，感谢同步「{snippet}」，我已了解并会及时跟进。")
+            }
+        }
+        (None, true) => {
+            format!("你好，{trimmed_inst}。方便的时候请回复确认。")
+        }
+        (None, false) => "你好，消息已收到，有进展我第一时间同步你。".to_string(),
+    }
+}
+
+async fn resolve_ai_harness_info(
+    client: &IpcClient,
+    requested_id: Option<&str>,
+    requested_channel: Option<&str>,
+) -> (String, String, Option<String>) {
+    let lookup_timeout = Duration::from_secs(2);
+    let mut harness_id = requested_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let mut harness_name = harness_id.clone();
+    let mut harness_channel = requested_channel
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    if let Ok(Ok(convs_resp)) = tokio::time::timeout(
+        lookup_timeout,
+        client.call(IpcCommand::ListConversations { channel: None }),
+    )
+    .await
+        && let Some(arr) = convs_resp.get("conversations").and_then(Value::as_array)
+    {
+        for item in arr {
+            let cid = item
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let ch = item
+                .get("channel")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(ref target) = harness_id
+                && (cid == target || title == Some(target.as_str()))
+            {
+                if let Some(t) = title {
+                    harness_name = Some(t.to_string());
+                }
+                if !ch.is_empty() {
+                    harness_channel = Some(ch.to_string());
+                }
+                break;
+            }
+        }
+        if harness_id.is_none() {
+            // Fall back to the first live conversation on the requested channel or `harness`.
+            let pref_ch = harness_channel.as_deref().unwrap_or("harness");
+            if let Some(first) = arr
+                .iter()
+                .find(|item| item.get("channel").and_then(Value::as_str) == Some(pref_ch))
+            {
+                if let Some(cid) = first.get("conversation_id").and_then(Value::as_str) {
+                    harness_id = Some(cid.to_string());
+                }
+                if let Some(t) = first.get("title").and_then(Value::as_str) {
+                    harness_name = Some(t.to_string());
+                }
+                harness_channel = Some(pref_ch.to_string());
+            }
+        }
+    }
+
+    if harness_id.is_none()
+        && let Ok(Ok(actors_resp)) =
+            tokio::time::timeout(lookup_timeout, client.call(IpcCommand::ListActors)).await
+        && let Some(arr) = actors_resp.get("actors").and_then(Value::as_array)
+        && let Some(first_ai) = arr.iter().find(|a| {
+            a.get("actor_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id != "human")
+        })
+        && let Some(aid) = first_ai.get("actor_id").and_then(Value::as_str)
+    {
+        harness_id = Some(aid.to_string());
+        harness_name = Some(aid.to_string());
+    }
+
+    let final_id = harness_id.unwrap_or_else(|| "ai-copilot".to_string());
+    let final_name = harness_name.unwrap_or_else(|| final_id.clone());
+    (final_id, final_name, harness_channel)
+}
+
+async fn handle_ai_draft(
+    write_half: &mut OwnedWriteHalf,
+    client: &IpcClient,
+    sse_hub: &SseHub,
+    body_bytes: &[u8],
+) -> Result<(), String> {
+    let req_body: Value = match serde_json::from_slice(body_bytes) {
+        Ok(v) => v,
+        Err(_) => {
+            return write_json(write_half, 400, &json!({ "error": "invalid JSON" })).await;
+        }
+    };
+
+    let Some(channel) = req_body
+        .get("channel")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return write_json(write_half, 400, &json!({ "error": "missing channel" })).await;
+    };
+    let Some(conversation_id) = req_body
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return write_json(
+            write_half,
+            400,
+            &json!({ "error": "missing conversation_id" }),
+        )
+        .await;
+    };
+
+    let requested_harness = req_body.get("harness_id").and_then(Value::as_str);
+    let requested_harness_ch = req_body.get("harness_channel").and_then(Value::as_str);
+    let instruction = req_body
+        .get("instruction")
+        .and_then(Value::as_str)
+        .unwrap_or("起草回复")
+        .trim();
+    let mode = infer_ai_draft_mode(req_body.get("mode").and_then(Value::as_str), instruction);
+    let context_messages = parse_ai_context_messages(req_body.get("context_messages"));
+
+    let (harness_id, harness_name, harness_channel) =
+        resolve_ai_harness_info(client, requested_harness, requested_harness_ch).await;
+
+    // Mode 1: Direct AI handoff / takeover from composer @AI popover.
+    if mode == "handoff" {
+        let title = req_body
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let kind = parse_conversation_kind(req_body.get("kind").and_then(Value::as_str));
+
+        let existing_session = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call(IpcCommand::ListSessions),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|v| {
+            v.get("sessions").and_then(Value::as_array).and_then(|arr| {
+                arr.iter()
+                    .find(|s| {
+                        s.get("channel").and_then(Value::as_str) == Some(channel)
+                            && s.get("conversation_id").and_then(Value::as_str)
+                                == Some(conversation_id)
+                            && s.get("state").and_then(Value::as_str) != Some("resolved")
+                    })
+                    .cloned()
+            })
+        });
+
+        let takeover_result = if let Some(sess) = existing_session
+            && let Some(sid) = sess.get("session_id").and_then(Value::as_str)
+        {
+            let rev = sess.get("revision").and_then(Value::as_u64);
+            client
+                .call(IpcCommand::HandoffSession {
+                    session_id: sid.to_string(),
+                    to_actor: harness_id.clone(),
+                    target_visibility: Some(Visibility::SourceBody),
+                    expected_revision: rev,
+                    note: None,
+                })
+                .await
+        } else {
+            client
+                .call(IpcCommand::TakeoverConversation {
+                    channel: channel.to_string(),
+                    conversation_id: conversation_id.to_string(),
+                    title,
+                    kind,
+                    owner_name: None,
+                    actor_id: Some(harness_id.clone()),
+                    visibility: Some(Visibility::SourceBody),
+                })
+                .await
+        };
+
+        return match takeover_result {
+            Ok(_) => {
+                let ts = now_unix_ms();
+                sse_hub.publish("sessions_updated", &json!({ "ts_ms": ts }));
+                sse_hub.publish("conversations_updated", &json!({ "ts_ms": ts }));
+                write_json(
+                    write_half,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "draft": "",
+                        "harness_id": harness_id,
+                        "harness_name": harness_name,
+                        "status": "handed_off",
+                        "mode": "handoff",
+                        "note": format!("已移交给 {harness_name} 接管当前会话，发送前仍遵循你的审批策略")
+                    }),
+                )
+                .await
+            }
+            Err(err) => {
+                write_json(
+                    write_half,
+                    200,
+                    &json!({
+                        "ok": false,
+                        "draft": "",
+                        "harness_id": harness_id,
+                        "harness_name": harness_name,
+                        "status": "error",
+                        "mode": "handoff",
+                        "note": format!("移交接管失败：{err}")
+                    }),
+                )
+                .await
+            }
+        };
+    }
+
+    // Mode 2: If the chosen harness channel exposes an optional `ai.draft` / `draft_reply`
+    // plugin action, invoke it strictly in-memory with a hard timeout so UI never hangs.
+    if let Some(ref hch) = harness_channel
+        && let Ok(Ok(acts)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call(IpcCommand::ListPluginActions {
+                channel: Some(hch.clone()),
+            }),
+        )
+        .await
+        && let Some(action_name) = acts
+            .get("actions")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find_map(|a| {
+                    let name = a.get("name").and_then(Value::as_str)?;
+                    if name == "ai.draft" || name == "draft_reply" {
+                        Some(name.to_string())
+                    } else {
+                        None
+                    }
+                })
+            })
+    {
+        let ctx_json: Vec<Value> = context_messages
+            .iter()
+            .map(|m| {
+                json!({
+                    "sender": m.sender,
+                    "text": m.text,
+                    "timestamp_ms": m.timestamp_ms,
+                })
+            })
+            .collect();
+        let params = json!({
+            "channel": channel,
+            "conversation_id": conversation_id,
+            "harness_id": harness_id,
+            "instruction": instruction,
+            "mode": mode,
+            "context_messages": ctx_json,
+        });
+        match tokio::time::timeout(
+            AI_DRAFT_TIMEOUT,
+            client.call(IpcCommand::InvokePluginAction {
+                channel: hch.clone(),
+                action: action_name,
+                params,
+                approved: false,
+            }),
+        )
+        .await
+        {
+            Ok(Ok(resp)) => {
+                let data = resp.get("data").unwrap_or(&resp);
+                if let Some(draft_text) = data
+                    .get("draft")
+                    .or_else(|| data.get("text"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return write_json(
+                        write_half,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "draft": draft_text,
+                            "harness_id": harness_id,
+                            "harness_name": harness_name,
+                            "status": "ready",
+                            "mode": mode,
+                            "note": format!("由 {harness_name} 实时起草（仅内存，未写入磁盘）")
+                        }),
+                    )
+                    .await;
+                }
+            }
+            Err(_) => {
+                return write_json(
+                    write_half,
+                    200,
+                    &json!({
+                        "ok": false,
+                        "draft": "",
+                        "harness_id": harness_id,
+                        "harness_name": harness_name,
+                        "status": "timeout",
+                        "mode": mode,
+                        "note": format!("{harness_name} 未在 {} 秒内响应，请确认连接状态或直接编辑发送", AI_DRAFT_TIMEOUT.as_secs())
+                    }),
+                )
+                .await;
+            }
+            Ok(Err(_)) => {}
+        }
+    }
+
+    // Mode 3: Check if this AI harness already staged a live RAM pending approval for this chat.
+    if mode == "draft"
+        && let Ok(Ok(aprs)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call(IpcCommand::ListApprovals { pending_only: true }),
+        )
+        .await
+        && let Some(arr) = aprs.get("approvals").and_then(Value::as_array)
+        && let Some(matched) = arr.iter().find(|item| {
+            let meta = item.get("meta").unwrap_or(item);
+            let same_chat = meta.get("channel").and_then(Value::as_str) == Some(channel)
+                && meta.get("target").and_then(Value::as_str) == Some(conversation_id);
+            let req_by = meta
+                .get("requested_by")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            same_chat && !req_by.is_empty() && req_by == harness_id
+        })
+        && let Some(preview) = matched
+            .get("preview")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return write_json(
+            write_half,
+            200,
+            &json!({
+                "ok": true,
+                "draft": preview,
+                "harness_id": harness_id,
+                "harness_name": harness_name,
+                "status": "ready",
+                "mode": mode,
+                "note": format!("已同步 {harness_name} 在内存中的待确认草稿")
+            }),
+        )
+        .await;
+    }
+
+    // Mode 4: Strictly in-memory structured draft / summary fallback (never writes to facts.db).
+    let draft = synthesize_in_memory_draft(mode, &harness_name, instruction, &context_messages);
+    let note = if mode == "summarize" {
+        format!("由 {harness_name} 协作面板基于当前内存消息整理（仅内存，不落盘）")
+    } else {
+        format!(
+            "{harness_name} 暂未开启直连起草桥接，已基于内存上下文生成结构化草稿，可直接编辑或审批发送"
+        )
+    };
+    write_json(
+        write_half,
+        200,
+        &json!({
+            "ok": true,
+            "draft": draft,
+            "harness_id": harness_id,
+            "harness_name": harness_name,
+            "status": "structured_draft",
+            "mode": mode,
+            "note": note
+        }),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sse_frame_formatting_strips_embedded_newlines() {
+        let frame = format_sse_frame("messages_updated\n", "{\"ok\":true}\r\n");
+        assert_eq!(frame, "event: messages_updated\ndata: {\"ok\":true}  \n\n");
+    }
+
+    #[test]
+    fn ai_draft_mode_inference_and_in_memory_synthesis() {
+        assert_eq!(infer_ai_draft_mode(None, "帮我总结会话"), "summarize");
+        assert_eq!(infer_ai_draft_mode(None, "移交此 AI 接管"), "handoff");
+        assert_eq!(infer_ai_draft_mode(None, "起草回复"), "draft");
+        assert_eq!(
+            infer_ai_draft_mode(Some("summarize"), "起草回复"),
+            "summarize"
+        );
+
+        let ctx = parse_ai_context_messages(Some(&json!([
+            { "sender": "Alice", "text": "明天上午 10 点评审接口文档可以吗？", "timestamp_ms": 1700000000000_u64 },
+            { "sender": "self", "text": "我看下日程" }
+        ])));
+        assert_eq!(ctx.len(), 2);
+
+        let reply = synthesize_in_memory_draft("draft", "emo/char · Antigravity", "起草回复", &ctx);
+        assert!(reply.contains("明天上午 10 点评审接口文档"));
+
+        let summary =
+            synthesize_in_memory_draft("summarize", "emo/char · Antigravity", "总结会话", &ctx);
+        assert!(summary.contains("最近 2 条内存消息"));
+        assert!(summary.contains("Alice"));
+    }
 
     #[test]
     fn locate_metadata_auto_resolves_from_conversations_contacts_and_roster() {

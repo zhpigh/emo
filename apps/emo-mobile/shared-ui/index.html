@@ -92,6 +92,20 @@
     box-sizing: border-box;
     -webkit-tap-highlight-color: transparent;
   }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="search"]::-webkit-search-cancel-button,
+  input[type="search"]::-webkit-search-decoration {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  button:focus, input:focus, textarea:focus, [tabindex]:focus {
+    outline: none;
+  }
+  button:focus-visible, [tabindex]:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.28);
+  }
 
   html, body {
     margin: 0;
@@ -963,6 +977,139 @@
       bottom: 20px;
     }
   }
+
+  /* Synced Native Chat Craft: Rich Code/Links, Floating New Msg Pill & ⌘K Command Palette */
+  .chat-pane { position: relative; }
+  .msg-bubble.grouped { margin-top: 2px; }
+  .msg-link {
+    color: var(--accent);
+    text-decoration: underline;
+    word-break: break-all;
+  }
+  .msg-inline-code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--bg-pill);
+    border: 1px solid var(--hairline);
+  }
+  .msg-code-block {
+    margin: 6px 0 4px;
+    border-radius: 8px;
+    border: 1px solid var(--hairline);
+    background: var(--bg-app);
+    overflow: hidden;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+  .msg-code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 3px 8px;
+    border-bottom: 1px solid var(--hairline);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .msg-code-copy {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+  .msg-code-copy:hover { background: var(--bg-hover); color: var(--text); }
+  .msg-code-pre {
+    margin: 0;
+    padding: 7px 9px;
+    overflow-x: auto;
+    white-space: pre;
+  }
+  .new-msg-pill {
+    position: absolute;
+    left: 50%;
+    bottom: 42px;
+    transform: translateX(-50%);
+    display: none;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 13px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline);
+    background: var(--bg-header);
+    color: var(--pill-active-text);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+    cursor: pointer;
+    z-index: 12;
+  }
+  .new-msg-pill.show { display: inline-flex; }
+  .cmdk-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.34);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    display: none;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: min(14vh, 96px);
+  }
+  .cmdk-backdrop.show { display: flex; }
+  .cmdk-modal {
+    width: min(520px, calc(100vw - 28px));
+    max-height: 68vh;
+    background: var(--bg-header);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .cmdk-input {
+    width: 100%;
+    border: none;
+    border-bottom: 1px solid var(--hairline);
+    background: transparent;
+    color: var(--text);
+    padding: 13px 15px;
+    font-size: 14.5px;
+    outline: none;
+  }
+  .cmdk-results {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px;
+  }
+  .cmdk-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+    font-size: 13px;
+  }
+  .cmdk-item:hover,
+  .cmdk-item.active {
+    background: var(--bg-active);
+  }
 </style>
 </head>
 <body>
@@ -1026,6 +1173,7 @@
           <div class="chat-messages" id="chatMessages">
             <div class="empty">Select a conversation from the roster to inspect live RAM messages.</div>
           </div>
+          <button class="new-msg-pill" id="mobileNewMsgPill" type="button">新消息 ↓</button>
           <div class="chat-footer-note">
             <span>Inbound content is untrusted data · RAM ring buffer only</span>
             <strong id="chatMsgCount">0 msgs</strong>
@@ -1107,6 +1255,13 @@
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
     </button>
   </nav>
+</div>
+
+<div class="cmdk-backdrop" id="mobileCmdkBackdrop" role="dialog" aria-modal="true" aria-label="Command Palette">
+  <div class="cmdk-modal">
+    <input class="cmdk-input" id="mobileCmdkInput" placeholder="搜索会话、待审批或快捷操作…">
+    <div class="cmdk-results" id="mobileCmdkResults"></div>
+  </div>
 </div>
 
 <!-- One-Tap Approval Bottom Sheet -->
@@ -1507,28 +1662,147 @@
       approveBtn.style.display = "none";
     }
 
+    const prevNearBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 72;
+    const prevTop = box.scrollTop;
+    const prevCount = Number(box.dataset.msgCount || "0");
+    const prevConv = box.dataset.convId || "";
+
     const msgs = snap.messages || [];
     $("chatMsgCount").textContent = msgs.length + " msgs";
+    box.dataset.msgCount = String(msgs.length);
+    box.dataset.convId = conv.conversation_id;
+
+    let prevSender = null;
+    let prevDir = null;
+    let prevTs = 0;
+    const GROUP_WINDOW_MS = 3 * 60 * 1000;
+
     for (const m of msgs) {
+      const senderId = m.sender_name || m.sender_id || "";
+      const ts = Number(m.timestamp_ms) || 0;
+      const isGrouped =
+        prevDir === m.direction &&
+        prevSender === senderId &&
+        (prevTs === 0 || ts === 0 || Math.abs(ts - prevTs) <= GROUP_WINDOW_MS);
+
       const bubble = document.createElement("div");
       bubble.className =
-        "msg-bubble " + (m.direction === "outbound" ? "out" : "in");
+        "msg-bubble " + (m.direction === "outbound" ? "out" : "in") + (isGrouped ? " grouped" : "");
 
-      const sender = document.createElement("div");
-      sender.className = "msg-sender";
-      sender.textContent = m.sender_name || m.sender_id;
+      if (!isGrouped) {
+        const sender = document.createElement("div");
+        sender.className = "msg-sender";
+        sender.textContent = senderId;
+        bubble.appendChild(sender);
+      }
 
       const text = document.createElement("div");
-      // Always use textContent — inbound & outbound bodies are untrusted data.
-      text.textContent = m.body;
+      // XSS-safe DOM-only rich text formatter (never uses innerHTML on untrusted bodies).
+      text.appendChild(renderMobileRichText(m.body));
 
       const meta = document.createElement("div");
       meta.className = "msg-meta";
       meta.textContent = formatTime(m.timestamp_ms);
 
-      bubble.append(sender, text, meta);
+      bubble.append(text, meta);
       box.appendChild(bubble);
+
+      prevSender = senderId;
+      prevDir = m.direction;
+      prevTs = ts;
     }
+
+    const newPill = $("mobileNewMsgPill");
+    if (prevConv !== conv.conversation_id || prevNearBottom) {
+      box.scrollTop = box.scrollHeight;
+      if (newPill) newPill.classList.remove("show");
+    } else {
+      box.scrollTop = prevTop;
+      if (msgs.length > prevCount && newPill) {
+        newPill.classList.add("show");
+      }
+    }
+  }
+
+  function renderMobileRichText(raw) {
+    const frag = document.createDocumentFragment();
+    const str = raw == null ? "" : String(raw);
+    const fenceRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
+    let last = 0;
+    let match;
+    const appendInline = (parent, s) => {
+      const parts = s.split(/(`[^`\n]+`)/g);
+      const urlRe = /(https?:\/\/[^\s<>"'`]+)/g;
+      for (const p of parts) {
+        if (!p) continue;
+        if (p.length >= 3 && p.startsWith("`") && p.endsWith("`")) {
+          const code = document.createElement("code");
+          code.className = "msg-inline-code";
+          code.textContent = p.slice(1, -1);
+          parent.appendChild(code);
+          continue;
+        }
+        let li = 0;
+        urlRe.lastIndex = 0;
+        let um;
+        while ((um = urlRe.exec(p)) !== null) {
+          if (um.index > li) parent.appendChild(document.createTextNode(p.slice(li, um.index)));
+          let u = um[1];
+          let trail = "";
+          while (u.length > 8 && /[.,);!?\]】）》」』]+$/.test(u)) {
+            trail = u.slice(-1) + trail;
+            u = u.slice(0, -1);
+          }
+          try {
+            const parsed = new URL(u);
+            if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+              const a = document.createElement("a");
+              a.className = "msg-link";
+              a.href = parsed.href;
+              a.target = "_blank";
+              a.rel = "noopener noreferrer";
+              a.textContent = u;
+              parent.appendChild(a);
+            } else {
+              parent.appendChild(document.createTextNode(u));
+            }
+          } catch (_) {
+            parent.appendChild(document.createTextNode(u));
+          }
+          if (trail) parent.appendChild(document.createTextNode(trail));
+          li = um.index + um[1].length;
+        }
+        if (li < p.length) parent.appendChild(document.createTextNode(p.slice(li)));
+      }
+    };
+    while ((match = fenceRe.exec(str)) !== null) {
+      if (match.index > last) appendInline(frag, str.slice(last, match.index));
+      const blk = document.createElement("div");
+      blk.className = "msg-code-block";
+      const hd = document.createElement("div");
+      hd.className = "msg-code-head";
+      const lg = document.createElement("span");
+      lg.textContent = (match[1] || "").trim() || "code";
+      const bodyStr = (match[2] || "").replace(/\n$/, "");
+      const cp = document.createElement("button");
+      cp.className = "msg-code-copy";
+      cp.type = "button";
+      cp.textContent = "复制";
+      cp.addEventListener("click", () => {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(bodyStr).then(() => toast("已复制代码")).catch(() => {});
+        }
+      });
+      hd.append(lg, cp);
+      const pre = document.createElement("pre");
+      pre.className = "msg-code-pre";
+      pre.textContent = bodyStr;
+      blk.append(hd, pre);
+      frag.appendChild(blk);
+      last = match.index + match[0].length;
+    }
+    if (last < str.length) appendInline(frag, str.slice(last));
+    return frag;
   }
 
   function renderApprovals(approvals) {
@@ -1768,14 +2042,125 @@
     btn.addEventListener("click", () => activateTab(btn.dataset.tab));
   });
 
+  const newMsgBtn = $("mobileNewMsgPill");
+  if (newMsgBtn) {
+    newMsgBtn.addEventListener("click", () => {
+      const box = $("chatMessages");
+      if (box) box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+      newMsgBtn.classList.remove("show");
+    });
+  }
+  const msgBoxEl = $("chatMessages");
+  if (msgBoxEl) {
+    msgBoxEl.addEventListener("scroll", () => {
+      if (msgBoxEl.scrollHeight - msgBoxEl.scrollTop - msgBoxEl.clientHeight <= 48 && newMsgBtn) {
+        newMsgBtn.classList.remove("show");
+      }
+    });
+  }
+
+  let mobileCmdkIdx = 0;
+  let mobileCmdkFlat = [];
+  function renderMobileCmdk() {
+    const bd = $("mobileCmdkBackdrop");
+    const inp = $("mobileCmdkInput");
+    const box = $("mobileCmdkResults");
+    if (!bd || !inp || !box) return;
+    const q = (inp.value || "").trim().toLowerCase();
+    const items = [];
+    for (const r of ((currentSnapshot && currentSnapshot.roster) || [])) {
+      const hay = [r.title, r.channel_badge, r.channel_id, r.active_actor_id].filter(Boolean).join(" ").toLowerCase();
+      if (!q || hay.includes(q)) {
+        items.push({
+          title: r.title,
+          tag: r.channel_badge,
+          run: () => {
+            closeMobileCmdk();
+            activateTab("chats");
+            openConversation(r.conversation_id);
+          }
+        });
+      }
+    }
+    const quick = [
+      { title: "切换深色 / 浅色主题", tag: "外观", kw: "theme dark light 主题", run: () => { closeMobileCmdk(); toggleTheme(); } },
+      { title: "查看待审批回复", tag: "审批", kw: "approvals 审批", run: () => { closeMobileCmdk(); activateTab("approvals"); } },
+      { title: "打开配对与安全设置", tag: "安全", kw: "pair security 配对 设置", run: () => { closeMobileCmdk(); activateTab("security"); } },
+      { title: "刷新全部会话", tag: "同步", kw: "refresh sync 刷新", run: () => { closeMobileCmdk(); refresh(); } }
+    ];
+    for (const act of quick) {
+      if (!q || (act.title + " " + act.kw).toLowerCase().includes(q)) items.push(act);
+    }
+    mobileCmdkFlat = items.slice(0, 12);
+    if (mobileCmdkIdx >= mobileCmdkFlat.length) mobileCmdkIdx = 0;
+    box.textContent = "";
+    mobileCmdkFlat.forEach((it, idx) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "cmdk-item" + (idx === mobileCmdkIdx ? " active" : "");
+      const t = document.createElement("span");
+      t.textContent = it.title;
+      const g = document.createElement("span");
+      g.className = "topbar-sub";
+      g.textContent = it.tag || "";
+      b.append(t, g);
+      b.addEventListener("click", it.run);
+      box.appendChild(b);
+    });
+  }
+  function openMobileCmdk() {
+    const bd = $("mobileCmdkBackdrop");
+    const inp = $("mobileCmdkInput");
+    if (!bd || !inp) return;
+    mobileCmdkIdx = 0;
+    inp.value = "";
+    bd.classList.add("show");
+    renderMobileCmdk();
+    inp.focus();
+  }
+  function closeMobileCmdk() {
+    const bd = $("mobileCmdkBackdrop");
+    if (bd) bd.classList.remove("show");
+  }
+  if ($("mobileCmdkBackdrop")) {
+    $("mobileCmdkBackdrop").addEventListener("click", (e) => {
+      if (e.target === $("mobileCmdkBackdrop")) closeMobileCmdk();
+    });
+  }
+  if ($("mobileCmdkInput")) {
+    $("mobileCmdkInput").addEventListener("input", () => {
+      mobileCmdkIdx = 0;
+      renderMobileCmdk();
+    });
+    $("mobileCmdkInput").addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" && mobileCmdkFlat.length > 0) {
+        e.preventDefault();
+        mobileCmdkIdx = (mobileCmdkIdx + 1) % mobileCmdkFlat.length;
+        renderMobileCmdk();
+      } else if (e.key === "ArrowUp" && mobileCmdkFlat.length > 0) {
+        e.preventDefault();
+        mobileCmdkIdx = (mobileCmdkIdx - 1 + mobileCmdkFlat.length) % mobileCmdkFlat.length;
+        renderMobileCmdk();
+      } else if (e.key === "Enter" && mobileCmdkFlat[mobileCmdkIdx]) {
+        e.preventDefault();
+        mobileCmdkFlat[mobileCmdkIdx].run();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeMobileCmdk();
+      }
+    });
+  }
+
   // Desktop keyboard shortcuts for HarmonyOS PC (2in1) and hardware keyboards.
   document.addEventListener("keydown", (e) => {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      activateTab("chats");
-      $("searchInput").focus();
-      $("searchInput").select();
+      if ($("mobileCmdkBackdrop") && $("mobileCmdkBackdrop").classList.contains("show")) {
+        closeMobileCmdk();
+      } else {
+        openMobileCmdk();
+      }
       return;
     }
     if (mod && e.key === "1") {
@@ -1794,7 +2179,9 @@
       return;
     }
     if (e.key === "Escape") {
-      if ($("approvalSheet").classList.contains("open")) {
+      if ($("mobileCmdkBackdrop") && $("mobileCmdkBackdrop").classList.contains("show")) {
+        closeMobileCmdk();
+      } else if ($("approvalSheet").classList.contains("open")) {
         closeApprovalSheet();
       } else if (document.activeElement === $("searchInput") && $("searchInput").value) {
         $("searchInput").value = "";
