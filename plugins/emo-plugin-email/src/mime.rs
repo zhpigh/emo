@@ -159,18 +159,46 @@ fn try_decode_encoded_word(s: &str) -> Option<(String, usize)> {
     };
 
     let base_charset = charset.split('*').next().unwrap_or(charset);
-    let decoded = if base_charset.eq_ignore_ascii_case("iso-8859-1")
-        || base_charset.eq_ignore_ascii_case("latin1")
-        || base_charset.eq_ignore_ascii_case("latin-1")
-        || base_charset.eq_ignore_ascii_case("windows-1252")
-    {
-        bytes.into_iter().map(char::from).collect()
-    } else {
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
+    let decoded = decode_bytes_with_charset(base_charset, &bytes);
 
     let total_consumed = 2 + q1 + 1 + q2 + 1 + end + 2;
     Some((decoded, total_consumed))
+}
+
+fn decode_bytes_with_charset(charset: &str, bytes: &[u8]) -> String {
+    let trimmed = charset
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .split('*')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("utf-8")
+        || trimmed.eq_ignore_ascii_case("utf8")
+        || trimmed.eq_ignore_ascii_case("us-ascii")
+        || trimmed.eq_ignore_ascii_case("ascii")
+    {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    if let Some(enc) = encoding_rs::Encoding::for_label(trimmed.as_bytes()) {
+        let (cow, _, _) = enc.decode(bytes);
+        return cow.into_owned();
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn extract_charset_param(content_type: &str) -> &str {
+    for part in content_type.split(';').skip(1) {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim().eq_ignore_ascii_case("charset")
+        {
+            return v.trim().trim_matches('"').trim_matches('\'');
+        }
+    }
+    "utf-8"
 }
 
 fn decode_rfc2047_q(input: &[u8]) -> Option<Vec<u8>> {
@@ -434,7 +462,8 @@ fn extract_plain_text(content_type: &str, transfer_encoding: &str, body: &[u8]) 
     }
 
     let decoded = decode_transfer_encoding(transfer_encoding, body)?;
-    let raw_text = String::from_utf8_lossy(&decoded).into_owned();
+    let charset = extract_charset_param(content_type);
+    let raw_text = decode_bytes_with_charset(charset, &decoded);
     if ct_lower.starts_with("text/html") {
         Some(clean_email_body(&raw_text))
     } else {
@@ -1134,5 +1163,27 @@ mod tests {
         assert_eq!(parsed.from.as_str(), "news@example.com");
         assert_eq!(parsed.subject.as_str(), "月报");
         assert_eq!(parsed.text.as_str(), "你好，这是 HTML 邮件。\n第二行 <ok>");
+    }
+
+    #[test]
+    fn decodes_gbk_and_gb18030_rfc2047_and_body_without_mojibake() {
+        // "周报" in GBK is [0xD6, 0xDC, 0xB1, 0xA8] -> base64 "1tyxqA=="
+        assert_eq!(decode_rfc2047_header("=?GBK?B?1tyxqA==?="), "周报");
+        assert_eq!(decode_rfc2047_header("=?GB18030?B?1tyxqA==?="), "周报");
+
+        // "你好世界" in GBK is [0xC4, 0xE3, 0xBA, 0xC3, 0xCA, 0xC0, 0xBD, 0xE7]
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"From: =?GBK?B?1tyxqA==?= <gbk@example.com>\r\n");
+        raw.extend_from_slice(b"To: user@example.com\r\n");
+        raw.extend_from_slice(b"Subject: =?GB18030?B?1tyxqA==?= Q1\r\n");
+        raw.extend_from_slice(b"Message-ID: <gbk-1@example.com>\r\n");
+        raw.extend_from_slice(b"Content-Type: text/plain; charset=\"gb18030\"\r\n");
+        raw.extend_from_slice(b"\r\n");
+        raw.extend_from_slice(&[0xC4, 0xE3, 0xBA, 0xC3, 0xCA, 0xC0, 0xBD, 0xE7]);
+
+        let parsed = parse_raw_email(&raw, "uid-gbk").expect("gb18030 email parses");
+        assert_eq!(parsed.from_name.as_deref(), Some("周报"));
+        assert_eq!(parsed.subject.as_str(), "周报 Q1");
+        assert_eq!(parsed.text.as_str(), "你好世界");
     }
 }

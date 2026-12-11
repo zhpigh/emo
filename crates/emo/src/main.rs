@@ -20,7 +20,7 @@ use emo_proto::{
     Actor, GoalBudget, GoalState, GoalStepSpec, IpcCommand, PluginConversationKind,
     ResponderPolicy, ResponderScope, Visibility,
 };
-use emo_store::FactStore;
+use emo_store::{FactStore, SyncResourceType, SyncScope, SyncScopeMode};
 use scripting::ScriptError;
 use serde_json::{Value, json};
 
@@ -34,6 +34,10 @@ struct Cli {
     /// Override EMO_HOME directory (defaults to $EMO_HOME or ~/.emo).
     #[arg(long, env = "EMO_HOME", global = true)]
     home: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output (supported globally across all subcommands).
+    #[arg(long, global = true)]
+    json: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -163,13 +167,28 @@ enum Commands {
         limit: Option<usize>,
     },
     /// Fetch recent message history on-demand from a conversation (in-memory only, never persisted).
+    #[command(alias = "fetch")]
     History {
         #[arg(long)]
         channel: String,
-        #[arg(long)]
+        #[arg(long, alias = "to")]
         conversation: String,
         #[arg(long)]
         limit: Option<usize>,
+    },
+    /// Show concise daemon, channel, responder, and zero-disk readiness status.
+    Status,
+    /// List connected and installed channel plugins with readiness status.
+    Channels,
+    /// List send approval queue and statuses (metadata only, zero body leaks).
+    Approvals {
+        #[arg(long)]
+        pending_only: bool,
+    },
+    /// Inspect or update opt-in conversation/contact loading scopes (metadata only).
+    Scope {
+        #[command(subcommand)]
+        action: ScopeCmd,
     },
     /// Manage Stage 2 collaboration sessions and AI-to-AI handoffs.
     Session {
@@ -234,12 +253,32 @@ enum Commands {
         /// Stop the active opt-in mobile E2EE TCP listener and close all mobile sessions.
         #[arg(long, conflicts_with = "listen")]
         stop: bool,
-        /// Emit machine-readable JSON instead of terminal QR display.
-        #[arg(long)]
-        json: bool,
     },
     /// Inspect EMO_HOME permissions, facts.db schema, plugins, and daemon health.
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum ScopeCmd {
+    /// Read current opt-in loading scopes (`conversations`, `contacts`, or both).
+    Get {
+        #[arg(long)]
+        resource: Option<String>,
+    },
+    /// Set a channel's opt-in loading scope (`selected` or `all`).
+    Set {
+        /// Resource type: `conversations` or `contacts`.
+        #[arg(long)]
+        resource: String,
+        #[arg(long)]
+        channel: String,
+        /// Mode: `selected` or `all`.
+        #[arg(long)]
+        mode: String,
+        /// Selected opaque IDs (repeatable or comma-separated).
+        #[arg(long = "id", value_delimiter = ',')]
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -634,6 +673,7 @@ enum ResponderCmd {
 fn main() -> ExitCode {
     // Parse CLI synchronously first so `emo --version` / `--help` / `skill` / `schema` never spawn tokio.
     let cli = Cli::parse();
+    let global_json = cli.json;
     let home = EmoHome::resolve(cli.home);
 
     let result: Result<(), ScriptError> = match cli.command {
@@ -677,7 +717,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            rt.block_on(run_async(home, other))
+            rt.block_on(run_async(home, other, global_json))
         }
     };
 
@@ -685,12 +725,15 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             if !err.already_printed {
+                let (reason, next_action) = scripting::error_guidance(&err.code, &err.message);
                 eprintln!(
                     "{}",
                     json!({
                         "ok": false,
                         "error_code": err.code,
-                        "error": err.message
+                        "error": err.message,
+                        "reason": reason,
+                        "next_action": next_action
                     })
                 );
             }
@@ -699,7 +742,7 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
+async fn run_async(home: EmoHome, cmd: Commands, global_json: bool) -> Result<(), ScriptError> {
     match cmd {
         Commands::Daemon { action } => match action {
             None => {
@@ -885,6 +928,182 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
                 .await
                 .map_err(ScriptError::from_daemon)?;
             print_json(&data)
+        }
+        Commands::Status => {
+            let db_path = home.facts_db_path();
+            let facts_db_exists = db_path.exists();
+            let installed_plugins = list_installed_plugins(&home)
+                .map(|p| {
+                    p.into_iter()
+                        .map(|x| x.manifest.channel_id)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let client = IpcClient::new(home.clone(), Actor::human());
+            let daemon_info = client.call(IpcCommand::Doctor).await.ok();
+            let daemon_running = daemon_info.is_some();
+            let (channels, pending_approvals, active_goals, default_responder) = if daemon_running {
+                let ch = client
+                    .call(IpcCommand::ListChannels)
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("channels").cloned())
+                    .unwrap_or_else(|| json!([]));
+                let apr = client
+                    .call(IpcCommand::ListApprovals { pending_only: true })
+                    .await
+                    .ok()
+                    .and_then(|v| {
+                        v.get("approvals")
+                            .and_then(Value::as_array)
+                            .map(|a| a.len())
+                    })
+                    .unwrap_or(0);
+                let gl = client
+                    .call(IpcCommand::ListGoals { state: None })
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("goals").and_then(Value::as_array).map(|a| a.len()))
+                    .unwrap_or(0);
+                let resp = client
+                    .call(IpcCommand::ResponderGet {
+                        channel: None,
+                        conversation_id: None,
+                        contact_id: None,
+                        group_id: None,
+                    })
+                    .await
+                    .ok();
+                (ch, apr, gl, resp)
+            } else {
+                (json!([]), 0, 0, None)
+            };
+            let connected_channels = channels
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|c| c.get("connected").and_then(Value::as_bool).unwrap_or(true))
+                        .count()
+                })
+                .unwrap_or(0);
+            print_json(&json!({
+                "ok": true,
+                "version": env!("CARGO_PKG_VERSION"),
+                "home": home.root().display().to_string(),
+                "daemon_running": daemon_running,
+                "facts_db_exists": facts_db_exists,
+                "zero_disk_body_policy": true,
+                "installed_plugins": installed_plugins,
+                "connected_channels": connected_channels,
+                "channels": channels,
+                "pending_approvals": pending_approvals,
+                "active_goals": active_goals,
+                "default_responder": default_responder,
+                "daemon": daemon_info
+            }))
+        }
+        Commands::Channels => {
+            let client = IpcClient::new(home, Actor::human());
+            let data = client
+                .call(IpcCommand::ListChannels)
+                .await
+                .map_err(ScriptError::from_daemon)?;
+            print_json(&data)
+        }
+        Commands::Approvals { pending_only } => {
+            let client = IpcClient::new(home, Actor::human());
+            let data = client
+                .call(IpcCommand::ListApprovals { pending_only })
+                .await
+                .map_err(ScriptError::from_daemon)?;
+            print_json(&data)
+        }
+        Commands::Scope { action } => {
+            let db_path = home.facts_db_path();
+            match action {
+                ScopeCmd::Get { resource } => {
+                    if !db_path.exists() {
+                        return print_json(&json!({ "conversations": [], "contacts": [] }));
+                    }
+                    let store = FactStore::open_read_only(&db_path)
+                        .map_err(|e| ScriptError::new("store_error", e.to_string(), 1))?;
+                    match resource.as_deref() {
+                        Some("conversations") => {
+                            let scopes = store
+                                .load_sync_scopes(Some(SyncResourceType::Conversations))
+                                .map_err(|e| ScriptError::new("store_error", e.to_string(), 1))?;
+                            print_json(&json!({ "resource": "conversations", "scopes": scopes }))
+                        }
+                        Some("contacts") => {
+                            let scopes = store
+                                .load_sync_scopes(Some(SyncResourceType::Contacts))
+                                .map_err(|e| {
+                                ScriptError::new("store_error", e.to_string(), 1)
+                            })?;
+                            print_json(&json!({ "resource": "contacts", "scopes": scopes }))
+                        }
+                        None => {
+                            let conversations = store
+                                .load_sync_scopes(Some(SyncResourceType::Conversations))
+                                .map_err(|e| ScriptError::new("store_error", e.to_string(), 1))?;
+                            let contacts = store
+                                .load_sync_scopes(Some(SyncResourceType::Contacts))
+                                .map_err(|e| ScriptError::new("store_error", e.to_string(), 1))?;
+                            print_json(&json!({
+                                "conversations": conversations,
+                                "contacts": contacts
+                            }))
+                        }
+                        Some(other) => Err(ScriptError::new(
+                            "invalid_input",
+                            format!(
+                                "invalid --resource `{other}`; expected `conversations` or `contacts`"
+                            ),
+                            2,
+                        )),
+                    }
+                }
+                ScopeCmd::Set {
+                    resource,
+                    channel,
+                    mode,
+                    ids,
+                } => {
+                    let rt = SyncResourceType::parse(&resource).ok_or_else(|| {
+                        ScriptError::new(
+                            "invalid_input",
+                            format!("invalid --resource `{resource}`; expected `conversations` or `contacts`"),
+                            2,
+                        )
+                    })?;
+                    let parsed_mode = SyncScopeMode::parse(&mode).ok_or_else(|| {
+                        ScriptError::new(
+                            "invalid_input",
+                            format!("invalid --mode `{mode}`; expected `selected` or `all`"),
+                            2,
+                        )
+                    })?;
+                    home.ensure_private_dirs()
+                        .map_err(ScriptError::from_daemon)?;
+                    let store = FactStore::open(&db_path)
+                        .map_err(|e| ScriptError::new("store_error", e.to_string(), 1))?;
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    let scope = SyncScope {
+                        resource_type: rt,
+                        channel,
+                        mode: parsed_mode,
+                        selected_ids: ids,
+                        updated_at_ms: now_ms,
+                    };
+                    store
+                        .upsert_sync_scope(&scope)
+                        .map_err(|e| ScriptError::new("store_error", e.to_string(), 1))?;
+                    print_json(&json!({ "ok": true, "scope": scope }))
+                }
+            }
         }
         Commands::Session { action } => {
             let client = IpcClient::new(home, Actor::human());
@@ -1216,8 +1435,8 @@ async fn run_async(home: EmoHome, cmd: Commands) -> Result<(), ScriptError> {
             listen,
             bind,
             stop,
-            json: as_json,
         } => {
+            let as_json = global_json;
             let client = IpcClient::new(home, Actor::human());
             if stop {
                 let data = client

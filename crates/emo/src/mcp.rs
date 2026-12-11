@@ -7,13 +7,16 @@ use emo_proto::{
     Actor, GoalState, IpcCommand, PluginConversationKind, ReceiptStatus, ResponderPolicy,
     ResponderScope, Visibility,
 };
+use emo_store::{FactStore, SyncResourceType};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use crate::scripting::error_guidance;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
 pub async fn run_mcp(home: EmoHome, actor_id: String) -> Result<(), String> {
-    let client = IpcClient::new(home, Actor::agent(actor_id));
+    let client = IpcClient::new(home.clone(), Actor::agent(actor_id));
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut reader = BufReader::new(stdin);
@@ -79,7 +82,7 @@ pub async fn run_mcp(home: EmoHome, actor_id: String) -> Result<(), String> {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                match dispatch_tool(&client, tool_name, args).await {
+                match dispatch_tool(&home, &client, tool_name, args).await {
                     Ok(data) => jsonrpc_ok(
                         id,
                         json!({
@@ -91,19 +94,26 @@ pub async fn run_mcp(home: EmoHome, actor_id: String) -> Result<(), String> {
                             "isError": false
                         }),
                     ),
-                    Err((code, msg)) => jsonrpc_ok(
-                        id,
-                        json!({
-                            "content": [{
-                                "type": "text",
-                                "text": serde_json::to_string(&json!({
-                                    "error_code": code,
-                                    "error": msg
-                                })).unwrap_or_default()
-                            }],
-                            "isError": true
-                        }),
-                    ),
+                    Err((code, msg)) => {
+                        let (reason, next_action) = error_guidance(&code, &msg);
+                        let err_obj = json!({
+                            "error_code": code,
+                            "error": msg,
+                            "reason": reason,
+                            "next_action": next_action
+                        });
+                        jsonrpc_ok(
+                            id,
+                            json!({
+                                "content": [{
+                                    "type": "text",
+                                    "text": serde_json::to_string(&err_obj).unwrap_or_default()
+                                }],
+                                "structuredContent": err_obj,
+                                "isError": true
+                            }),
+                        )
+                    }
                 }
             }
             _ => jsonrpc_error(id, -32601, &format!("method not found: {method}")),
@@ -116,10 +126,52 @@ pub async fn run_mcp(home: EmoHome, actor_id: String) -> Result<(), String> {
 }
 
 async fn dispatch_tool(
+    home: &EmoHome,
     client: &IpcClient,
     name: &str,
     args: Value,
 ) -> Result<Value, (String, String)> {
+    if name == "get_sync_scope" {
+        let resource_raw = opt_str(&args, "resource");
+        let db_path = home.facts_db_path();
+        if !db_path.exists() {
+            return Ok(json!({ "conversations": [], "contacts": [] }));
+        }
+        let store = FactStore::open_read_only(&db_path).map_err(|e| {
+            (
+                "store_error".into(),
+                format!("failed to open facts.db: {e}"),
+            )
+        })?;
+        return match resource_raw.as_deref() {
+            Some("conversations") => {
+                let scopes = store
+                    .load_sync_scopes(Some(SyncResourceType::Conversations))
+                    .map_err(|e| ("store_error".into(), e.to_string()))?;
+                Ok(json!({ "resource": "conversations", "scopes": scopes }))
+            }
+            Some("contacts") => {
+                let scopes = store
+                    .load_sync_scopes(Some(SyncResourceType::Contacts))
+                    .map_err(|e| ("store_error".into(), e.to_string()))?;
+                Ok(json!({ "resource": "contacts", "scopes": scopes }))
+            }
+            None => {
+                let conversations = store
+                    .load_sync_scopes(Some(SyncResourceType::Conversations))
+                    .map_err(|e| ("store_error".into(), e.to_string()))?;
+                let contacts = store
+                    .load_sync_scopes(Some(SyncResourceType::Contacts))
+                    .map_err(|e| ("store_error".into(), e.to_string()))?;
+                Ok(json!({ "conversations": conversations, "contacts": contacts }))
+            }
+            Some(other) => Err((
+                "invalid_input".into(),
+                format!("invalid resource `{other}`; expected `conversations` or `contacts`"),
+            )),
+        };
+    }
+
     let cmd = match name {
         "list_channels" => IpcCommand::ListChannels,
         "list_conversations" => IpcCommand::ListConversations {
@@ -410,6 +462,12 @@ async fn dispatch_tool(
                 .get("limit")
                 .and_then(Value::as_u64)
                 .map(|v| v as usize),
+        },
+        "list_approvals" => IpcCommand::ListApprovals {
+            pending_only: args
+                .get("pending_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         },
         _ => {
             return Err(("unknown_tool".into(), format!("unknown tool: {name}")));
@@ -802,6 +860,28 @@ fn tool_definitions() -> Value {
                     "channel": { "type": "string" },
                     "conversation_id": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_approvals",
+            "description": "List metadata-only send approval statuses (pending, sent, rejected, expired) so AI agents can verify human approval receipts without accessing other actors' bodies.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pending_only": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "get_sync_scope",
+            "description": "Inspect the human owner's opt-in loading scope (selected vs all) for conversations and contacts per channel (metadata only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "resource": { "type": "string", "enum": ["conversations", "contacts"] }
                 },
                 "additionalProperties": false
             }

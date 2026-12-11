@@ -1919,6 +1919,17 @@ async fn handle_http(
         }
 
         // ---- Approvals ----
+        ("GET", "/api/approvals") => {
+            let pending_only = parse_query_params(query)
+                .get("pending_only")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::ListApprovals { pending_only },
+            )
+            .await
+        }
         ("POST", p) if p.starts_with("/api/approvals/") && p.ends_with("/approve") => {
             let approval_id = decode_segment(
                 p.trim_start_matches("/api/approvals/")

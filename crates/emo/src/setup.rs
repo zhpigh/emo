@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use emo_daemon::EmoHome;
+use emo_daemon::{EmoHome, list_installed_plugins};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
@@ -32,11 +32,21 @@ pub struct SkillInstallAction {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct DiscoverySummary {
+    pub emo_home: String,
+    pub daemon_socket_present: bool,
+    pub installed_plugins: Vec<String>,
+    pub quick_commands: Vec<&'static str>,
+    pub boundaries: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct SetupReport {
     pub dry_run: bool,
     pub stable_binary: String,
     pub actions: Vec<SetupAction>,
     pub skills: Vec<SkillInstallAction>,
+    pub discovery: DiscoverySummary,
 }
 
 /// Validates that the installed binary path is stable and NEVER inside `/tmp`.
@@ -130,12 +140,44 @@ pub fn run_setup(
         )?,
     ];
     let skills = vec![claude_skill, codex_skill, agy_skill];
+    let installed_plugins = list_installed_plugins(home)
+        .map(|list| {
+            list.into_iter()
+                .map(|p| p.manifest.channel_id)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let discovery = DiscoverySummary {
+        emo_home: emo_home_str,
+        daemon_socket_present: home.socket_path().exists(),
+        installed_plugins,
+        quick_commands: vec![
+            "emo status --json",
+            "emo channels --json",
+            "emo conversations --json",
+            "emo contacts --json",
+            "emo fetch --channel <ch> --conversation <id> --json",
+            "emo approvals --json",
+            "emo scope get --json",
+            "emo batch --actor <id>",
+            "emo rpc --actor <id>",
+            "emo mcp --actor <id>",
+            "emo schema",
+        ],
+        boundaries: vec![
+            "zero_disk_body_and_avatar",
+            "local_unix_socket_ipc_only",
+            "explicit_human_approval_required",
+            "server_side_actor_enforcement",
+        ],
+    };
 
     Ok(SetupReport {
         dry_run,
         stable_binary: bin_str,
         actions,
         skills,
+        discovery,
     })
 }
 

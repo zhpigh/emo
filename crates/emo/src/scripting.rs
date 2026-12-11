@@ -74,6 +74,152 @@ pub fn exit_code_for_error_code(code: &str) -> u8 {
     }
 }
 
+/// Produce AI-actionable `(reason, next_action)` guidance for any structured error code.
+/// Keeps agents from guessing or wasting tokens when prerequisites are missing.
+pub fn error_guidance(code: &str, message: &str) -> (String, String) {
+    let lower = message.to_ascii_lowercase();
+    match code {
+        "not_running" => (
+            "emo daemon is not running or its local Unix socket is unavailable.".to_string(),
+            "Run `emo daemon start` or launch `~/Applications/emo.app`, then retry.".to_string(),
+        ),
+        "unauthorized" => (
+            "Local IPC capability token is missing, stale, or unauthorized.".to_string(),
+            "Verify EMO_HOME directory permissions (0700) or restart `emo daemon`.".to_string(),
+        ),
+        "manual_only" => (
+            "The target conversation/contact is configured as `manual_only` (AI sending disabled)."
+                .to_string(),
+            "Ask the human owner to reply manually or update the target responder policy in emo.app."
+                .to_string(),
+        ),
+        "forbidden" => {
+            if lower.contains("approve") {
+                (
+                    "Outbound send approval is strictly human-only; AI actors cannot self-approve."
+                        .to_string(),
+                    "Stage the draft via `prepare_send` and wait for the human owner to approve in emo.app Approvals or `emo approve <id>`."
+                        .to_string(),
+                )
+            } else if lower.contains("human") {
+                (
+                    "Reserved actor identity `human` cannot be claimed by an AI agent.".to_string(),
+                    "Pass your own logical agent `--actor <id>` (e.g. `claude-code`, `codex`, `antigravity`)."
+                        .to_string(),
+                )
+            } else if lower.contains("visibility") || lower.contains("authorization") {
+                (
+                    "This AI actor does not currently have an active session or takeover grant on the target conversation."
+                        .to_string(),
+                    "Call `takeover_conversation` for this channel/conversation (or pass an assigned `session_id`) before calling `prepare_send`."
+                        .to_string(),
+                )
+            } else {
+                (
+                    format!("Action is forbidden for this actor: {message}"),
+                    "Inspect actor permissions via `emo status --json` or ask the human owner to grant access in emo.app."
+                        .to_string(),
+                )
+            }
+        }
+        "circuit_broken" => (
+            "Anti-loop circuit breaker tripped (auto-reply rate limit or AI-to-AI hop limit exceeded)."
+                .to_string(),
+            "Pause automated replies until the 60s cooldown expires, or hand off to human review in emo.app Approvals."
+                .to_string(),
+        ),
+        "approval_required" | "requires_approval" => (
+            "This outbound or privileged action requires explicit human confirmation.".to_string(),
+            "Stage via `prepare_send` and check outcome with `list_approvals` once the human owner confirms in emo.app."
+                .to_string(),
+        ),
+        "channel_not_found" | "plugin_not_found" | "not_connected" | "channel_disconnected" => (
+            format!("Channel is not installed, enabled, or connected: {message}"),
+            "Run `emo channels --json` to inspect channel states and enable or authenticate the channel in emo.app Settings -> 渠道连接."
+                .to_string(),
+        ),
+        "permission_denied" | "screen_recording_required" | "accessibility_required" => (
+            format!("Missing required macOS system permission: {message}"),
+            "Open emo.app Settings -> 通用与权限 to grant Screen Recording / Accessibility permission and restart emo."
+                .to_string(),
+        ),
+        "no_eligible_actor" => (
+            "No eligible online AI actor or default AI harness is configured for dispatch."
+                .to_string(),
+            "Register an actor via `register_actor` or configure a default AI in emo.app Settings -> 默认 AI 接管."
+                .to_string(),
+        ),
+        "revision_conflict" | "invalid_transition" | "conflict" => (
+            format!("State conflict with a concurrent update or invalid transition: {message}"),
+            "Refresh the latest state via `list_sessions` / `list_goals` and retry with the updated revision."
+                .to_string(),
+        ),
+        "approval_replayed"
+        | "approval_expired"
+        | "approval_rejected"
+        | "approval_binding_mismatch" => (
+            format!("Approval token is no longer usable: {message}"),
+            "Inspect `list_approvals` and call `prepare_send` to stage a fresh approval if still needed."
+                .to_string(),
+        ),
+        "unknown_tool" => (
+            format!("Requested MCP tool does not exist: {message}"),
+            "Call MCP `tools/list` or `emo schema` to inspect available tools and arguments."
+                .to_string(),
+        ),
+        "invalid_input" | "invalid_request" | "invalid_command" | "interpolation_error" => (
+            format!("Invalid arguments or malformed request: {message}"),
+            "Run `emo schema` or check the tool's `inputSchema` for required fields and valid enum values."
+                .to_string(),
+        ),
+        _ => {
+            if lower.contains("screen recording") || lower.contains("屏幕录制") {
+                (
+                    format!("Desktop channel requires macOS Screen Recording permission: {message}"),
+                    "Grant Screen Recording permission in emo.app Settings -> 通用与权限 and restart emo."
+                        .to_string(),
+                )
+            } else if lower.contains("accessibility") || lower.contains("辅助功能") {
+                (
+                    format!("Action requires macOS Accessibility permission: {message}"),
+                    "Grant Accessibility permission in emo.app Settings -> 通用与权限 and retry."
+                        .to_string(),
+                )
+            } else if lower.contains("not connected")
+                || lower.contains("not enabled")
+                || lower.contains("unknown channel")
+                || lower.contains("no plugin")
+                || lower.contains("not found")
+            {
+                (
+                    format!("Requested channel or target is unavailable: {message}"),
+                    "Run `emo channels --json` and `emo conversations --json` to verify available channels and conversation IDs."
+                        .to_string(),
+                )
+            } else if lower.contains("approval") || lower.contains("require_approval") {
+                (
+                    format!("Action is gated behind explicit human approval: {message}"),
+                    "Wait for the human owner to approve in emo.app Approvals or check status with `emo approvals --json`."
+                        .to_string(),
+                )
+            } else if lower.contains("visibility") || lower.contains("authorization") {
+                (
+                    "This AI actor does not currently have an active session or takeover grant on the target conversation."
+                        .to_string(),
+                    "Call `takeover_conversation` for this channel/conversation (or pass an assigned `session_id`) before calling `prepare_send`."
+                        .to_string(),
+                )
+            } else {
+                (
+                    message.to_string(),
+                    "Run `emo status --json` or `emo doctor` to verify daemon, channel, and plugin health."
+                        .to_string(),
+                )
+            }
+        }
+    }
+}
+
 /// Validates an `--actor` identifier for an AI agent caller.
 /// Always produces `ActorKind::Agent` and refuses reserved `"human"` identity.
 pub fn validate_agent_actor_id(raw: &str) -> Result<Actor, ScriptError> {
@@ -115,6 +261,10 @@ struct BatchStepReport {
     error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_action: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -191,6 +341,7 @@ pub async fn run_batch(
                     first_error_code = Some("interpolation_error".into());
                 }
                 prior_outputs.push(None);
+                let (reason, next_action) = error_guidance("interpolation_error", &msg);
                 step_reports.push(BatchStepReport {
                     index,
                     cmd: cmd_label,
@@ -200,6 +351,8 @@ pub async fn run_batch(
                     data: None,
                     error_code: Some("interpolation_error".into()),
                     error_message: Some(msg),
+                    reason: Some(reason),
+                    next_action: Some(next_action),
                 });
                 if !continue_on_error {
                     break;
@@ -217,6 +370,8 @@ pub async fn run_batch(
                     first_error_code = Some("invalid_command".into());
                 }
                 prior_outputs.push(None);
+                let msg = format!("invalid IpcCommand at step {index}: {err}");
+                let (reason, next_action) = error_guidance("invalid_command", &msg);
                 step_reports.push(BatchStepReport {
                     index,
                     cmd: cmd_label,
@@ -225,7 +380,9 @@ pub async fn run_batch(
                     elapsed_ms: elapsed_us as f64 / 1000.0,
                     data: None,
                     error_code: Some("invalid_command".into()),
-                    error_message: Some(format!("invalid IpcCommand at step {index}: {err}")),
+                    error_message: Some(msg),
+                    reason: Some(reason),
+                    next_action: Some(next_action),
                 });
                 if !continue_on_error {
                     break;
@@ -245,6 +402,8 @@ pub async fn run_batch(
                 first_error_code = Some("forbidden".into());
             }
             prior_outputs.push(None);
+            let msg = "approve_send cannot be executed in emo batch; explicit human approval via `emo approve` or `emo ui` is required".to_string();
+            let (reason, next_action) = error_guidance("forbidden", &msg);
             step_reports.push(BatchStepReport {
                 index,
                 cmd: cmd_label,
@@ -253,9 +412,9 @@ pub async fn run_batch(
                 elapsed_ms: elapsed_us as f64 / 1000.0,
                 data: None,
                 error_code: Some("forbidden".into()),
-                error_message: Some(
-                    "approve_send cannot be executed in emo batch; explicit human approval via `emo approve` or `emo ui` is required".into(),
-                ),
+                error_message: Some(msg),
+                reason: Some(reason),
+                next_action: Some(next_action),
             });
             if !continue_on_error {
                 break;
@@ -282,12 +441,15 @@ pub async fn run_batch(
                 data: Some(data),
                 error_code: None,
                 error_message: None,
+                reason: None,
+                next_action: None,
             });
         } else {
             let code = resp.error_code.unwrap_or_else(|| "unknown".into());
             let message = resp
                 .error_message
                 .unwrap_or_else(|| "IPC command failed".into());
+            let (reason, next_action) = error_guidance(&code, &message);
             failed_steps += 1;
             if first_error_code.is_none() {
                 first_error_code = Some(code.clone());
@@ -302,6 +464,8 @@ pub async fn run_batch(
                 data: None,
                 error_code: Some(code),
                 error_message: Some(message),
+                reason: Some(reason),
+                next_action: Some(next_action),
             });
             if !continue_on_error {
                 break;
