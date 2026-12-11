@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "emo-plugin-whatsapp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "emo-proto",
  "futures-util",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "emo-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",

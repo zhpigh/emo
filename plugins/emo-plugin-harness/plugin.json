@@ -3,7 +3,7 @@
   "id": "harness",
   "channel_id": "harness",
   "display_name": "AI Harness",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-harness",
   "capabilities": [

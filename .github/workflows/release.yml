@@ -136,6 +136,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download target artifacts
         uses: actions/download-artifact@v4
         with:
@@ -146,9 +148,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          rm -rf publish
           mkdir -p publish
           for dir in dist/release-*; do
             cp "${dir}"/*.tar.gz publish/
+            if [ -f "${dir}/INSTALL.md" ] && [ ! -f publish/INSTALL.md ]; then
+              cp "${dir}/INSTALL.md" publish/INSTALL.md
+            fi
           done
           cat dist/release-*/SHA256SUMS | LC_ALL=C sort -k2,2 > publish/SHA256SUMS
           (cd publish && sha256sum -c SHA256SUMS)
@@ -158,19 +164,32 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
+          notes_file="docs/releases/${tag}.md"
           if gh release view "${tag}" >/dev/null 2>&1; then
             gh release upload "${tag}" publish/* --clobber
+            if [ -f "${notes_file}" ]; then
+              gh release edit "${tag}" --notes-file "${notes_file}"
+            fi
           else
             prerelease_flag=""
             case "${tag}" in
               *-*) prerelease_flag="--prerelease" ;;
             esac
-            # shellcheck disable=SC2086
-            gh release create "${tag}" publish/* \
-              --title "emo ${tag}" \
-              --generate-notes \
-              ${prerelease_flag}
+            if [ -f "${notes_file}" ]; then
+              # shellcheck disable=SC2086
+              gh release create "${tag}" publish/* \
+                --title "emo ${tag}" \
+                --notes-file "${notes_file}" \
+                ${prerelease_flag}
+            else
+              # shellcheck disable=SC2086
+              gh release create "${tag}" publish/* \
+                --title "emo ${tag}" \
+                --generate-notes \
+                ${prerelease_flag}
+            fi
           fi

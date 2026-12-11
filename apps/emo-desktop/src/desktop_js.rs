@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn macos_init_script_exposes_metadata_tcc_bridge_and_sleek_50px_rail() {
-        let js = build_init_script("macos", true, "0.2.0");
+        let js = build_init_script("macos", true, env!("CARGO_PKG_VERSION"));
         assert!(js.contains("window, \"__EMO_DESKTOP__\""));
         assert!(js.contains("platform: \"macos\""));
         assert!(js.contains("nativeTitlebar: true"));
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn non_macos_init_script_omits_traffic_light_css() {
-        let js = build_init_script("linux", false, "0.2.0");
+        let js = build_init_script("linux", false, env!("CARGO_PKG_VERSION"));
         assert!(js.contains("platform: \"linux\""));
         assert!(js.contains("nativeTitlebar: false"));
         assert!(js.contains("emo-desktop-linux"));
