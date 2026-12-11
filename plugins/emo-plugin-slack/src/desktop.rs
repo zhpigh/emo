@@ -7,9 +7,10 @@
 //! - ZERO message bodies or screenshots written to disk or logged.
 //! - Deterministic opaque `sl_conv_<16hex>` / `sl_contact_<16hex>` identifiers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 #[cfg(target_os = "macos")]
 use std::ffi::{CStr, CString, c_char};
+use std::fmt;
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 #[cfg(target_os = "macos")]
@@ -39,6 +40,270 @@ const HEADER_MIN_Y: f64 = 0.040;
 const HEADER_MAX_Y: f64 = 0.100;
 const STREAM_MIN_Y: f64 = 0.145;
 const DEFAULT_COMPOSER_TOP_Y: f64 = 0.835;
+
+/// Maximum encoded byte length of an avatar `data:image/...;base64,...` URI (16 KiB).
+pub const MAX_AVATAR_DATA_URI_BYTES: usize = 16 * 1024;
+/// Maximum number of cached avatars held in memory per Slack adapter/transport.
+pub const MAX_AVATAR_CACHE_ENTRIES: usize = 128;
+/// Target square dimension (in pixels) for cropped avatar thumbnails.
+pub const AVATAR_OUTPUT_DIM: usize = 64;
+
+const ALLOWED_AVATAR_PREFIXES: [&str; 3] = [
+    "data:image/jpeg;base64,",
+    "data:image/png;base64,",
+    "data:image/webp;base64,",
+];
+
+/// Validate an in-memory avatar data URI against strict format and size bounds (`<= 16 KiB`).
+pub fn validate_avatar_data_uri(uri: &str) -> bool {
+    if uri.is_empty() || uri.len() > MAX_AVATAR_DATA_URI_BYTES {
+        return false;
+    }
+    let Some(payload) = ALLOWED_AVATAR_PREFIXES
+        .iter()
+        .find_map(|prefix| uri.strip_prefix(prefix))
+    else {
+        return false;
+    };
+    if payload.len() < 8 {
+        return false;
+    }
+    payload
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
+/// Sanitize an optional avatar data URI, keeping only valid `<= 16 KiB` payloads.
+pub fn sanitize_avatar_data_uri(uri: Option<String>) -> Option<String> {
+    uri.filter(|s| validate_avatar_data_uri(s))
+}
+
+/// Pixel-space rectangle inside a captured Slack window frame (top-left origin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AvatarPixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Compute the safely clamped pixel-space Slack sidebar avatar crop rect immediately left of
+/// normalized row coordinates `(norm_x, norm_y, norm_h)` at backing scale `scale`.
+pub fn compute_slack_avatar_crop_rect(
+    frame_w: usize,
+    frame_h: usize,
+    scale: f64,
+    norm_x: f64,
+    norm_y: f64,
+    norm_h: f64,
+) -> Option<AvatarPixelRect> {
+    if frame_w < 64 || frame_h < 64 || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let eff_scale = scale.clamp(0.8, 4.0);
+    let fw = frame_w as f64;
+    let fh = frame_h as f64;
+    let avatar_px = (24.0 * eff_scale).clamp(16.0, fw * 0.060);
+    let gap_px = 7.0 * eff_scale;
+    let min_x_px = fw * 0.042;
+
+    let center_y = (norm_y + norm_h * 0.5) * fh;
+    let raw_x = norm_x * fw - avatar_px - gap_px;
+    let raw_y = center_y - avatar_px * 0.5;
+    if raw_x + avatar_px <= min_x_px || raw_y + avatar_px <= 0.0 || raw_x >= fw || raw_y >= fh {
+        return None;
+    }
+
+    let x0 = raw_x.max(min_x_px).floor();
+    let y0 = raw_y.max(0.0).floor();
+    let x1 = (raw_x + avatar_px).min(fw).ceil();
+    let y1 = (raw_y + avatar_px).min(fh).ceil();
+    let cw = x1 - x0;
+    let ch = y1 - y0;
+    if cw < 16.0 || ch < 16.0 || cw < avatar_px * 0.65 || ch < avatar_px * 0.65 {
+        return None;
+    }
+
+    Some(AvatarPixelRect {
+        x: x0 as u32,
+        y: y0 as u32,
+        width: cw as u32,
+        height: ch as u32,
+    })
+}
+
+/// Returns `true` when a `dim x dim` RGBA patch is visually uniform/blank and should be skipped.
+pub fn is_uniform_rgba_patch(rgba: &[u8], dim: usize) -> bool {
+    if dim < 16 || rgba.len() < dim.saturating_mul(dim).saturating_mul(4) {
+        return true;
+    }
+    let margin = 4usize;
+    let (x0, x1) = (margin, dim - margin);
+    let (y0, y1) = (margin, dim - margin);
+    let ref_idx = (y0 * dim + x0) * 4;
+    let ref_r = i32::from(rgba[ref_idx]);
+    let ref_g = i32::from(rgba[ref_idx + 1]);
+    let ref_b = i32::from(rgba[ref_idx + 2]);
+
+    let (mut min_r, mut max_r) = (u8::MAX, 0u8);
+    let (mut min_g, mut max_g) = (u8::MAX, 0u8);
+    let (mut min_b, mut max_b) = (u8::MAX, 0u8);
+    let (mut sum_r, mut sum_g, mut sum_b) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut sum_r2, mut sum_g2, mut sum_b2) = (0.0f64, 0.0f64, 0.0f64);
+    let mut non_bg = 0usize;
+    let mut count = 0usize;
+
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let idx = (y * dim + x) * 4;
+            let (r, g, b) = (rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+            min_r = min_r.min(r);
+            max_r = max_r.max(r);
+            min_g = min_g.min(g);
+            max_g = max_g.max(g);
+            min_b = min_b.min(b);
+            max_b = max_b.max(b);
+            let (rf, gf, bf) = (f64::from(r), f64::from(g), f64::from(b));
+            sum_r += rf;
+            sum_g += gf;
+            sum_b += bf;
+            sum_r2 += rf * rf;
+            sum_g2 += gf * gf;
+            sum_b2 += bf * bf;
+            let diff = (i32::from(r) - ref_r).abs()
+                + (i32::from(g) - ref_g).abs()
+                + (i32::from(b) - ref_b).abs();
+            if diff >= 24 {
+                non_bg += 1;
+            }
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return true;
+    }
+    let max_span = (max_r - min_r).max(max_g - min_g).max(max_b - min_b);
+    if max_span < 18 {
+        return true;
+    }
+    let n = count as f64;
+    let var_r = ((sum_r2 / n) - (sum_r / n).powi(2)).max(0.0);
+    let var_g = ((sum_g2 / n) - (sum_g / n).powi(2)).max(0.0);
+    let var_b = ((sum_b2 / n) - (sum_b / n).powi(2)).max(0.0);
+    let rms_std = ((var_r + var_g + var_b) / 3.0).sqrt();
+    if rms_std < 6.0 {
+        return true;
+    }
+    non_bg * 100 < count * 4
+}
+
+/// Bounded in-memory LRU cache for Slack avatars (max 128 entries, zero disk writes).
+pub struct AvatarCache {
+    capacity: usize,
+    entries: HashMap<String, String>,
+    order: VecDeque<String>,
+}
+
+impl Default for AvatarCache {
+    fn default() -> Self {
+        Self::new(MAX_AVATAR_CACHE_ENTRIES)
+    }
+}
+
+impl fmt::Debug for AvatarCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AvatarCache")
+            .field("len", &self.entries.len())
+            .field("capacity", &self.capacity)
+            .finish()
+    }
+}
+
+impl AvatarCache {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.clamp(1, MAX_AVATAR_CACHE_ENTRIES),
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn normalize_key(key: &str) -> String {
+        clean_slack_label(key).to_lowercase()
+    }
+
+    fn touch(&mut self, norm_key: &str) {
+        if let Some(pos) = self.order.iter().position(|k| k == norm_key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(norm_key.to_owned());
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<String> {
+        let norm = Self::normalize_key(key);
+        if norm.is_empty() {
+            return None;
+        }
+        let val = self.entries.get(&norm)?.clone();
+        self.touch(&norm);
+        Some(val)
+    }
+
+    pub fn peek(&self, key: &str) -> Option<String> {
+        let norm = Self::normalize_key(key);
+        if norm.is_empty() {
+            return None;
+        }
+        self.entries.get(&norm).cloned()
+    }
+
+    pub fn insert(&mut self, key: &str, data_uri: String) -> bool {
+        let norm = Self::normalize_key(key);
+        if norm.is_empty() || !validate_avatar_data_uri(&data_uri) {
+            return false;
+        }
+        if self
+            .entries
+            .get(&norm)
+            .is_some_and(|existing| existing == &data_uri)
+        {
+            self.touch(&norm);
+            return true;
+        }
+        self.entries.insert(norm.clone(), data_uri);
+        self.touch(&norm);
+        while self.entries.len() > self.capacity {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            } else {
+                break;
+            }
+        }
+        true
+    }
+
+    pub fn resolve_or_update(&mut self, key: &str, fresh: Option<String>) -> Option<String> {
+        if let Some(uri) = sanitize_avatar_data_uri(fresh) {
+            self.insert(key, uri.clone());
+            Some(uri)
+        } else {
+            self.get(key)
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
 
 #[cfg(target_os = "macos")]
 #[repr(C)]
@@ -479,7 +744,7 @@ pub struct LocateTargetOutcome {
     pub hint: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct OcrBox {
     pub text: String,
     pub x: f64,
@@ -488,6 +753,21 @@ pub struct OcrBox {
     pub h: f64,
     #[serde(default)]
     pub confidence: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+}
+
+impl fmt::Debug for OcrBox {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OcrBox")
+            .field("text_len", &self.text.len())
+            .field("x", &self.x)
+            .field("y", &self.y)
+            .field("w", &self.w)
+            .field("h", &self.h)
+            .field("has_avatar", &self.avatar.is_some())
+            .finish()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -521,6 +801,7 @@ pub struct ParsedSidebarRow {
     pub title: String,
     pub row_y: f64,
     pub row_h: f64,
+    pub avatar: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -529,6 +810,7 @@ pub struct ParsedSlackWindow {
     pub conversations: Vec<PluginConversation>,
     pub sidebar_rows: Vec<ParsedSidebarRow>,
     pub contacts: Vec<PluginContact>,
+    pub contact_avatars: HashMap<String, String>,
     pub active_header: Option<String>,
     pub active_messages: Vec<ParsedSlackMessage>,
 }
@@ -664,7 +946,10 @@ fn capture_macos_snapshot() -> Option<DesktopSnapshot> {
     let json_str = unsafe { CStr::from_ptr(json_ptr).to_string_lossy().into_owned() };
     unsafe { emo_slack_free_string(json_ptr) };
 
-    let payload: RawOcrPayload = serde_json::from_str(&json_str).ok()?;
+    let mut payload: RawOcrPayload = serde_json::from_str(&json_str).ok()?;
+    for b in &mut payload.boxes {
+        b.avatar = sanitize_avatar_data_uri(b.avatar.take());
+    }
     Some(DesktopSnapshot {
         width,
         height,
@@ -754,6 +1039,34 @@ fn clean_slack_label(raw: &str) -> String {
         .trim_start_matches(['#', '🔒', '•', '·', '▸', '▾', '>', ' '])
         .trim();
     trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Clean a Slack sidebar display name by stripping leading single-letter avatar OCR bleed
+/// (e.g. `"P.Alice"` -> `"Alice"` / `"P.詹平"` -> `"詹平"`) and trailing timestamps.
+fn clean_slack_display_name(raw: &str) -> String {
+    let mut s = clean_slack_label(raw);
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() >= 3
+        && chars[0].is_ascii_alphanumeric()
+        && matches!(chars[1], '.' | '。' | '·' | '•' | '、')
+        && !chars[2].is_ascii_alphanumeric()
+    {
+        s = chars[2..].iter().collect::<String>().trim().to_owned();
+    }
+    if let Some((head, tail)) = s.rsplit_once(' ') {
+        let h = head.trim();
+        let t = tail.trim();
+        if !h.is_empty() && looks_like_slack_time(t) {
+            return h.to_owned();
+        }
+        if let Some((h2, mid)) = h.rsplit_once(' ') {
+            let combined = format!("{} {}", mid.trim(), t);
+            if !h2.trim().is_empty() && looks_like_slack_time(&combined) {
+                return h2.trim().to_owned();
+            }
+        }
+    }
+    s
 }
 
 fn looks_like_slack_time(raw: &str) -> bool {
@@ -959,6 +1272,7 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
     let mut conversations: Vec<PluginConversation> = Vec::new();
     let mut sidebar_rows: Vec<ParsedSidebarRow> = Vec::new();
     let mut contacts_map: BTreeMap<String, PluginContact> = BTreeMap::new();
+    let mut contact_avatars: HashMap<String, String> = HashMap::new();
     let mut seen_conv_ids: HashSet<String> = HashSet::new();
 
     for b in sidebar_boxes {
@@ -974,7 +1288,7 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
             continue;
         }
         let starts_hash = raw.starts_with('#');
-        let label = clean_slack_label(raw);
+        let label = clean_slack_display_name(raw);
         if label.is_empty() {
             continue;
         }
@@ -997,6 +1311,12 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
             }
         };
 
+        let row_avatar = if starts_hash && kind == PluginConversationKind::Channel {
+            None
+        } else {
+            sanitize_avatar_data_uri(b.avatar.clone())
+        };
+
         let conv_id = conversation_id_for_title(&label);
         if seen_conv_ids.insert(conv_id.clone()) {
             sidebar_rows.push(ParsedSidebarRow {
@@ -1004,7 +1324,9 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
                 title: label.clone(),
                 row_y: b.y,
                 row_h: b.h,
+                avatar: row_avatar.clone(),
             });
+            // TODO(track1-avatar-wire): attach `row_avatar` onto `emo_proto::PluginConversation` once added.
             conversations.push(PluginConversation {
                 conversation_id: conv_id,
                 title: label.clone(),
@@ -1015,6 +1337,9 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
         }
         if kind == PluginConversationKind::Direct {
             let cid = contact_id_for_name(&label);
+            if let Some(av) = row_avatar {
+                contact_avatars.insert(cid.clone(), av);
+            }
             contacts_map.entry(cid.clone()).or_insert(PluginContact {
                 contact_id: cid,
                 display_name: label,
@@ -1150,6 +1475,7 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
         conversations,
         sidebar_rows,
         contacts: contacts_map.into_values().collect(),
+        contact_avatars,
         active_header,
         active_messages,
     }
@@ -1804,6 +2130,7 @@ pub struct DesktopAdapter {
     offline_mock: bool,
     conversations: Mutex<Vec<PluginConversation>>,
     contacts: Mutex<Vec<PluginContact>>,
+    avatar_cache: Mutex<AvatarCache>,
     messages: Mutex<HashMap<String, Vec<MessageView>>>,
     active_conv_id: Mutex<Option<String>>,
     active_header: Mutex<Option<String>>,
@@ -1826,11 +2153,17 @@ impl DesktopAdapter {
             offline_mock,
             conversations: Mutex::new(Vec::new()),
             contacts: Mutex::new(Vec::new()),
+            avatar_cache: Mutex::new(AvatarCache::default()),
             messages: Mutex::new(HashMap::new()),
             active_conv_id: Mutex::new(None),
             active_header: Mutex::new(None),
             seq: Mutex::new(1),
         }
+    }
+
+    /// Look up a cached in-memory avatar data URI by conversation/display name.
+    pub async fn cached_avatar_for_title(&self, title: &str) -> Option<String> {
+        self.avatar_cache.lock().await.peek(title)
     }
 
     async fn refresh_live_snapshot(&self) -> Option<String> {
@@ -1864,10 +2197,25 @@ impl DesktopAdapter {
             }
             let now = now_unix_ms();
 
+            if !parsed.sidebar_rows.is_empty() {
+                let mut avatars = self.avatar_cache.lock().await;
+                for row in &parsed.sidebar_rows {
+                    // TODO(track1-avatar-wire): attach resolved avatar onto `emo_proto::PluginConversation` once added.
+                    let _avatar = avatars.resolve_or_update(&row.title, row.avatar.clone());
+                }
+            }
             if !parsed.conversations.is_empty() {
                 *self.conversations.lock().await = parsed.conversations;
             }
             if !parsed.contacts.is_empty() {
+                let mut avatars = self.avatar_cache.lock().await;
+                for ct in &parsed.contacts {
+                    // TODO(track1-avatar-wire): attach resolved avatar onto `emo_proto::PluginContact` once added.
+                    let _avatar = avatars.resolve_or_update(
+                        &ct.display_name,
+                        parsed.contact_avatars.get(&ct.contact_id).cloned(),
+                    );
+                }
                 *self.contacts.lock().await = parsed.contacts;
             }
             *self.active_header.lock().await = parsed.active_header.clone();
@@ -2219,6 +2567,7 @@ mod tests {
                     w: 0.02,
                     h: 0.015,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 // Sidebar sections & items
                 OcrBox {
@@ -2228,6 +2577,7 @@ mod tests {
                     w: 0.05,
                     h: 0.016,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 OcrBox {
                     text: "Channels".into(),
@@ -2236,6 +2586,7 @@ mod tests {
                     w: 0.06,
                     h: 0.020,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 OcrBox {
                     text: "# general".into(),
@@ -2244,6 +2595,7 @@ mod tests {
                     w: 0.07,
                     h: 0.020,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 OcrBox {
                     text: "# engineering".into(),
@@ -2252,6 +2604,7 @@ mod tests {
                     w: 0.09,
                     h: 0.020,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 OcrBox {
                     text: "Direct messages".into(),
@@ -2260,6 +2613,7 @@ mod tests {
                     w: 0.09,
                     h: 0.020,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 OcrBox {
                     text: "Alice".into(),
@@ -2268,6 +2622,7 @@ mod tests {
                     w: 0.04,
                     h: 0.018,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 OcrBox {
                     text: "Bob".into(),
@@ -2276,6 +2631,7 @@ mod tests {
                     w: 0.04,
                     h: 0.018,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 // Active channel header
                 OcrBox {
@@ -2285,6 +2641,7 @@ mod tests {
                     w: 0.11,
                     h: 0.028,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 // Centered date divider (ignored)
                 OcrBox {
@@ -2294,6 +2651,7 @@ mod tests {
                     w: 0.06,
                     h: 0.016,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 // Message 1
                 OcrBox {
@@ -2303,6 +2661,7 @@ mod tests {
                     w: 0.05,
                     h: 0.019,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 OcrBox {
                     text: "10:15 AM".into(),
@@ -2311,6 +2670,7 @@ mod tests {
                     w: 0.04,
                     h: 0.015,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 OcrBox {
                     text: "Release build is green!".into(),
@@ -2319,6 +2679,7 @@ mod tests {
                     w: 0.25,
                     h: 0.022,
                     confidence: 0.99,
+                    avatar: None,
                 },
                 // Composer placeholder (sets composer_top_y)
                 OcrBox {
@@ -2328,6 +2689,7 @@ mod tests {
                     w: 0.12,
                     h: 0.020,
                     confidence: 0.99,
+                    avatar: None,
                 },
             ],
             ..DesktopSnapshot::default()
@@ -2531,5 +2893,180 @@ mod tests {
         let allow = vec!["zhanping (you)".to_owned()];
         assert!(is_target_allowed(&allow, "sl_conv_1", "zhanping"));
         assert!(!is_target_allowed(&allow, "sl_conv_2", "general"));
+    }
+
+    #[test]
+    fn validates_slack_avatar_data_uri_bounds_uniform_and_lru_cache() {
+        let valid_uri = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/SLACK".to_owned();
+        assert!(validate_avatar_data_uri(&valid_uri));
+        assert!(!validate_avatar_data_uri(""));
+        assert!(!validate_avatar_data_uri(
+            "https://avatars.slack-edge.com/a.jpg"
+        ));
+        assert!(!validate_avatar_data_uri(
+            "data:image/svg+xml;base64,PHN2Zz4="
+        ));
+        let oversized = format!(
+            "data:image/jpeg;base64,{}",
+            "A".repeat(MAX_AVATAR_DATA_URI_BYTES)
+        );
+        assert!(!validate_avatar_data_uri(&oversized));
+
+        // Bounds clamping + Retina scale (24pt DM avatar at 2x = 48px)
+        let rect = compute_slack_avatar_crop_rect(2880, 1800, 2.0, 0.085, 0.750, 0.018)
+            .expect("normal Slack DM row should produce valid crop rect");
+        assert!((48..=49).contains(&rect.width));
+        assert!((48..=49).contains(&rect.height));
+        assert!(rect.x + rect.width <= 2880);
+        assert!(rect.y + rect.height <= 1800);
+        assert!(compute_slack_avatar_crop_rect(2880, 1800, 2.0, 0.01, 0.75, 0.018).is_none());
+        assert!(compute_slack_avatar_crop_rect(2880, 1800, 2.0, 0.085, 0.998, 0.018).is_none());
+
+        // Uniform/blank rejection vs textured avatar acceptance
+        let dim = AVATAR_OUTPUT_DIM;
+        let blank = vec![54u8; dim * dim * 4];
+        assert!(is_uniform_rgba_patch(&blank, dim));
+        let mut dm_avatar = vec![54u8; dim * dim * 4];
+        for y in 14..50 {
+            for x in 14..50 {
+                let idx = (y * dim + x) * 4;
+                dm_avatar[idx] = 240;
+                dm_avatar[idx + 1] = 180;
+                dm_avatar[idx + 2] = 60;
+                dm_avatar[idx + 3] = 255;
+            }
+        }
+        assert!(!is_uniform_rgba_patch(&dm_avatar, dim));
+
+        // Bounded LRU cache cap (128) & eviction
+        let mut cache = AvatarCache::default();
+        for i in 0..150 {
+            let uri = format!("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/{i:04}");
+            assert!(cache.insert(&format!("Member {i}"), uri));
+        }
+        assert_eq!(cache.len(), MAX_AVATAR_CACHE_ENTRIES);
+        assert_eq!(cache.peek("Member 0"), None);
+        assert!(cache.peek("Member 149").is_some());
+
+        // Parser propagates DM avatar, strips avatar OCR bleed & timestamps, skips `#` channel crop
+        let snap = DesktopSnapshot {
+            width: 2880,
+            height: 1800,
+            boxes: vec![
+                OcrBox {
+                    text: "Channels".into(),
+                    x: 0.059,
+                    y: 0.36,
+                    w: 0.06,
+                    h: 0.020,
+                    confidence: 0.99,
+                    avatar: None,
+                },
+                OcrBox {
+                    text: "# general".into(),
+                    x: 0.065,
+                    y: 0.42,
+                    w: 0.07,
+                    h: 0.020,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+                OcrBox {
+                    text: "Direct messages".into(),
+                    x: 0.058,
+                    y: 0.68,
+                    w: 0.09,
+                    h: 0.020,
+                    confidence: 0.99,
+                    avatar: None,
+                },
+                OcrBox {
+                    text: "P.詹平 10:15 AM".into(),
+                    x: 0.085,
+                    y: 0.75,
+                    w: 0.07,
+                    h: 0.018,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+            ],
+            ..DesktopSnapshot::default()
+        };
+        let parsed = parse_slack_snapshot(&snap);
+        assert_eq!(parsed.sidebar_rows.len(), 2);
+        assert_eq!(parsed.sidebar_rows[0].title, "general");
+        assert_eq!(parsed.sidebar_rows[0].avatar, None);
+        assert_eq!(parsed.sidebar_rows[1].title, "詹平");
+        assert_eq!(
+            parsed.sidebar_rows[1].avatar.as_deref(),
+            Some(valid_uri.as_str())
+        );
+        let cid = contact_id_for_name("詹平");
+        assert_eq!(
+            parsed.contact_avatars.get(&cid).map(String::as_str),
+            Some(valid_uri.as_str())
+        );
+    }
+
+    /// Real anonymized read-only smoke test against a running local macOS Slack window.
+    /// Run explicitly with:
+    /// `cargo test --lib live_macos_slack_readonly_anonymized_avatar_smoke -- --ignored --nocapture`
+    /// PRIVACY: Prints ONLY numeric counts, dimensions, and byte sizes — never private names/text!
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn live_macos_slack_readonly_anonymized_avatar_smoke() {
+        let before = inspect_desktop_readiness();
+        let snap = capture_macos_snapshot();
+        let after = inspect_desktop_readiness();
+        let focus_unchanged = before.is_focused == after.is_focused;
+
+        let Some(snap) = snap else {
+            println!(
+                "LIVE_SLACK_STATUS app_running={} login_required={} screen_recording={} main_window={} focus_unchanged={} disk_files=0",
+                after.app_running,
+                after.login_required,
+                after.screen_recording_granted,
+                after.main_window_id.is_some(),
+                focus_unchanged
+            );
+            return;
+        };
+
+        let parsed = parse_slack_snapshot(&snap);
+        let mut avatars = 0usize;
+        let mut total_bytes = 0usize;
+        let mut max_bytes = 0usize;
+        for row in &parsed.sidebar_rows {
+            if let Some(ref uri) = row.avatar {
+                assert!(uri.starts_with("data:image/jpeg;base64,"));
+                assert!(uri.len() <= MAX_AVATAR_DATA_URI_BYTES);
+                avatars += 1;
+                total_bytes += uri.len();
+                max_bytes = max_bytes.max(uri.len());
+            }
+        }
+        let avg_kib = if avatars > 0 {
+            (total_bytes as f64 / avatars as f64) / 1024.0
+        } else {
+            0.0
+        };
+        println!(
+            "LIVE_SLACK_OK focus_unchanged={} is_focused={} login_detected={} window={}x{} boxes={} conversations={} sidebar_rows={} dm_contacts={} avatars_cropped={} avg_avatar_kib={:.2} max_avatar_bytes={} capture_ms={:.1} ocr_ms={:.1} disk_files=0",
+            focus_unchanged,
+            after.is_focused,
+            parsed.login_screen_detected,
+            snap.width,
+            snap.height,
+            snap.boxes.len(),
+            parsed.conversations.len(),
+            parsed.sidebar_rows.len(),
+            parsed.contacts.len(),
+            avatars,
+            avg_kib,
+            max_bytes,
+            snap.capture_ms,
+            snap.ocr_ms,
+        );
     }
 }

@@ -1,10 +1,12 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
 #import <AppKit/AppKit.h>
 #import <Vision/Vision.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <dlfcn.h>
+#import <math.h>
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
@@ -324,6 +326,201 @@ static NSString *emo_dt_classify_bg(
     return @"neutral";
 }
 
+static double emo_dt_window_scale_factor(uint32_t window_id, size_t full_w) {
+    if (window_id == 0 || full_w == 0) return 2.0;
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionIncludingWindow,
+        (CGWindowID)window_id
+    );
+    if (!list) return 2.0;
+    NSArray *wins = (__bridge_transfer NSArray *)list;
+    NSDictionary *w = wins.firstObject;
+    if (!w) return 2.0;
+    CGRect b = CGRectZero;
+    CFDictionaryRef bDict = (__bridge CFDictionaryRef)w[(id)kCGWindowBounds];
+    if (bDict && CGRectMakeWithDictionaryRepresentation(bDict, &b) && b.size.width > 10.0) {
+        double s = (double)full_w / b.size.width;
+        if (s >= 0.8 && s <= 4.0) {
+            return s;
+        }
+    }
+    return 2.0;
+}
+
+static BOOL emo_dt_avatar_patch_is_uniform(const uint8_t *rgba, size_t dim) {
+    if (!rgba || dim < 16) return YES;
+    size_t margin = 4;
+    size_t x0 = margin, x1 = dim - margin;
+    size_t y0 = margin, y1 = dim - margin;
+
+    size_t ref_idx = (y0 * dim + x0) * 4;
+    int ref_r = (int)rgba[ref_idx];
+    int ref_g = (int)rgba[ref_idx + 1];
+    int ref_b = (int)rgba[ref_idx + 2];
+
+    uint8_t min_r = 255, max_r = 0;
+    uint8_t min_g = 255, max_g = 0;
+    uint8_t min_b = 255, max_b = 0;
+    double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0;
+    double sum_r2 = 0.0, sum_g2 = 0.0, sum_b2 = 0.0;
+    size_t non_bg = 0;
+    size_t count = 0;
+
+    for (size_t y = y0; y < y1; y++) {
+        for (size_t x = x0; x < x1; x++) {
+            size_t idx = (y * dim + x) * 4;
+            uint8_t r = rgba[idx];
+            uint8_t g = rgba[idx + 1];
+            uint8_t b = rgba[idx + 2];
+            if (r < min_r) min_r = r;
+            if (r > max_r) max_r = r;
+            if (g < min_g) min_g = g;
+            if (g > max_g) max_g = g;
+            if (b < min_b) min_b = b;
+            if (b > max_b) max_b = b;
+            sum_r += (double)r;
+            sum_g += (double)g;
+            sum_b += (double)b;
+            sum_r2 += (double)r * (double)r;
+            sum_g2 += (double)g * (double)g;
+            sum_b2 += (double)b * (double)b;
+            int diff = abs((int)r - ref_r) + abs((int)g - ref_g) + abs((int)b - ref_b);
+            if (diff >= 24) {
+                non_bg++;
+            }
+            count++;
+        }
+    }
+    if (count == 0) return YES;
+
+    int max_span = (int)(max_r - min_r);
+    if ((int)(max_g - min_g) > max_span) max_span = (int)(max_g - min_g);
+    if ((int)(max_b - min_b) > max_span) max_span = (int)(max_b - min_b);
+    if (max_span < 18) return YES;
+
+    double n = (double)count;
+    double var_r = fmax(0.0, (sum_r2 / n) - (sum_r / n) * (sum_r / n));
+    double var_g = fmax(0.0, (sum_g2 / n) - (sum_g / n) * (sum_g / n));
+    double var_b = fmax(0.0, (sum_b2 / n) - (sum_b / n) * (sum_b / n));
+    double rms_std = sqrt((var_r + var_g + var_b) / 3.0);
+    if (rms_std < 6.0) return YES;
+
+    if (non_bg * 100 < count * 4) return YES;
+    return NO;
+}
+
+// Same-frame in-memory avatar cropper (ZERO disk writes, ZERO focus steal, <= 16 KiB JPEG URI).
+static NSString *emo_dt_crop_avatar_data_uri(
+    CGImageRef full_img,
+    size_t full_w,
+    size_t full_h,
+    double raw_x,
+    double raw_y,
+    double raw_w,
+    double raw_h,
+    double min_x_px
+) {
+    if (!full_img || full_w < 64 || full_h < 64 || raw_w < 12.0 || raw_h < 12.0) {
+        return nil;
+    }
+    if (raw_x + raw_w <= min_x_px || raw_y + raw_h <= 0.0 ||
+        raw_x >= (double)full_w || raw_y >= (double)full_h) {
+        return nil;
+    }
+
+    double x0 = floor(fmax(min_x_px, raw_x));
+    double y0 = floor(fmax(0.0, raw_y));
+    double x1 = ceil(fmin((double)full_w, raw_x + raw_w));
+    double y1 = ceil(fmin((double)full_h, raw_y + raw_h));
+    double cw = x1 - x0;
+    double ch = y1 - y0;
+    if (cw < 16.0 || ch < 16.0 || cw < raw_w * 0.65 || ch < raw_h * 0.65) {
+        return nil;
+    }
+
+    CGImageRef cropped = CGImageCreateWithImageInRect(full_img, CGRectMake(x0, y0, cw, ch));
+    if (!cropped) return nil;
+
+    const size_t out_dim = 64;
+    uint8_t *rgba = (uint8_t *)calloc(out_dim * out_dim, 4);
+    if (!rgba) {
+        CGImageRelease(cropped);
+        return nil;
+    }
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        rgba,
+        out_dim,
+        out_dim,
+        8,
+        out_dim * 4,
+        cs,
+        kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        free(rgba);
+        CGImageRelease(cropped);
+        return nil;
+    }
+
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)out_dim, (CGFloat)out_dim), cropped);
+    CGImageRelease(cropped);
+
+    if (emo_dt_avatar_patch_is_uniform(rgba, out_dim)) {
+        CGContextRelease(ctx);
+        free(rgba);
+        return nil;
+    }
+
+    CGImageRef scaled = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    free(rgba);
+    if (!scaled) return nil;
+
+    const size_t max_jpeg_bytes = 12270;
+    const double qualities[2] = { 0.78, 0.55 };
+    NSString *result = nil;
+
+    for (int qi = 0; qi < 2; qi++) {
+        CFMutableDataRef jpeg_data = CFDataCreateMutable(kCFAllocatorDefault, 0);
+        if (!jpeg_data) break;
+        CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+            jpeg_data,
+            CFSTR("public.jpeg"),
+            1,
+            NULL
+        );
+        if (!dest) {
+            CFRelease(jpeg_data);
+            break;
+        }
+        NSDictionary *opts = @{
+            (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(qualities[qi])
+        };
+        CGImageDestinationAddImage(dest, scaled, (__bridge CFDictionaryRef)opts);
+        BOOL finalized = CGImageDestinationFinalize(dest);
+        CFRelease(dest);
+
+        if (finalized) {
+            NSData *ns_data = (__bridge NSData *)jpeg_data;
+            if (ns_data.length > 0 && ns_data.length <= max_jpeg_bytes) {
+                NSString *b64 = [ns_data base64EncodedStringWithOptions:0];
+                if (b64 && b64.length > 0 && (b64.length + 23) <= 16384) {
+                    result = [@"data:image/jpeg;base64," stringByAppendingString:b64];
+                }
+            }
+        }
+        CFRelease(jpeg_data);
+        if (result) break;
+    }
+
+    CGImageRelease(scaled);
+    return result;
+}
+
 int32_t emo_dt_capture_and_ocr(
     uint32_t window_id,
     int32_t fast_mode,
@@ -369,12 +566,18 @@ int32_t emo_dt_capture_and_ocr(
         NSError *err = nil;
         BOOL ok = [handler performRequests:@[req] error:&err];
         if (out_ocr_ms) *out_ocr_ms = (CFAbsoluteTimeGetCurrent() - to0) * 1000.0;
-        CGImageRelease(img);
 
         if (!ok) {
+            CGImageRelease(img);
             if (rgba) free(rgba);
             return -2;
         }
+
+        double scale = emo_dt_window_scale_factor(window_id, full_w);
+        double avatar_px = fmax(22.0, fmin(38.0 * scale, (double)full_w * 0.085));
+        double avatar_gap_px = 10.0 * scale;
+        double min_avatar_x_px = (double)full_w * 0.045;
+        int avatar_crops = 0;
 
         NSMutableArray *boxes = [NSMutableArray arrayWithCapacity:req.results.count];
         for (VNRecognizedTextObservation *obs in req.results) {
@@ -388,7 +591,30 @@ int32_t emo_dt_capture_and_ocr(
             NSString *bg = rgba
                 ? emo_dt_classify_bg(rgba, rgba_w, rgba_h, gx, gy, gw, gh)
                 : @"neutral";
-            [boxes addObject:@{
+
+            NSString *avatar_uri = nil;
+            if (avatar_crops < 40 &&
+                gx >= 0.135 && gx <= 0.255 &&
+                gy >= 0.135 && gy <= 0.960 &&
+                gw >= 0.012) {
+                double ax = gx * (double)full_w - avatar_px - avatar_gap_px;
+                double ay = gy * (double)full_h - 2.0 * scale;
+                avatar_uri = emo_dt_crop_avatar_data_uri(
+                    img,
+                    full_w,
+                    full_h,
+                    ax,
+                    ay,
+                    avatar_px,
+                    avatar_px,
+                    min_avatar_x_px
+                );
+                if (avatar_uri) {
+                    avatar_crops++;
+                }
+            }
+
+            NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithDictionary:@{
                 @"text": top.string,
                 @"x": @(gx),
                 @"y": @(gy),
@@ -397,7 +623,13 @@ int32_t emo_dt_capture_and_ocr(
                 @"confidence": @(top.confidence),
                 @"bg": bg,
             }];
+            if (avatar_uri) {
+                entry[@"avatar"] = avatar_uri;
+            }
+            [boxes addObject:entry];
         }
+
+        CGImageRelease(img);
 
         NSArray<NSNumber *> *red_badges = rgba
             ? emo_dt_detect_red_badges(rgba, rgba_w, rgba_h)

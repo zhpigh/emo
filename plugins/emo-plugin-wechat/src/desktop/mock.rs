@@ -146,12 +146,14 @@ impl Default for MockState {
                     display_name: "Carol".into(),
                     kind: PluginContactKind::Friend,
                     handle: None,
+                    avatar: None,
                 },
                 ParsedContact {
                     contact_id: contact_id_for_name("Design Guild", PluginContactKind::Group),
                     display_name: "Design Guild".into(),
                     kind: PluginContactKind::Group,
                     handle: None,
+                    avatar: None,
                 },
             ],
             active_chat_title: Some("Alice".into()),
@@ -371,6 +373,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
                     h: 0.05,
                     confidence: 1.0,
                     bg: BubbleBg::Neutral,
+                    avatar: None,
                 },
                 OcrBox {
                     text: "切换账号".into(),
@@ -380,6 +383,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
                     h: 0.04,
                     confidence: 1.0,
                     bg: BubbleBg::Neutral,
+                    avatar: None,
                 },
             ],
             red_badge_ys: Vec::new(),
@@ -394,6 +398,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
         h: 0.020,
         confidence: 1.0,
         bg: BubbleBg::Neutral,
+        avatar: None,
     }];
     let mut red_badge_ys = Vec::new();
 
@@ -413,6 +418,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
             h: 0.026,
             confidence: 1.0,
             bg: BubbleBg::Neutral,
+            avatar: None,
         });
         boxes.push(OcrBox {
             text: conv.time_label.clone(),
@@ -422,6 +428,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
             h: 0.015,
             confidence: 1.0,
             bg: BubbleBg::Neutral,
+            avatar: None,
         });
         if let Some(last) = conv.messages.last() {
             let mut preview = if conv.kind == PluginConversationKind::Group && !last.outgoing {
@@ -444,6 +451,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
                 h: 0.021,
                 confidence: 1.0,
                 bg: BubbleBg::Neutral,
+                avatar: None,
             });
         }
         if conv.unread_count > 0 {
@@ -468,6 +476,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
             h: 0.024,
             confidence: 1.0,
             bg: BubbleBg::Neutral,
+            avatar: None,
         });
 
         if let Some(conv) = active_conv {
@@ -482,6 +491,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
                         h: 0.018,
                         confidence: 1.0,
                         bg: BubbleBg::Neutral,
+                        avatar: None,
                     });
                     y += 0.045;
                 }
@@ -494,6 +504,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
                         h: 0.027,
                         confidence: 1.0,
                         bg: BubbleBg::Green,
+                        avatar: None,
                     });
                     y += 0.068;
                 } else {
@@ -508,6 +519,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
                             h: 0.019,
                             confidence: 1.0,
                             bg: BubbleBg::Neutral,
+                            avatar: None,
                         });
                         y += 0.028;
                     }
@@ -519,6 +531,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
                         h: 0.027,
                         confidence: 1.0,
                         bg: BubbleBg::Neutral,
+                        avatar: None,
                     });
                     y += 0.068;
                 }
@@ -534,6 +547,7 @@ fn render_mock_snapshot(st: &MockState) -> DesktopSnapshot {
         h: 0.022,
         confidence: 1.0,
         bg: BubbleBg::Neutral,
+        avatar: None,
     });
 
     DesktopSnapshot {

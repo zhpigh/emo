@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use crate::desktop::avatar::sanitize_avatar_data_uri;
 use crate::desktop::parser::{extract_header_title, parse_moments_feed};
 use crate::desktop::{
     BubbleBg, CaptureOptions, DesktopError, DesktopNotification, DesktopReadiness, DesktopSnapshot,
@@ -133,6 +134,8 @@ struct RawOcrBox {
     confidence: f32,
     #[serde(default)]
     bg: String,
+    #[serde(default)]
+    avatar: Option<String>,
 }
 
 /// RAII guard that restores the user's macOS clipboard on drop and zeroizes temporary state.
@@ -263,6 +266,7 @@ impl MacOsWeChatBackend {
                     "red" => BubbleBg::Red,
                     _ => BubbleBg::Neutral,
                 },
+                avatar: sanitize_avatar_data_uri(b.avatar),
             })
             .collect();
 
