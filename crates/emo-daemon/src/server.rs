@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::mobile_transport::MobileListenerManager;
 use crate::pairing::{ConsumedPairingSession, PairingManager};
-use crate::paths::write_private_file_atomic;
+use crate::paths::{DaemonMeta, current_exe_sha256, write_private_file_atomic};
 use crate::plugin_host::{PluginHost, read_bounded_line};
 use crate::plugin_mgmt::{disable_plugin, enable_plugin};
 use crate::secrets::{clear_plugin_secrets, set_plugin_secrets};
@@ -187,6 +187,7 @@ fn persist_dispatch_outcome(
 pub(crate) struct DaemonRuntime {
     home: EmoHome,
     token: Zeroizing<String>,
+    exe_sha256: Option<String>,
     started_at_ms: i64,
     started_instant: tokio::time::Instant,
     core: Arc<StdMutex<CoreState>>,
@@ -261,9 +262,20 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
     let token = Zeroizing::new(generate_hex_token(32));
     write_private_file_atomic(&config.home.token_path(), token.as_bytes())?;
 
-    // Write daemon PID file (0600) inside $EMO_HOME/run/.
+    // Write daemon PID file and startup metadata (0600) inside $EMO_HOME/run/.
+    let started_at_ms = now_unix_ms();
+    let exe_sha256 = current_exe_sha256();
     let pid_text = format!("{}\n", std::process::id());
     write_private_file_atomic(&config.home.pid_path(), pid_text.as_bytes())?;
+    let meta = DaemonMeta {
+        pid: std::process::id(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        exe_sha256: exe_sha256.clone(),
+        started_at_ms,
+    };
+    if let Ok(meta_bytes) = serde_json::to_vec(&meta) {
+        let _ = write_private_file_atomic(&config.home.meta_path(), &meta_bytes);
+    }
 
     // Clean any stale socket only after acquiring exclusive home lock.
     let sock_path = config.home.socket_path();
@@ -340,7 +352,8 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
     let runtime = Arc::new(DaemonRuntime {
         home: config.home.clone(),
         token,
-        started_at_ms: now_unix_ms(),
+        exe_sha256,
+        started_at_ms,
         started_instant: tokio::time::Instant::now(),
         core,
         plugins,
@@ -407,6 +420,7 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
     let _ = fs::remove_file(runtime.home.socket_path());
     let _ = fs::remove_file(runtime.home.token_path());
     let _ = fs::remove_file(runtime.home.pid_path());
+    let _ = fs::remove_file(runtime.home.meta_path());
     drop(lock_file);
     Ok(())
 }
@@ -542,6 +556,7 @@ pub(crate) async fn dispatch_authenticated_command(
                 json!({
                     "running": true,
                     "version": env!("CARGO_PKG_VERSION"),
+                    "exe_sha256": rt.exe_sha256,
                     "pid": std::process::id(),
                     "home": rt.home.root().display().to_string(),
                     "started_at_ms": rt.started_at_ms,

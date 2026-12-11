@@ -15,7 +15,9 @@ use tokio::sync::{Mutex, mpsc, watch};
 use crate::config::{
     ENV_APP_TOKEN, ENV_BOT_TOKEN, ENV_MODE, ENV_USER_TOKEN, SlackConfig, SlackMode,
 };
-use crate::desktop::{DesktopAdapter, detect_local_desktop, locate_slack_target};
+use crate::desktop::{
+    DesktopAdapter, desktop_capture_unavailable_reason, detect_local_desktop, locate_slack_target,
+};
 use crate::gateway::{AppsNetConnector, HELLO_TIMEOUT, ReconnectBudget, SessionEvent};
 use crate::transport::{Destination, HttpTransport, parse_destinations, valid_ts};
 
@@ -661,18 +663,32 @@ where
                         *state.backend.lock().await = Some(ActiveBackend::Desktop(Arc::new(
                             DesktopAdapter::new_with_mode(offline_mock),
                         )));
-                        state.connected.store(true, Ordering::SeqCst);
-                        let detail = "connected (desktop: Slack)".to_owned();
-                        *state.detail.lock().await = detail.clone();
-                        emit_frame(
-                            &out_tx,
-                            PluginToHost::Status {
-                                request_id: None,
-                                connected: true,
-                                detail: Some(detail),
-                            },
-                        )
-                        .await;
+                        if let Some(warn) = desktop_capture_unavailable_reason(offline_mock) {
+                            state.connected.store(false, Ordering::SeqCst);
+                            *state.detail.lock().await = warn.clone();
+                            emit_frame(
+                                &out_tx,
+                                PluginToHost::Status {
+                                    request_id: None,
+                                    connected: false,
+                                    detail: Some(warn),
+                                },
+                            )
+                            .await;
+                        } else {
+                            state.connected.store(true, Ordering::SeqCst);
+                            let detail = "connected (desktop: Slack)".to_owned();
+                            *state.detail.lock().await = detail.clone();
+                            emit_frame(
+                                &out_tx,
+                                PluginToHost::Status {
+                                    request_id: None,
+                                    connected: true,
+                                    detail: Some(detail),
+                                },
+                            )
+                            .await;
+                        }
                         continue;
                     }
                     if mode == SlackMode::Desktop {
@@ -836,11 +852,41 @@ where
                                 },
                             }
                         }
-                        Some(ActiveBackend::Desktop(desk)) => PluginToHost::Conversations {
-                            request_id,
-                            conversations: desk.list_conversations(limit).await,
-                            error: None,
-                        },
+                        Some(ActiveBackend::Desktop(desk)) => {
+                            let (conversations, warning) =
+                                desk.list_conversations_checked(limit).await;
+                            if let Some(warn) = warning {
+                                state.connected.store(false, Ordering::SeqCst);
+                                *state.detail.lock().await = warn.clone();
+                                emit_frame(
+                                    &out_tx,
+                                    PluginToHost::Status {
+                                        request_id: None,
+                                        connected: false,
+                                        detail: Some(warn),
+                                    },
+                                )
+                                .await;
+                            } else if !conversations.is_empty() {
+                                state.connected.store(true, Ordering::SeqCst);
+                                let detail = "connected (desktop: Slack)".to_owned();
+                                *state.detail.lock().await = detail.clone();
+                                emit_frame(
+                                    &out_tx,
+                                    PluginToHost::Status {
+                                        request_id: None,
+                                        connected: true,
+                                        detail: Some(detail),
+                                    },
+                                )
+                                .await;
+                            }
+                            PluginToHost::Conversations {
+                                request_id,
+                                conversations,
+                                error: None,
+                            }
+                        }
                         None => PluginToHost::Conversations {
                             request_id,
                             conversations: Vec::new(),

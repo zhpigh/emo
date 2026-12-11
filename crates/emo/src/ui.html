@@ -336,20 +336,20 @@
   .filter-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 0 14px 10px;
+    gap: 4px;
+    padding: 0 12px 10px;
     flex-shrink: 0;
     overflow: hidden;
   }
   .fpill {
     flex-shrink: 0;
-    height: 26px;
+    height: 25px;
     border: none;
     background: var(--bg-pill);
     color: var(--text-secondary);
     border-radius: 999px;
-    padding: 0 10px;
-    font-size: 12px;
+    padding: 0 8px;
+    font-size: 11.5px;
     font-weight: 500;
     cursor: pointer;
     font-family: inherit;
@@ -372,14 +372,14 @@
   .ch-select {
     appearance: none;
     -webkit-appearance: none;
-    height: 26px;
-    max-width: 96px;
+    height: 25px;
+    max-width: 78px;
     border: none;
     background: var(--bg-pill);
     color: var(--text-secondary);
     border-radius: 999px;
-    padding: 0 22px 0 10px;
-    font-size: 12px;
+    padding: 0 18px 0 8px;
+    font-size: 11.5px;
     font-weight: 500;
     font-family: inherit;
     cursor: pointer;
@@ -391,11 +391,11 @@
   .ch-select.active { background: var(--bg-pill-active); color: var(--pill-active-text); font-weight: 580; }
   .ch-select-caret {
     position: absolute;
-    right: 7px;
+    right: 6px;
     top: 50%;
     transform: translateY(-50%);
-    width: 11px;
-    height: 11px;
+    width: 10px;
+    height: 10px;
     color: var(--text-secondary);
     pointer-events: none;
   }
@@ -1063,6 +1063,44 @@
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
+  .plugin-detail {
+    font-size: 12px;
+    margin-top: 6px;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+  .plugin-detail.muted { color: var(--text-secondary); }
+  .plugin-detail.warn { color: var(--warn); }
+  .plugin-detail.err { color: var(--err); font-family: var(--font-mono); }
+  .perm-notice {
+    background: var(--bg-surface);
+    border: 1px solid rgba(217, 119, 6, 0.28);
+    border-left: 3.5px solid var(--warn);
+    border-radius: 12px;
+    padding: 14px 16px;
+    box-shadow: var(--shadow-card);
+    margin-bottom: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .perm-notice-body { flex: 1; min-width: 240px; }
+  .perm-notice-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .perm-notice-desc {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    margin-top: 4px;
+    line-height: 1.48;
+  }
   .plugins-sec-head {
     display: flex;
     align-items: center;
@@ -1375,11 +1413,12 @@ let currentView = "chats"; // chats | directory | approvals | goals | channels
 let latestState = null;
 let selectedChat = null; // { channel_id, conversation_id }
 let historyCache = {};   // key -> MessageView[]
+let loadingChats = new Set(); // keys currently fetching /api/messages
 let draftCache = {};     // key -> unsent composer text (browser RAM only)
 let responderDrafts = {}; // "global" | chatKey -> unsaved responder form draft (RAM only)
 let inspectorOpen = false;
 let searchText = "";
-let rosterFilter = { mode: "all", channel: "", groupTag: "" }; // mode: all | ai | group
+let rosterFilter = { mode: "all", channel: "", groupTag: "" }; // mode: all | roster | ai | group
 let directoryChannelFilter = "";
 let activeAuth = null;
 let activePairing = null; // RAM-only ephemeral mobile E2EE pairing offer
@@ -1387,6 +1426,53 @@ let pairAllowLan = false; // Default false -> safe 127.0.0.1:0 loopback bind
 let pairBusy = false;
 let pluginBusyIds = new Set();
 let pluginBulkBusy = false;
+let refreshInFlight = false;
+
+function emptyStateScaffold() {
+  return {
+    daemon: { running: false },
+    rsi: {},
+    channels: [],
+    plugins: [],
+    conversations: [],
+    contacts: [],
+    messages: [],
+    sessions: [],
+    approvals: [],
+    goals: [],
+    actors: [],
+    roster: [],
+    responder_rules: [],
+    responder_global: {},
+    macos_permissions: null
+  };
+}
+
+function classifyPluginDetail(p) {
+  const raw = (p && p.last_error ? String(p.last_error) : "").trim();
+  if (!raw) return null;
+  const low = raw.toLowerCase();
+  if (low === "connecting" || low === "initialized" || low === "starting") {
+    return { tone: "muted", text: "正在连接…" };
+  }
+  if (low.startsWith("reconnecting") || low.includes("waiting")) {
+    return { tone: "warn", text: raw };
+  }
+  if (
+    raw.includes("屏幕录制权限") ||
+    raw.includes("主窗口已关闭") ||
+    low.includes("permissions_missing") ||
+    low.includes("screen_recording") ||
+    low.includes("window_not_found") ||
+    low.includes("screen_locked")
+  ) {
+    return { tone: "warn", text: raw };
+  }
+  if (p && p.enabled && !p.connected && !low.includes("error") && !low.includes("failed") && !low.includes("revoked") && !low.includes("exhausted")) {
+    return { tone: "warn", text: raw };
+  }
+  return { tone: "err", text: raw };
+}
 
 function pluginStatusMeta(p) {
   if (!p || !p.enabled) {
@@ -1674,6 +1760,157 @@ function rosterEntryFor(channelId, convId) {
   ) || null;
 }
 
+function buildUnifiedChats() {
+  if (!latestState) return [];
+  const merged = new Map();
+
+  for (const r of (latestState.roster || [])) {
+    if (!r || !r.channel_id || !r.conversation_id) continue;
+    const k = chatKey(r.channel_id, r.conversation_id);
+    const sess = activeSessionFor(r.channel_id, r.conversation_id);
+    merged.set(k, {
+      channel_id: r.channel_id,
+      channel_display_name: r.channel_display_name || channelDisplayName(r.channel_id),
+      conversation_id: r.conversation_id,
+      title: r.title || r.conversation_id,
+      kind: r.kind || "direct",
+      owner_name: r.owner_name || null,
+      group_tag: r.group_tag || null,
+      pinned: !!r.pinned,
+      source: r.source || "manual",
+      active_actor_id: r.active_actor_id || (sess && sess.assigned_actor_id) || null,
+      updated_at_ms: r.updated_at_ms || 0,
+      last_timestamp_ms: r.updated_at_ms || 0,
+      unread_count: 0,
+      in_roster: true
+    });
+  }
+
+  for (const cv of (latestState.conversations || [])) {
+    if (!cv || !cv.channel || !cv.conversation_id) continue;
+    const k = chatKey(cv.channel, cv.conversation_id);
+    const ts = cv.last_timestamp_ms || cv.last_activity_ms || 0;
+    const existing = merged.get(k);
+    if (existing) {
+      if ((!existing.title || existing.title === existing.conversation_id) && cv.title) {
+        existing.title = cv.title;
+      }
+      if (!existing.kind && cv.kind) existing.kind = cv.kind;
+      if (typeof cv.unread_count === "number") existing.unread_count = cv.unread_count;
+      if (ts > (existing.last_timestamp_ms || 0)) existing.last_timestamp_ms = ts;
+    } else {
+      const sess = activeSessionFor(cv.channel, cv.conversation_id);
+      merged.set(k, {
+        channel_id: cv.channel,
+        channel_display_name: channelDisplayName(cv.channel),
+        conversation_id: cv.conversation_id,
+        title: cv.title || cv.conversation_id,
+        kind: cv.kind || "direct",
+        owner_name: null,
+        group_tag: null,
+        pinned: false,
+        source: "live",
+        active_actor_id: (sess && sess.assigned_actor_id) || null,
+        updated_at_ms: ts,
+        last_timestamp_ms: ts,
+        unread_count: typeof cv.unread_count === "number" ? cv.unread_count : 0,
+        in_roster: false
+      });
+    }
+  }
+
+  const items = [...merged.values()];
+  items.sort((a, b) => {
+    const ta = latestTimestampFor(a);
+    const tb = latestTimestampFor(b);
+    if (tb !== ta) return tb - ta;
+    const aiA = a.active_actor_id ? 1 : 0;
+    const aiB = b.active_actor_id ? 1 : 0;
+    if (aiB !== aiA) return aiB - aiA;
+    const rA = a.in_roster ? 1 : 0;
+    const rB = b.in_roster ? 1 : 0;
+    if (rB !== rA) return rB - rA;
+    return (a.title || a.conversation_id).localeCompare(b.title || b.conversation_id);
+  });
+  return items;
+}
+
+function chatEntryFor(channelId, convId) {
+  const unified = buildUnifiedChats();
+  const found = unified.find(c => c.channel_id === channelId && c.conversation_id === convId);
+  if (found) return found;
+  const sess = activeSessionFor(channelId, convId);
+  return {
+    channel_id: channelId,
+    channel_display_name: channelDisplayName(channelId),
+    conversation_id: convId,
+    title: convId,
+    kind: "direct",
+    owner_name: null,
+    group_tag: null,
+    pinned: false,
+    source: "live",
+    active_actor_id: (sess && sess.assigned_actor_id) || null,
+    updated_at_ms: 0,
+    last_timestamp_ms: 0,
+    unread_count: 0,
+    in_roster: false
+  };
+}
+
+async function loadConversationMessages(channelId, convId, silent = true) {
+  if (!channelId || !convId) return;
+  const ck = chatKey(channelId, convId);
+  if (loadingChats.has(ck)) return;
+  loadingChats.add(ck);
+  if (currentView === "chats" && selectedChat && selectedChat.channel_id === channelId && selectedChat.conversation_id === convId) {
+    renderMain();
+  }
+  try {
+    const res = await api(
+      "/api/messages?channel=" + encodeURIComponent(channelId) +
+      "&conversation_id=" + encodeURIComponent(convId) +
+      "&limit=50"
+    );
+    historyCache[ck] = Array.isArray(res.messages) ? res.messages : [];
+    if (!silent) {
+      showToast("已同步 " + historyCache[ck].length + " 条消息");
+    }
+  } catch (e) {
+    if (!silent) {
+      showToast("加载消息失败: " + e.message, true);
+    }
+  } finally {
+    loadingChats.delete(ck);
+    if (currentView === "chats" && selectedChat && selectedChat.channel_id === channelId && selectedChat.conversation_id === convId) {
+      renderMain();
+    }
+  }
+}
+
+function selectChatEntry(channelId, convId) {
+  selectedChat = { channel_id: channelId, conversation_id: convId };
+  closePopover();
+  document.getElementById("appShell").classList.toggle("with-inspector", inspectorOpen && currentView === "chats");
+  renderSidebar();
+  renderMain();
+  renderInspector();
+  loadConversationMessages(channelId, convId, true);
+}
+
+async function openMacOsPermissionSettings(kind) {
+  try {
+    const res = await api("/api/permissions/open", "POST", { kind });
+    if (res && res.ok) {
+      showToast(kind === "accessibility" ? "已打开系统设置 → 辅助功能" : "已打开系统设置 → 屏幕录制");
+    } else {
+      showToast((res && res.error) || "无法打开系统设置", true);
+    }
+  } catch (e) {
+    showToast("打开系统设置失败: " + e.message, true);
+  }
+}
+
 function pendingApprovalsCountFor(channelId, convId) {
   if (!latestState) return 0;
   return (latestState.approvals || []).filter(a =>
@@ -1853,8 +2090,12 @@ function buildRowSubtitle(entry) {
     parts.push("群主 " + entry.owner_name);
   } else if (entry.group_tag) {
     parts.push(entry.group_tag);
-  } else if (entry.kind === "group") {
-    parts.push("群聊");
+  } else if (!entry.in_roster) {
+    parts.push(entry.kind === "group" || entry.kind === "channel" ? "群聊 · 实时" : "实时会话");
+  } else if (entry.kind === "group" || entry.kind === "channel") {
+    parts.push("群聊 · 已纳入");
+  } else if (entry.pinned) {
+    parts.push("已纳入");
   }
   return parts.join(" · ");
 }
@@ -1868,6 +2109,10 @@ function buildHeaderSubtitle(chName, entry, activeActor) {
     parts.push("群主 " + entry.owner_name);
   } else if (entry && entry.group_tag) {
     parts.push(entry.group_tag);
+  } else if (entry && entry.in_roster) {
+    parts.push("已纳入");
+  } else {
+    parts.push("实时会话");
   }
   return parts.join(" · ");
 }
@@ -2141,24 +2386,34 @@ function renderSidebar() {
     filterBtn.onclick = () => openFilterPopover();
     headActs.appendChild(filterBtn);
 
-    const roster = latestState.roster || [];
+    const unifiedChats = buildUnifiedChats();
 
-    // Minimal non-overflowing filter pills: 全部, AI 接管, 群聊, + compact channel selector
+    // Minimal non-overflowing filter pills: 全部 (Roster + live), 已纳入 (Roster only), AI 接管, 群聊, + compact channel selector
     const pAll = el("button", "fpill" + (rosterFilter.mode === "all" && !rosterFilter.channel && !rosterFilter.groupTag ? " active" : ""), "全部");
+    pAll.setAttribute("data-chat-filter", "all");
+    pAll.title = "全部会话（已纳入 + 所有已连接实时会话）";
     pAll.onclick = () => { rosterFilter = { mode: "all", channel: "", groupTag: "" }; renderSidebar(); };
     filters.appendChild(pAll);
 
+    const pRoster = el("button", "fpill" + (rosterFilter.mode === "roster" ? " active" : ""), "已纳入");
+    pRoster.setAttribute("data-chat-filter", "roster");
+    pRoster.title = "仅显示已纳入管理或 AI 自动纳入的会话";
+    pRoster.onclick = () => { rosterFilter.mode = rosterFilter.mode === "roster" ? "all" : "roster"; renderSidebar(); };
+    filters.appendChild(pRoster);
+
     const pAi = el("button", "fpill" + (rosterFilter.mode === "ai" ? " active" : ""), "AI 接管");
+    pAi.setAttribute("data-chat-filter", "ai");
     pAi.title = "查看 AI 接管中的会话";
     pAi.onclick = () => { rosterFilter.mode = rosterFilter.mode === "ai" ? "all" : "ai"; renderSidebar(); };
     filters.appendChild(pAi);
 
     const pGrp = el("button", "fpill" + (rosterFilter.mode === "group" ? " active" : ""), "群聊");
+    pGrp.setAttribute("data-chat-filter", "group");
     pGrp.onclick = () => { rosterFilter.mode = rosterFilter.mode === "group" ? "all" : "group"; renderSidebar(); };
     filters.appendChild(pGrp);
 
     const chMap = new Map();
-    for (const r of roster) chMap.set(r.channel_id, r.channel_display_name || channelDisplayName(r.channel_id));
+    for (const r of unifiedChats) chMap.set(r.channel_id, r.channel_display_name || channelDisplayName(r.channel_id));
     if (chMap.size > 0) {
       const wrap = el("div", "ch-select-wrap");
       const sel = el("select", "ch-select" + (rosterFilter.channel ? " active" : ""));
@@ -2181,7 +2436,8 @@ function renderSidebar() {
     }
 
     const q = searchText.trim().toLowerCase();
-    const filtered = roster.filter(r => {
+    const filtered = unifiedChats.filter(r => {
+      if (rosterFilter.mode === "roster" && !r.in_roster) return false;
       if (rosterFilter.mode === "ai" && !r.active_actor_id) return false;
       if (rosterFilter.mode === "group" && r.kind !== "group" && r.kind !== "channel") return false;
       if (rosterFilter.channel && r.channel_id !== rosterFilter.channel) return false;
@@ -2195,12 +2451,21 @@ function renderSidebar() {
 
     if (filtered.length === 0) {
       const emp = el("div", "empty-state");
-      emp.appendChild(el("h3", "", roster.length === 0 ? "暂无会话" : "没有匹配的会话"));
-      emp.appendChild(el("p", "", roster.length === 0 ? "从联系人中添加好友或群聊，或当 AI 接管会话时会自动出现在这里。" : "尝试清除搜索或筛选条件。"));
-      if (roster.length === 0) {
-        const goDir = el("button", "btn primary sm", "浏览联系人");
-        goDir.onclick = () => switchView("directory");
-        emp.appendChild(goDir);
+      if (unifiedChats.length === 0) {
+        emp.appendChild(el("h3", "", "暂无会话"));
+        emp.appendChild(el("p", "", "在设置中启用渠道插件，或从联系人中添加好友与群聊。"));
+        const goSet = el("button", "btn primary sm", "查看渠道设置");
+        goSet.onclick = () => switchView("channels");
+        emp.appendChild(goSet);
+      } else if (rosterFilter.mode === "roster") {
+        emp.appendChild(el("h3", "", "暂无已纳入会话"));
+        emp.appendChild(el("p", "", "可在「全部」中查看所有已连接的实时会话，并在右侧详情一键纳入。"));
+        const goAll = el("button", "btn primary sm", "查看全部会话");
+        goAll.onclick = () => { rosterFilter.mode = "all"; renderSidebar(); };
+        emp.appendChild(goAll);
+      } else {
+        emp.appendChild(el("h3", "", "没有匹配的会话"));
+        emp.appendChild(el("p", "", "尝试清除搜索或筛选条件。"));
       }
       list.appendChild(emp);
       return;
@@ -2210,7 +2475,17 @@ function renderSidebar() {
       const isSel = selectedChat && selectedChat.channel_id === entry.channel_id && selectedChat.conversation_id === entry.conversation_id;
       const chName = entry.channel_display_name || channelDisplayName(entry.channel_id);
       const row = el("div", "chat-row" + (isSel ? " selected" : ""));
-      row.appendChild(makeAvatar(entry.title || entry.conversation_id, entry.channel_id + ":" + entry.conversation_id, entry.channel_id, chName));
+      row.setAttribute("data-chat-row", entry.channel_id + ":" + entry.conversation_id);
+      row.setAttribute("data-in-roster", entry.in_roster ? "true" : "false");
+      row.appendChild(attachLocateToAvatar(
+        makeAvatar(entry.title || entry.conversation_id, entry.channel_id + ":" + entry.conversation_id, entry.channel_id, chName),
+        {
+          channel: entry.channel_id,
+          target_kind: "conversation",
+          target_id: entry.conversation_id,
+          display_name: entry.title || entry.conversation_id
+        }
+      ));
 
       const body = el("div", "chat-body");
       const line1 = el("div", "chat-line1");
@@ -2222,8 +2497,9 @@ function renderSidebar() {
       const line2 = el("div", "chat-line2");
       line2.appendChild(el("span", "chat-sub", buildRowSubtitle(entry)));
       const pendCount = pendingApprovalsCountFor(entry.channel_id, entry.conversation_id);
-      if (pendCount > 0) {
-        line2.appendChild(el("span", "unread-dot", String(pendCount)));
+      const badgeNum = pendCount > 0 ? pendCount : (entry.unread_count || 0);
+      if (badgeNum > 0) {
+        line2.appendChild(el("span", "unread-dot", String(badgeNum)));
       }
       body.appendChild(line2);
       row.appendChild(body);
@@ -2234,14 +2510,7 @@ function renderSidebar() {
         display_name: entry.title || entry.conversation_id
       }));
 
-      row.onclick = () => {
-        selectedChat = { channel_id: entry.channel_id, conversation_id: entry.conversation_id };
-        closePopover();
-        document.getElementById("appShell").classList.toggle("with-inspector", inspectorOpen);
-        renderSidebar();
-        renderMain();
-        renderInspector();
-      };
+      row.onclick = () => selectChatEntry(entry.channel_id, entry.conversation_id);
       list.appendChild(row);
     }
     return;
@@ -2373,6 +2642,7 @@ function renderSidebar() {
       row.onclick = () => {
         selectedChat = { channel_id: item.channel_id, conversation_id: item.conversation_id };
         switchView("chats");
+        loadConversationMessages(item.channel_id, item.conversation_id, true);
       };
       list.appendChild(row);
     }
@@ -2506,7 +2776,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   const chId = selectedChat.channel_id;
   const convId = selectedChat.conversation_id;
   const ck = chatKey(chId, convId);
-  const entry = rosterEntryFor(chId, convId);
+  const entry = chatEntryFor(chId, convId);
   const sess = activeSessionFor(chId, convId);
   const title = (entry && entry.title) || convId;
   const chName = (entry && entry.channel_display_name) || channelDisplayName(chId);
@@ -2552,14 +2822,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   const histBtn = el("button", "icon-btn");
   histBtn.title = "刷新近期消息";
   histBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
-  histBtn.onclick = async () => {
-    try {
-      const res = await api("/api/history?channel=" + encodeURIComponent(chId) + "&conversation=" + encodeURIComponent(convId) + "&limit=50");
-      historyCache[ck] = res.messages || [];
-      showToast("已同步 " + (res.messages || []).length + " 条消息");
-      renderMain();
-    } catch (e) { showToast(e.message, true); }
-  };
+  histBtn.onclick = () => loadConversationMessages(chId, convId, false);
   acts.appendChild(histBtn);
 
   const inspBtn = el("button", "icon-btn" + (inspectorOpen ? " active" : ""));
@@ -2587,7 +2850,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   if (msgs.length === 0) {
     const emp = el("div", "empty-state");
     emp.appendChild(el("div", "date-divider", "今天"));
-    emp.appendChild(el("p", "", "暂无内存消息，可点击右上角刷新或在下方起草回复。"));
+    emp.appendChild(el("p", "", loadingChats.has(ck) ? "正在拉取实时消息…" : "暂无内存消息，可点击右上角刷新或在下方起草回复。"));
     canvas.appendChild(emp);
   } else {
     let lastDay = null;
@@ -2770,7 +3033,8 @@ function renderInspector() {
 
   const chId = selectedChat.channel_id;
   const convId = selectedChat.conversation_id;
-  const entry = rosterEntryFor(chId, convId);
+  const rEntry = rosterEntryFor(chId, convId);
+  const entry = chatEntryFor(chId, convId);
   const sess = activeSessionFor(chId, convId);
   const chName = (entry && entry.channel_display_name) || channelDisplayName(chId);
 
@@ -2790,7 +3054,7 @@ function renderInspector() {
   const inspTitle = (entry && entry.title) || convId;
   const statusDesc = entry && entry.active_actor_id
     ? ((entry.source === "ai_takeover" ? "AI 自动纳入 · " : "AI 接管中 · ") + entry.active_actor_id)
-    : "人工管理";
+    : (rEntry ? "已纳入管理" : "实时会话 · 未纳入");
   const ident = el("div", "insp-identity");
   ident.appendChild(attachLocateToAvatar(
     makeAvatar(inspTitle, chId + ":" + convId, chId, chName, "hdr"),
@@ -2805,23 +3069,41 @@ function renderInspector() {
   identMeta.appendChild(el("div", "insp-identity-name", inspTitle));
   identMeta.appendChild(el("div", "muted", chName + " · " + statusDesc));
   ident.appendChild(identMeta);
+  if (!rEntry) {
+    const quickPinBtn = el("button", "btn sm primary", "纳入");
+    quickPinBtn.setAttribute("data-quick-pin", "true");
+    quickPinBtn.title = "一键纳入管理列表";
+    quickPinBtn.onclick = async () => {
+      try {
+        await api("/api/roster/pin", "POST", {
+          channel: chId,
+          conversation_id: convId,
+          title: inspTitle,
+          kind: (entry && entry.kind) || "direct"
+        });
+        showToast("已纳入 " + inspTitle);
+        await refresh();
+      } catch (e) { showToast(e.message, true); }
+    };
+    ident.appendChild(quickPinBtn);
+  }
   s1.appendChild(ident);
 
   const titleInp = el("input", "inp");
   titleInp.value = (entry && entry.title) || convId;
   const ownerInp = el("input", "inp");
   ownerInp.placeholder = "群主名称（可选）";
-  ownerInp.value = (entry && entry.owner_name) || "";
+  ownerInp.value = (rEntry && rEntry.owner_name) || "";
   const tagInp = el("input", "inp");
   tagInp.placeholder = "分组标签（例如 VIP、研发）";
-  tagInp.value = (entry && entry.group_tag) || "";
+  tagInp.value = (rEntry && rEntry.group_tag) || "";
 
   const l1 = el("label", "fld"); l1.appendChild(el("span", "", "显示名称")); l1.appendChild(titleInp); s1.appendChild(l1);
   const l2 = el("label", "fld"); l2.appendChild(el("span", "", "群主")); l2.appendChild(ownerInp); s1.appendChild(l2);
   const l3 = el("label", "fld"); l3.appendChild(el("span", "", "分组标签")); l3.appendChild(tagInp); s1.appendChild(l3);
 
   const s1Acts = el("div", "row-inline");
-  const savePinBtn = el("button", "btn primary sm", entry && entry.pinned ? "保存" : "固定到列表");
+  const savePinBtn = el("button", "btn primary sm", rEntry && rEntry.pinned ? "保存" : "纳入");
   savePinBtn.onclick = async () => {
     try {
       await api("/api/roster/pin", "POST", {
@@ -2832,13 +3114,13 @@ function renderInspector() {
         owner_name: ownerInp.value.trim() || undefined,
         group_tag: tagInp.value.trim() || undefined
       });
-      showToast("已保存会话设置");
+      showToast(rEntry && rEntry.pinned ? "已保存会话设置" : "已纳入管理列表");
       await refresh();
     } catch (e) { showToast(e.message, true); }
   };
   s1Acts.appendChild(savePinBtn);
 
-  if (entry) {
+  if (rEntry) {
     const unpinBtn = el("button", "btn danger sm", "移出列表");
     unpinBtn.onclick = async () => {
       try {
@@ -3549,6 +3831,40 @@ function renderChannelsWorkspace(root) {
   sysCard.appendChild(grid);
   inner.appendChild(sysCard);
 
+  // macOS Screen Recording Permission Notice Card (only shown when missing on macOS)
+  const macPerms = (latestState && latestState.macos_permissions) || (d && d.macos_permissions) || null;
+  if (macPerms && macPerms.screen_recording === false) {
+    const pCard = el("div", "perm-notice");
+    pCard.setAttribute("data-permission-card", "screen_recording");
+    const pBody = el("div", "perm-notice-body");
+    const pTitle = el("div", "perm-notice-title");
+    pTitle.appendChild(el("span", "status-dot warn"));
+    pTitle.appendChild(el("span", "", "授予屏幕录制权限以读取微信 / 钉钉 / Slack 桌面会话"));
+    pBody.appendChild(pTitle);
+    pBody.appendChild(
+      el(
+        "div",
+        "perm-notice-desc",
+        "所有桌面会话读取仅在本机内存完成，绝不落盘、绝不上传。请在系统设置中勾选 emo 后重新打开应用。"
+      )
+    );
+    pCard.appendChild(pBody);
+
+    const pActs = el("div", "row-inline");
+    const openScrBtn = el("button", "btn primary sm", "打开系统设置");
+    openScrBtn.setAttribute("data-open-permission", "screen_recording");
+    openScrBtn.onclick = () => openMacOsPermissionSettings("screen_recording");
+    pActs.appendChild(openScrBtn);
+    if (macPerms.accessibility === false) {
+      const openAxBtn = el("button", "btn sm", "辅助功能设置");
+      openAxBtn.setAttribute("data-open-permission", "accessibility");
+      openAxBtn.onclick = () => openMacOsPermissionSettings("accessibility");
+      pActs.appendChild(openAxBtn);
+    }
+    pCard.appendChild(pActs);
+    inner.appendChild(pCard);
+  }
+
   // Active Interactive Auth Challenge Slot (QR / Fields / OAuth)
   if (activeAuth) {
     const box = el("div", "qr-panel");
@@ -3659,8 +3975,11 @@ function renderChannelsWorkspace(root) {
     top.appendChild(rhs);
     card.appendChild(top);
 
-    if (p.last_error) {
-      const err = el("div", "mono", p.last_error); err.style.color = "var(--err)"; err.style.marginTop = "6px"; card.appendChild(err);
+    const detailInfo = classifyPluginDetail(p);
+    if (detailInfo) {
+      const detEl = el("div", "plugin-detail " + detailInfo.tone, detailInfo.text);
+      detEl.setAttribute("data-plugin-detail-tone", detailInfo.tone);
+      card.appendChild(detEl);
     }
 
     const acts = el("div", "row-inline"); acts.style.marginTop = "10px";
@@ -3969,28 +4288,96 @@ function renderChannelsWorkspace(root) {
 }
 
 function renderAll() {
-  renderChromeMeta();
-  renderSidebar();
-  renderMain();
-  renderInspector();
+  try { renderChromeMeta(); } catch (_) {}
+  try { renderSidebar(); } catch (_) {}
+  try { renderMain(); } catch (_) {}
+  try { renderInspector(); } catch (_) {}
 }
 
 async function refresh() {
+  if (refreshInFlight) return;
+  refreshInFlight = true;
   try {
-    latestState = await api("/api/state");
+    const [stateRes, rosterRes, convRes, statusRes] = await Promise.allSettled([
+      api("/api/state"),
+      api("/api/roster"),
+      api("/api/conversations"),
+      api("/api/status")
+    ]);
+
+    const next = Object.assign(
+      emptyStateScaffold(),
+      latestState || {},
+      stateRes.status === "fulfilled" && stateRes.value ? stateRes.value : {}
+    );
+
+    if (rosterRes.status === "fulfilled" && rosterRes.value && Array.isArray(rosterRes.value.roster)) {
+      next.roster = rosterRes.value.roster;
+    }
+    if (convRes.status === "fulfilled" && convRes.value && Array.isArray(convRes.value.conversations)) {
+      next.conversations = convRes.value.conversations;
+    }
+    if (statusRes.status === "fulfilled" && statusRes.value) {
+      next.daemon = Object.assign({}, next.daemon || {}, statusRes.value);
+      if (statusRes.value.macos_permissions) {
+        next.macos_permissions = statusRes.value.macos_permissions;
+      }
+    }
+
+    // If primary /api/state failed, resiliently populate secondary Settings/Contacts endpoints
+    // so no single failing endpoint can ever blank or crash Settings or Chats.
+    if (stateRes.status !== "fulfilled") {
+      const [plugRes, ctRes, respRes, rulesRes] = await Promise.allSettled([
+        api("/api/plugins"),
+        api("/api/contacts"),
+        api("/api/responder"),
+        api("/api/responder/rules")
+      ]);
+      if (plugRes.status === "fulfilled" && plugRes.value && Array.isArray(plugRes.value.plugins)) {
+        next.plugins = plugRes.value.plugins;
+      }
+      if (ctRes.status === "fulfilled" && ctRes.value && Array.isArray(ctRes.value.contacts)) {
+        next.contacts = ctRes.value.contacts;
+      }
+      if (respRes.status === "fulfilled" && respRes.value && respRes.value.effective) {
+        next.responder_global = respRes.value.effective;
+      }
+      if (rulesRes.status === "fulfilled" && rulesRes.value && Array.isArray(rulesRes.value.rules)) {
+        next.responder_rules = rulesRes.value.rules;
+      }
+      if (
+        rosterRes.status !== "fulfilled" &&
+        convRes.status !== "fulfilled" &&
+        statusRes.status !== "fulfilled"
+      ) {
+        showToast("连接同步失败: " + (stateRes.reason ? stateRes.reason.message : "无法连接守护进程"), true);
+      }
+    }
+
+    latestState = next;
     const ml = latestState && latestState.daemon && latestState.daemon.mobile_listener;
     if (activePairing && ml && ml.listening === false) {
       activePairing = null;
     }
-    if (!selectedChat && (latestState.roster || []).length > 0) {
-      selectedChat = {
-        channel_id: latestState.roster[0].channel_id,
-        conversation_id: latestState.roster[0].conversation_id
-      };
+    let autoSelected = null;
+    if (!selectedChat) {
+      const unified = buildUnifiedChats();
+      if (unified.length > 0) {
+        selectedChat = {
+          channel_id: unified[0].channel_id,
+          conversation_id: unified[0].conversation_id
+        };
+        autoSelected = selectedChat;
+      }
     }
     renderAll();
+    if (autoSelected) {
+      loadConversationMessages(autoSelected.channel_id, autoSelected.conversation_id, true);
+    }
   } catch (e) {
     showToast("连接同步失败: " + e.message, true);
+  } finally {
+    refreshInFlight = false;
   }
 }
 

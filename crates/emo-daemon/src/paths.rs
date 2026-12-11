@@ -1,7 +1,46 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
 use crate::DaemonError;
+
+/// Metadata written atomically to `$EMO_HOME/run/daemon.meta` (`0600`) on startup.
+/// All fields carry `#[serde(default)]` so older or partial metadata files deserialize cleanly.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonMeta {
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_sha256: Option<String>,
+    #[serde(default)]
+    pub started_at_ms: i64,
+}
+
+/// Compute lowercase hex SHA-256 of an on-disk file in bounded chunks.
+pub fn compute_file_sha256(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hex::encode(hasher.finalize()))
+}
+
+/// Compute lowercase hex SHA-256 of the currently running executable.
+pub fn current_exe_sha256() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    compute_file_sha256(&exe)
+}
 
 #[derive(Debug, Clone)]
 pub struct EmoHome {
@@ -50,6 +89,10 @@ impl EmoHome {
 
     pub fn pid_path(&self) -> PathBuf {
         self.run_dir().join("daemon.pid")
+    }
+
+    pub fn meta_path(&self) -> PathBuf {
+        self.run_dir().join("daemon.meta")
     }
 
     pub fn secrets_dir(&self) -> PathBuf {

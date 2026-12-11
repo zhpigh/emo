@@ -19,6 +19,53 @@ use tokio::net::{TcpListener, TcpStream};
 const UI_HTML: &str = include_str!("ui.html");
 const MAX_HTTP_BODY: usize = 256 * 1024;
 
+#[cfg(target_os = "macos")]
+mod macos_perms {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> u8;
+    }
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn AXIsProcessTrusted() -> u8;
+    }
+
+    /// Non-prompting macOS TCC preflight check. Never triggers OS permission dialogs.
+    pub fn probe() -> serde_json::Value {
+        let screen_recording = unsafe { CGPreflightScreenCaptureAccess() != 0 };
+        let accessibility = unsafe { AXIsProcessTrusted() != 0 };
+        serde_json::json!({
+            "screen_recording": screen_recording,
+            "accessibility": accessibility,
+        })
+    }
+
+    pub fn open_system_settings(kind: &str) -> Result<(), String> {
+        let url = match kind {
+            "screen_recording" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            "accessibility" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            other => return Err(format!("unsupported permission kind `{other}`")),
+        };
+        let status = std::process::Command::new("open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("failed to launch System Settings: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("`open` exited with status {status}"))
+        }
+    }
+}
+
 pub async fn run_ui(home: EmoHome, port: u16) -> Result<(), String> {
     // Hard invariant: bind strictly to loopback 127.0.0.1, never 0.0.0.0 or ::.
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -236,30 +283,106 @@ async fn handle_http(
                 .map(|v| v["effective"].clone())
                 .unwrap_or_else(|_| json!({}));
             let rsi = crate::rsi::collect_live_rsi_health(home, &daemon);
-            write_json(
-                &mut write_half,
-                200,
-                &json!({
-                    "daemon": daemon,
-                    "rsi": rsi,
-                    "channels": channels,
-                    "plugins": plugins,
-                    "conversations": conversations,
-                    "contacts": contacts,
-                    "messages": messages,
-                    "sessions": sessions,
-                    "approvals": approvals,
-                    "goals": goals,
-                    "actors": actors,
-                    "roster": roster,
-                    "responder_rules": responder_rules,
-                    "responder_global": responder_global
-                }),
-            )
-            .await
+            #[cfg(target_os = "macos")]
+            let mut daemon = daemon;
+            #[cfg(target_os = "macos")]
+            let macos_permissions = macos_perms::probe();
+            #[cfg(target_os = "macos")]
+            if let Some(obj) = daemon.as_object_mut() {
+                obj.insert("macos_permissions".into(), macos_permissions.clone());
+            }
+            let state_payload = json!({
+                "daemon": daemon,
+                "rsi": rsi,
+                "channels": channels,
+                "plugins": plugins,
+                "conversations": conversations,
+                "contacts": contacts,
+                "messages": messages,
+                "sessions": sessions,
+                "approvals": approvals,
+                "goals": goals,
+                "actors": actors,
+                "roster": roster,
+                "responder_rules": responder_rules,
+                "responder_global": responder_global
+            });
+            #[cfg(target_os = "macos")]
+            let mut state_payload = state_payload;
+            #[cfg(target_os = "macos")]
+            if let Some(obj) = state_payload.as_object_mut() {
+                obj.insert("macos_permissions".into(), macos_permissions);
+            }
+            write_json(&mut write_half, 200, &state_payload).await
         }
-        ("GET", "/api/status") => {
-            forward_ipc(&mut write_half, client, IpcCommand::DaemonStatus).await
+        ("GET", "/api/status") => match client.call(IpcCommand::DaemonStatus).await {
+            Ok(data) => {
+                #[cfg(target_os = "macos")]
+                let mut data = data;
+                #[cfg(target_os = "macos")]
+                if let Some(obj) = data.as_object_mut() {
+                    obj.insert("macos_permissions".into(), macos_perms::probe());
+                }
+                write_json(&mut write_half, 200, &data).await
+            }
+            Err(err) => write_daemon_err(&mut write_half, err).await,
+        },
+        ("POST", "/api/permissions/open") => {
+            let req_body: Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_json(&mut write_half, 400, &json!({"error": "invalid JSON"}))
+                        .await;
+                }
+            };
+            let Some(kind) = req_body
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|k| matches!(*k, "screen_recording" | "accessibility"))
+            else {
+                return write_json(
+                    &mut write_half,
+                    400,
+                    &json!({"error": "invalid or missing `kind` (expected `screen_recording` or `accessibility`)"}),
+                )
+                .await;
+            };
+            #[cfg(target_os = "macos")]
+            {
+                match macos_perms::open_system_settings(kind) {
+                    Ok(()) => {
+                        write_json(
+                            &mut write_half,
+                            200,
+                            &json!({ "ok": true, "kind": kind, "opened": true }),
+                        )
+                        .await
+                    }
+                    Err(err) => {
+                        write_json(
+                            &mut write_half,
+                            500,
+                            &json!({ "ok": false, "kind": kind, "error": err }),
+                        )
+                        .await
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                write_json(
+                    &mut write_half,
+                    200,
+                    &json!({
+                        "ok": false,
+                        "kind": kind,
+                        "opened": false,
+                        "error": "macOS permission settings are only supported on macOS"
+                    }),
+                )
+                .await
+            }
         }
         ("GET", "/api/rsi") => {
             let daemon = client
@@ -887,6 +1010,18 @@ async fn handle_http(
         }
 
         // ---- Conversations, Contacts, On-Demand History & Compose ----
+        ("GET", "/api/conversations") => {
+            let channel = query_params
+                .get("channel")
+                .cloned()
+                .filter(|s| !s.trim().is_empty());
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::ListConversations { channel },
+            )
+            .await
+        }
         ("GET", "/api/contacts") => {
             let channel = query_params
                 .get("channel")
@@ -907,7 +1042,7 @@ async fn handle_http(
             )
             .await
         }
-        ("GET", "/api/history") => {
+        ("GET", "/api/messages") | ("GET", "/api/history") => {
             let Some(channel) = query_params
                 .get("channel")
                 .cloned()
@@ -921,15 +1056,15 @@ async fn handle_http(
                 .await;
             };
             let Some(conversation_id) = query_params
-                .get("conversation")
-                .or_else(|| query_params.get("conversation_id"))
+                .get("conversation_id")
+                .or_else(|| query_params.get("conversation"))
                 .cloned()
                 .filter(|s| !s.is_empty())
             else {
                 return write_json(
                     &mut write_half,
                     400,
-                    &json!({"error": "missing `conversation` query parameter"}),
+                    &json!({"error": "missing `conversation_id` query parameter"}),
                 )
                 .await;
             };

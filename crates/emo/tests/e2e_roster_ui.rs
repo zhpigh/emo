@@ -1251,3 +1251,181 @@ fn settings_plugins_disabled_by_default_one_click_toggle_and_enable_all() {
     assert!(emo_home.join("facts.db").is_file());
     scan_dir_for_canaries(&emo_home, &[TOGGLE_BODY_CANARY]);
 }
+
+#[test]
+fn e2e_live_conversations_messages_exe_sha256_and_permissions_api() {
+    const LIVE_CANARY: &str = "LIVE_UNCURATED_MSG_CANARY_98765";
+
+    let emo_bin = PathBuf::from(env!("CARGO_BIN_EXE_emo"));
+    let plugin_bin = find_or_build_loopback_plugin(&emo_bin);
+
+    let temp_root = tempfile::tempdir().unwrap();
+    let emo_home = temp_root.path().join("emo-home");
+
+    let pkg_dir = temp_root.path().join("pkg-live");
+    package_channel_with_dotted_actions(&plugin_bin, &pkg_dir, "live-ch", "实时渠道");
+    let (ok, inst, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &["plugin", "install", pkg_dir.to_str().unwrap()],
+        None,
+    );
+    assert!(ok, "plugin install failed: {inst}");
+
+    let lb_sock = temp_root.path().join("live-ch.ctl.sock");
+    let (ok, set_sec, _) = run_emo(
+        &emo_bin,
+        &emo_home,
+        &[
+            "connect",
+            "live-ch",
+            "--set",
+            &format!("EMO_LOOPBACK_CONTROL_SOCK={}", lb_sock.display()),
+        ],
+        None,
+    );
+    assert!(ok, "connect live-ch failed: {set_sec}");
+
+    // Start daemon cleanly and verify exe_sha256 + daemon.meta exist.
+    let (ok, started, stderr) = run_emo(&emo_bin, &emo_home, &["daemon", "start"], None);
+    assert!(ok, "daemon start failed: {started} {stderr}");
+    let exe_sha = started["exe_sha256"]
+        .as_str()
+        .expect("daemon start must report exe_sha256");
+    assert_eq!(exe_sha.len(), 64, "exe_sha256 must be 64 hex chars");
+    let meta_path = emo_home.join("run").join("daemon.meta");
+    assert!(meta_path.is_file(), "daemon.meta must be written on start");
+    let meta_json: Value = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    assert_eq!(meta_json["exe_sha256"].as_str(), Some(exe_sha));
+
+    // Re-running daemon start with matching binary is idempotent (upgraded == false).
+    let (ok, second, _) = run_emo(&emo_bin, &emo_home, &["daemon", "start"], None);
+    assert!(ok);
+    assert_eq!(second["already_running"], json!(true));
+    assert_eq!(second["upgraded"], json!(false));
+
+    // Wait for loopback control socket and seed an UNCURATED live conversation + history (roster stays EMPTY!).
+    let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !lb_sock.exists() && std::time::Instant::now() < wait_deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(lb_sock.exists(), "loopback control socket did not appear");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixStream;
+        let ctl_send = |cmd: Value| {
+            let mut s = UnixStream::connect(&lb_sock).expect("connect loopback ctl");
+            let mut bytes = serde_json::to_vec(&cmd).unwrap();
+            bytes.push(b'\n');
+            s.write_all(&bytes).unwrap();
+            s.flush().unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            let resp: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(resp["ok"], json!(true), "ctl failed: {resp}");
+        };
+        ctl_send(json!({
+            "cmd": "seed_conversation",
+            "conversation_id": "room_live_1",
+            "title": "Live Product Room",
+            "kind": "group",
+            "unread_count": 2
+        }));
+        ctl_send(json!({
+            "cmd": "seed_history",
+            "conversation_id": "room_live_1",
+            "text": LIVE_CANARY
+        }));
+    }
+
+    // Spawn emo ui.
+    let mut ui_child = Command::new(&emo_bin)
+        .args(["ui", "--port", "0"])
+        .env("EMO_HOME", &emo_home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn emo ui");
+    let mut ui_out = BufReader::new(ui_child.stdout.take().unwrap());
+    let mut url_line = String::new();
+    ui_out.read_line(&mut url_line).unwrap();
+    let _ui_guard = ChildGuard(ui_child);
+    let trimmed = url_line.trim();
+    let (base, query) = trimmed.split_once("?token=").unwrap();
+    let ui_addr = base.trim_start_matches("http://").trim_end_matches('/');
+    let ui_token = query.trim();
+
+    // 1. GET /api/status includes exe_sha256 (and macos_permissions on macOS).
+    let (st, status_raw) = http_request(ui_addr, "GET", "/api/status", Some(ui_token), None);
+    assert_eq!(st, 200, "GET /api/status failed: {status_raw}");
+    let status_json: Value = serde_json::from_str(&status_raw).unwrap();
+    assert_eq!(status_json["exe_sha256"].as_str(), Some(exe_sha));
+    #[cfg(target_os = "macos")]
+    {
+        assert!(status_json["macos_permissions"]["screen_recording"].is_boolean());
+        assert!(status_json["macos_permissions"]["accessibility"].is_boolean());
+    }
+
+    // 2. GET /api/roster is EMPTY while GET /api/conversations returns live conversations!
+    let (st_r, roster_raw) = http_request(ui_addr, "GET", "/api/roster", Some(ui_token), None);
+    assert_eq!(st_r, 200);
+    let roster_json: Value = serde_json::from_str(&roster_raw).unwrap();
+    assert_eq!(roster_json["roster"].as_array().unwrap().len(), 0);
+
+    let (st_c, conv_raw) = http_request(ui_addr, "GET", "/api/conversations", Some(ui_token), None);
+    assert_eq!(st_c, 200, "GET /api/conversations failed: {conv_raw}");
+    let conv_json: Value = serde_json::from_str(&conv_raw).unwrap();
+    let convs = conv_json["conversations"].as_array().unwrap();
+    assert!(
+        !convs.is_empty(),
+        "GET /api/conversations must surface live conversations even when roster is empty: {conv_raw}"
+    );
+    let first_conv_id = convs[0]["conversation_id"].as_str().unwrap();
+
+    // 3. GET /api/messages fetches live messages cleanly.
+    let (st_m, msg_raw) = http_request(
+        ui_addr,
+        "GET",
+        &format!("/api/messages?channel=live-ch&conversation_id={first_conv_id}&limit=20"),
+        Some(ui_token),
+        None,
+    );
+    assert_eq!(st_m, 200, "GET /api/messages failed: {msg_raw}");
+    let msg_json: Value = serde_json::from_str(&msg_raw).unwrap();
+    let msgs = msg_json["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 1, "expected seeded live message: {msg_raw}");
+    assert_eq!(msgs[0]["text"].as_str(), Some(LIVE_CANARY));
+
+    // 4. POST /api/permissions/open rejects invalid kind with 400.
+    let (st_bad_perm, _) = http_request(
+        ui_addr,
+        "POST",
+        "/api/permissions/open",
+        Some(ui_token),
+        Some(r#"{"kind":"invalid_kind"}"#),
+    );
+    assert_eq!(st_bad_perm, 400);
+
+    // 5. Verify embedded UI HTML wires /api/conversations, /api/messages, 已纳入, permission notice, & classifyPluginDetail.
+    let (st_html, html_body) = http_request(ui_addr, "GET", "/", Some(ui_token), None);
+    assert_eq!(st_html, 200);
+    assert!(html_body.contains("/api/conversations"));
+    assert!(html_body.contains("/api/messages"));
+    assert!(html_body.contains("已纳入"));
+    assert!(html_body.contains("授予屏幕录制权限以读取微信 / 钉钉 / Slack 桌面会话"));
+    assert!(html_body.contains("/api/permissions/open"));
+    assert!(html_body.contains("classifyPluginDetail"));
+
+    drop(_ui_guard);
+    let (ok, stopped, _) = run_emo(&emo_bin, &emo_home, &["daemon", "stop"], None);
+    assert!(ok, "daemon stop failed: {stopped}");
+    assert!(
+        !meta_path.exists(),
+        "daemon.meta must be removed on clean stop"
+    );
+
+    // ZERO message bodies anywhere on disk!
+    scan_dir_for_canaries(&emo_home, &[LIVE_CANARY]);
+}
