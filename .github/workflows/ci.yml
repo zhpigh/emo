@@ -45,6 +45,7 @@ jobs:
         run: |
           /bin/bash -n scripts/package-release.sh
           /bin/bash -n scripts/package-desktop-app.sh
+          /bin/bash -n scripts/package-desktop-linux.sh
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -104,6 +105,85 @@ jobs:
             echo "::endgroup::"
           done
 
+  desktop-linux:
+    name: Desktop (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK3, WebKitGTK 4.1, and AppIndicator headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-desktop-linux
+          workspaces: |
+            apps/emo-desktop
+
+      - name: Check formatting and packaging script syntax
+        run: |
+          cargo fmt --manifest-path apps/emo-desktop/Cargo.toml -- --check
+          /bin/bash -n scripts/package-desktop-linux.sh
+
+      - name: Clippy and test emo-desktop (Linux)
+        run: |
+          cargo clippy --manifest-path apps/emo-desktop/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/emo-desktop/Cargo.toml
+
+  desktop-windows:
+    name: Desktop (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-desktop-windows
+          workspaces: |
+            apps/emo-desktop
+
+      - name: Validate Windows packaging script syntax
+        shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path "scripts/package-desktop-windows.ps1").Path,
+            [ref]$tokens,
+            [ref]$errors
+          )
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+          Write-Host "package-desktop-windows.ps1 syntax OK"
+
+      - name: Check formatting, clippy, and tests (Windows)
+        shell: pwsh
+        run: |
+          cargo fmt --manifest-path apps/emo-desktop/Cargo.toml -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --manifest-path apps/emo-desktop/Cargo.toml --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path apps/emo-desktop/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   macos:
     # Single unified macOS job so GitHub Actions only ever needs 1 macOS runner
     # per CI run, eliminating second-runner 15-minute queue cancellations.
@@ -148,6 +228,7 @@ jobs:
         run: |
           /bin/bash -n scripts/package-release.sh
           /bin/bash -n scripts/package-desktop-app.sh
+          /bin/bash -n scripts/package-desktop-linux.sh
 
       - name: Clippy and workspace tests (core, E2E, zero-disk-body architecture)
         run: |

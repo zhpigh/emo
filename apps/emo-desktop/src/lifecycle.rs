@@ -158,9 +158,43 @@ pub fn augmented_path_from(existing_path: Option<&OsStr>, home_dir: Option<&Path
     }
     #[cfg(not(unix))]
     {
-        let _ = home_dir;
-        existing_path.unwrap_or_default().to_owned()
+        use std::collections::HashSet;
+
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut push_unique = |dir: PathBuf| {
+            if !dir.as_os_str().is_empty() && seen.insert(dir.clone()) {
+                dirs.push(dir);
+            }
+        };
+
+        if let Some(raw) = existing_path {
+            for dir in std::env::split_paths(raw) {
+                if !dir.as_os_str().is_empty() {
+                    push_unique(dir);
+                }
+            }
+        }
+        if let Some(home) = home_dir {
+            push_unique(home.join(".emo").join("bin"));
+        }
+
+        std::env::join_paths(dirs).unwrap_or_else(|_| existing_path.unwrap_or_default().to_owned())
     }
+}
+
+#[cfg(windows)]
+fn apply_windows_child_flags(cmd: &mut Command, detached_group: bool) {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let flags = if detached_group {
+        CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    } else {
+        CREATE_NO_WINDOW
+    };
+    cmd.creation_flags(flags);
 }
 
 /// Resolve `$EMO_HOME` (defaulting to `~/.emo`) for desktop lock & daemon coordination.
@@ -257,13 +291,16 @@ pub(crate) fn daemon_start_needs_stale_upgrade(stdout: &str) -> bool {
 /// direct-child `emo daemon`.
 pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
     let path_env = augmented_path();
-    let status_probe = Command::new(emo_bin)
+    let mut probe_cmd = Command::new(emo_bin);
+    probe_cmd
         .args(["daemon", "status"])
         .env("PATH", &path_env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    apply_windows_child_flags(&mut probe_cmd, false);
+    let status_probe = probe_cmd.output();
 
     let already_running = status_probe.as_ref().is_ok_and(|out| {
         out.status.success() && daemon_status_is_running(&String::from_utf8_lossy(&out.stdout))
@@ -273,19 +310,21 @@ pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
         return spawn_daemon_direct_child(emo_bin, &path_env, Duration::from_secs(6));
     }
 
-    let output = Command::new(emo_bin)
+    let mut start_cmd = Command::new(emo_bin);
+    start_cmd
         .args(["daemon", "start"])
         .env("PATH", &path_env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| {
-            format!(
-                "failed to execute `{}` daemon start: {e}",
-                emo_bin.display()
-            )
-        })?;
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    apply_windows_child_flags(&mut start_cmd, false);
+    let output = start_cmd.output().map_err(|e| {
+        format!(
+            "failed to execute `{}` daemon start: {e}",
+            emo_bin.display()
+        )
+    })?;
 
     if output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -332,6 +371,9 @@ fn spawn_daemon_direct_child(
         cmd.process_group(0);
     }
 
+    #[cfg(windows)]
+    apply_windows_child_flags(&mut cmd, true);
+
     let mut child = cmd.spawn().map_err(|e| {
         format!(
             "failed to spawn direct child `{}` daemon: {e}",
@@ -347,13 +389,16 @@ fn spawn_daemon_direct_child(
             ));
         }
 
-        let probe = Command::new(emo_bin)
+        let mut probe_cmd = Command::new(emo_bin);
+        probe_cmd
             .args(["daemon", "status"])
             .env("PATH", path_env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output();
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        apply_windows_child_flags(&mut probe_cmd, false);
+        let probe = probe_cmd.output();
 
         if let Ok(out) = probe
             && out.status.success()
@@ -384,13 +429,15 @@ fn spawn_daemon_direct_child(
 /// newly granted macOS TCC permissions apply cleanly to the restarted daemon).
 pub fn stop_daemon_best_effort(emo_bin: &Path) {
     let path_env = augmented_path();
-    let _ = Command::new(emo_bin)
-        .args(["daemon", "stop", "--timeout-ms", "2000"])
+    let mut cmd = Command::new(emo_bin);
+    cmd.args(["daemon", "stop", "--timeout-ms", "2000"])
         .env("PATH", &path_env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    apply_windows_child_flags(&mut cmd, false);
+    let _ = cmd.status();
 }
 
 /// Parse the authenticated loopback URL printed by `emo ui` on stdout.
@@ -427,7 +474,7 @@ impl UiChildGuard {
         Self { child: Some(child) }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn id(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
     }
@@ -456,12 +503,16 @@ pub fn spawn_emo_ui(
     emo_bin: &Path,
     timeout: Duration,
 ) -> Result<(String, AllowedOrigin, UiChildGuard), String> {
-    let mut child = Command::new(emo_bin)
+    let mut ui_cmd = Command::new(emo_bin);
+    ui_cmd
         .args(["ui", "--port", "0"])
         .env("PATH", augmented_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    apply_windows_child_flags(&mut ui_cmd, false);
+    let mut child = ui_cmd
         .spawn()
         .map_err(|e| format!("failed to spawn `{}` ui: {e}", emo_bin.display()))?;
 
@@ -780,6 +831,26 @@ mod tests {
         assert!(empty_dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
         assert!(empty_dirs.contains(&PathBuf::from("/usr/local/bin")));
         assert!(empty_dirs.contains(&PathBuf::from("/usr/bin")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn augmented_path_windows_appends_emo_bin_without_duplicates() {
+        let home = Path::new(r"C:\Users\tester");
+        let existing = OsStr::new(r"C:\Windows\System32;C:\Users\tester\.emo\bin");
+        let augmented = augmented_path_from(Some(existing), Some(home));
+        let dirs: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
+        assert_eq!(dirs[0], PathBuf::from(r"C:\Windows\System32"));
+        assert_eq!(
+            dirs.iter()
+                .filter(|d| *d == Path::new(r"C:\Users\tester\.emo\bin"))
+                .count(),
+            1
+        );
+
+        let appended = augmented_path_from(Some(OsStr::new(r"C:\Windows\System32")), Some(home));
+        let appended_dirs: Vec<PathBuf> = std::env::split_paths(&appended).collect();
+        assert!(appended_dirs.contains(&PathBuf::from(r"C:\Users\tester\.emo\bin")));
     }
 
     #[test]

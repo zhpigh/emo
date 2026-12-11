@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::{
     CryptoError, EncryptedFrame, EncryptedSession, FRAME_VERSION, SessionRole, X25519Keypair,
@@ -51,6 +51,456 @@ pub enum TransportError {
     Rpc { code: String, message: String },
     #[error("protocol violation: {0}")]
     Protocol(String),
+    #[error("no reconnect credentials in memory; pair again to reconnect")]
+    NoReconnectCredentials,
+}
+
+impl TransportError {
+    /// Returns true when the error represents a broken or dropped transport/session
+    /// that can be recovered via a fresh E2EE re-handshake.
+    pub fn is_recoverable_drop(&self) -> bool {
+        matches!(
+            self,
+            Self::Io(_) | Self::RemoteRejected { .. } | Self::Crypto(_) | Self::Protocol(_)
+        )
+    }
+}
+
+/// Default initial reconnect backoff (1s).
+pub const DEFAULT_INITIAL_BACKOFF_MS: u64 = 1_000;
+/// Default maximum exponential reconnect backoff cap (30s).
+pub const DEFAULT_MAX_BACKOFF_MS: u64 = 30_000;
+/// Default maximum consecutive reconnect attempts before resting in `Disconnected`.
+pub const DEFAULT_MAX_RECONNECT_ATTEMPTS: u32 = 8;
+/// Default heartbeat interval (15s).
+pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 15_000;
+/// Default heartbeat liveness timeout (45s).
+pub const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 45_000;
+
+/// Exponential backoff and heartbeat liveness policy for the mobile E2EE transport.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReconnectPolicy {
+    pub initial_backoff_ms: u64,
+    pub max_backoff_ms: u64,
+    pub max_attempts: Option<u32>,
+    pub heartbeat_interval_ms: u64,
+    pub heartbeat_timeout_ms: u64,
+}
+
+impl Default for ReconnectPolicy {
+    fn default() -> Self {
+        Self {
+            initial_backoff_ms: DEFAULT_INITIAL_BACKOFF_MS,
+            max_backoff_ms: DEFAULT_MAX_BACKOFF_MS,
+            max_attempts: Some(DEFAULT_MAX_RECONNECT_ATTEMPTS),
+            heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
+            heartbeat_timeout_ms: DEFAULT_HEARTBEAT_TIMEOUT_MS,
+        }
+    }
+}
+
+impl ReconnectPolicy {
+    /// Compute deterministic capped exponential backoff in milliseconds for 1-based `attempt`.
+    pub fn backoff_for_attempt(&self, attempt: u32) -> u64 {
+        if attempt == 0 {
+            return 0;
+        }
+        let base = self.initial_backoff_ms.max(1);
+        let cap = self.max_backoff_ms.max(base);
+        let shift = (attempt - 1).min(30);
+        let factor = 1u64 << shift;
+        base.saturating_mul(factor).min(cap)
+    }
+}
+
+/// Observable E2EE transport lifecycle state exposed to mobile & HarmonyOS shells.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum TransportConnectionState {
+    Disconnected,
+    Connecting,
+    Connected {
+        session_id: String,
+        last_heartbeat_ms: u64,
+        reconnect_count: u32,
+    },
+    Reconnecting {
+        attempt: u32,
+        backoff_ms: u64,
+        next_retry_at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_error: Option<String>,
+    },
+}
+
+/// Pure deterministic E2EE auto-reconnect + heartbeat state machine.
+///
+/// Transitions:
+/// `Disconnected` -> `Connecting` -> `Connected` -> `Reconnecting { attempt, backoff_ms }` -> `Connected` (on resume) or `Disconnected` (on exhaustion / explicit disconnect).
+#[derive(Debug, Clone)]
+pub struct TransportStateMachine {
+    policy: ReconnectPolicy,
+    state: TransportConnectionState,
+    consecutive_failures: u32,
+    total_reconnects: u32,
+    has_connected_once: bool,
+}
+
+impl Default for TransportStateMachine {
+    fn default() -> Self {
+        Self::new(ReconnectPolicy::default())
+    }
+}
+
+impl TransportStateMachine {
+    pub fn new(policy: ReconnectPolicy) -> Self {
+        Self {
+            policy,
+            state: TransportConnectionState::Disconnected,
+            consecutive_failures: 0,
+            total_reconnects: 0,
+            has_connected_once: false,
+        }
+    }
+
+    pub fn policy(&self) -> ReconnectPolicy {
+        self.policy
+    }
+
+    pub fn state(&self) -> &TransportConnectionState {
+        &self.state
+    }
+
+    pub fn begin_connect(&mut self) -> &TransportConnectionState {
+        self.state = TransportConnectionState::Connecting;
+        &self.state
+    }
+
+    pub fn on_connected(&mut self, session_id: String, now_ms: u64) -> &TransportConnectionState {
+        if self.has_connected_once && self.consecutive_failures > 0 {
+            self.total_reconnects = self.total_reconnects.saturating_add(1);
+        }
+        self.has_connected_once = true;
+        self.consecutive_failures = 0;
+        self.state = TransportConnectionState::Connected {
+            session_id,
+            last_heartbeat_ms: now_ms,
+            reconnect_count: self.total_reconnects,
+        };
+        &self.state
+    }
+
+    pub fn on_heartbeat_ack(&mut self, now_ms: u64) -> bool {
+        if let TransportConnectionState::Connected {
+            ref mut last_heartbeat_ms,
+            ..
+        } = self.state
+        {
+            *last_heartbeat_ms = (*last_heartbeat_ms).max(now_ms);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn needs_heartbeat(&self, now_ms: u64) -> bool {
+        match self.state {
+            TransportConnectionState::Connected {
+                last_heartbeat_ms, ..
+            } => now_ms.saturating_sub(last_heartbeat_ms) >= self.policy.heartbeat_interval_ms,
+            _ => false,
+        }
+    }
+
+    pub fn is_heartbeat_timed_out(&self, now_ms: u64) -> bool {
+        match self.state {
+            TransportConnectionState::Connected {
+                last_heartbeat_ms, ..
+            } => now_ms.saturating_sub(last_heartbeat_ms) >= self.policy.heartbeat_timeout_ms,
+            _ => false,
+        }
+    }
+
+    pub fn on_transport_drop(
+        &mut self,
+        now_ms: u64,
+        reason: impl Into<String>,
+    ) -> &TransportConnectionState {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        if let Some(max) = self.policy.max_attempts
+            && self.consecutive_failures > max
+        {
+            self.state = TransportConnectionState::Disconnected;
+            return &self.state;
+        }
+        let backoff_ms = self.policy.backoff_for_attempt(self.consecutive_failures);
+        self.state = TransportConnectionState::Reconnecting {
+            attempt: self.consecutive_failures,
+            backoff_ms,
+            next_retry_at_ms: now_ms.saturating_add(backoff_ms),
+            last_error: Some(reason.into()),
+        };
+        &self.state
+    }
+
+    pub fn should_retry_now(&self, now_ms: u64) -> bool {
+        match self.state {
+            TransportConnectionState::Reconnecting {
+                next_retry_at_ms, ..
+            } => now_ms >= next_retry_at_ms,
+            _ => false,
+        }
+    }
+
+    pub fn on_disconnect(&mut self) -> &TransportConnectionState {
+        self.consecutive_failures = 0;
+        self.state = TransportConnectionState::Disconnected;
+        &self.state
+    }
+}
+
+/// Strictly in-memory reconnect credentials for automatic E2EE re-handshake.
+/// Never serialized or written to disk; automatically zeroized on drop.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+struct ReconnectCredentials {
+    endpoint: String,
+    relay: Option<String>,
+    desktop_device_id: Option<String>,
+    #[zeroize(skip)]
+    desktop_public_key: [u8; 32],
+    pairing_code: String,
+    device_key_id: Option<String>,
+}
+
+/// Resilient auto-reconnecting E2EE TCP transport client with heartbeat liveness
+/// tracking and automatic X25519 + HKDF-SHA256 + ChaCha20-Poly1305 re-handshake.
+pub struct ResilientMobileTransport {
+    fsm: TransportStateMachine,
+    client: Option<MobileTransportClient>,
+    credentials: Option<ReconnectCredentials>,
+}
+
+impl Default for ResilientMobileTransport {
+    fn default() -> Self {
+        Self::new(ReconnectPolicy::default())
+    }
+}
+
+impl ResilientMobileTransport {
+    pub fn new(policy: ReconnectPolicy) -> Self {
+        Self {
+            fsm: TransportStateMachine::new(policy),
+            client: None,
+            credentials: None,
+        }
+    }
+
+    pub fn state(&self) -> &TransportConnectionState {
+        self.fsm.state()
+    }
+
+    pub fn policy(&self) -> ReconnectPolicy {
+        self.fsm.policy()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.client.is_some()
+            && matches!(self.fsm.state(), TransportConnectionState::Connected { .. })
+    }
+
+    pub fn metadata(&self) -> Option<&PersistedDeviceMetadata> {
+        self.client.as_ref().map(MobileTransportClient::metadata)
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.client.as_ref().map(MobileTransportClient::session_id)
+    }
+
+    /// Connect using a parsed `PairingPayload`, caching in-memory `ZeroizeOnDrop`
+    /// reconnect parameters for transparent session re-handshake on transient drops.
+    pub fn connect_payload(
+        &mut self,
+        payload: &PairingPayload,
+        device_key_id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<String, TransportError> {
+        if let Some(old) = self.client.take() {
+            old.disconnect();
+        }
+        self.credentials = Some(ReconnectCredentials {
+            endpoint: payload.endpoint.clone(),
+            relay: payload.relay.clone(),
+            desktop_device_id: payload.device_id.clone(),
+            desktop_public_key: payload.desktop_public_key,
+            pairing_code: payload.pairing_code.clone(),
+            device_key_id: device_key_id.map(str::to_string),
+        });
+        self.establish_fresh_session(now_ms)
+    }
+
+    /// Update strictly in-memory reconnect credentials (e.g. refreshed pairing URI)
+    /// prior to triggering a re-handshake.
+    pub fn update_resume_pairing(&mut self, payload: &PairingPayload, device_key_id: Option<&str>) {
+        self.credentials = Some(ReconnectCredentials {
+            endpoint: payload.endpoint.clone(),
+            relay: payload.relay.clone(),
+            desktop_device_id: payload.device_id.clone(),
+            desktop_public_key: payload.desktop_public_key,
+            pairing_code: payload.pairing_code.clone(),
+            device_key_id: device_key_id.map(str::to_string),
+        });
+    }
+
+    /// Trigger an immediate E2EE re-handshake deriving fresh X25519 + ChaCha20-Poly1305 keys.
+    pub fn reconnect_now(&mut self, now_ms: u64) -> Result<String, TransportError> {
+        if let Some(old) = self.client.take() {
+            old.disconnect();
+        }
+        self.establish_fresh_session(now_ms)
+    }
+
+    /// Check heartbeat liveness and send an encrypted `status` heartbeat probe.
+    /// If the connection dropped or timed out and `auto_reconnect` is true, performs
+    /// an automatic E2EE re-handshake and verifies liveness on the fresh session.
+    pub fn heartbeat(
+        &mut self,
+        now_ms: u64,
+        auto_reconnect: bool,
+    ) -> Result<Value, TransportError> {
+        if self.fsm.is_heartbeat_timed_out(now_ms) {
+            if let Some(old) = self.client.take() {
+                old.disconnect();
+            }
+            self.fsm.on_transport_drop(now_ms, "heartbeat_timeout");
+        }
+
+        if self.client.is_none() {
+            if auto_reconnect && self.credentials.is_some() {
+                self.establish_fresh_session(now_ms)?;
+            } else {
+                return Err(TransportError::RemoteRejected {
+                    code: "not_connected".into(),
+                    message: "no active E2EE transport connection".into(),
+                });
+            }
+        }
+
+        let res = self.client.as_mut().expect("client present").status();
+        match res {
+            Ok(val) => {
+                self.fsm.on_heartbeat_ack(now_ms);
+                Ok(val)
+            }
+            Err(err) if err.is_recoverable_drop() => {
+                if let Some(old) = self.client.take() {
+                    old.disconnect();
+                }
+                self.fsm.on_transport_drop(now_ms, err.to_string());
+                if auto_reconnect && self.credentials.is_some() {
+                    self.establish_fresh_session(now_ms)?;
+                    let retry = self.client.as_mut().expect("reconnected client").status()?;
+                    self.fsm.on_heartbeat_ack(now_ms);
+                    Ok(retry)
+                } else {
+                    Err(err)
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Execute an encrypted JSON-RPC call with optional automatic E2EE re-handshake
+    /// and single transparent retry when the underlying TCP transport drops.
+    pub fn call_with_reconnect(
+        &mut self,
+        method: &str,
+        params: Value,
+        now_ms: u64,
+        auto_reconnect: bool,
+    ) -> Result<Value, TransportError> {
+        if self.client.is_none() {
+            if auto_reconnect && self.credentials.is_some() {
+                self.establish_fresh_session(now_ms)?;
+            } else {
+                return Err(TransportError::RemoteRejected {
+                    code: "not_connected".into(),
+                    message: "no active E2EE transport connection".into(),
+                });
+            }
+        }
+
+        let first = self
+            .client
+            .as_mut()
+            .expect("client present")
+            .call(method, params.clone());
+        match first {
+            Ok(val) => {
+                self.fsm.on_heartbeat_ack(now_ms);
+                Ok(val)
+            }
+            Err(err) if err.is_recoverable_drop() => {
+                if let Some(old) = self.client.take() {
+                    old.disconnect();
+                }
+                self.fsm.on_transport_drop(now_ms, err.to_string());
+                if auto_reconnect && self.credentials.is_some() {
+                    self.establish_fresh_session(now_ms)?;
+                    let retry = self
+                        .client
+                        .as_mut()
+                        .expect("reconnected client")
+                        .call(method, params)?;
+                    self.fsm.on_heartbeat_ack(now_ms);
+                    Ok(retry)
+                } else {
+                    Err(err)
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Gracefully disconnect, zeroize all session keys and in-memory reconnect credentials,
+    /// and transition to `Disconnected`.
+    pub fn disconnect(&mut self) -> bool {
+        let was_connected = if let Some(client) = self.client.take() {
+            client.disconnect();
+            true
+        } else {
+            false
+        };
+        self.credentials = None;
+        self.fsm.on_disconnect();
+        was_connected
+    }
+
+    fn establish_fresh_session(&mut self, now_ms: u64) -> Result<String, TransportError> {
+        let Some(creds) = self.credentials.as_ref() else {
+            self.fsm.on_disconnect();
+            return Err(TransportError::NoReconnectCredentials);
+        };
+        self.fsm.begin_connect();
+        match MobileTransportClient::connect_internal(
+            &creds.endpoint,
+            creds.relay.as_deref(),
+            creds.desktop_device_id.as_deref(),
+            creds.desktop_public_key,
+            &creds.pairing_code,
+            creds.device_key_id.as_deref(),
+        ) {
+            Ok(client) => {
+                let session_id = client.session_id().to_string();
+                self.client = Some(client);
+                self.fsm.on_connected(session_id.clone(), now_ms);
+                Ok(session_id)
+            }
+            Err(err) => {
+                self.fsm.on_transport_drop(now_ms, err.to_string());
+                Err(err)
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -550,5 +1000,224 @@ mod tests {
             "[::1]:8787"
         );
         assert!(extract_tcp_authority("tcp://127.0.0.1").is_err());
+    }
+
+    #[test]
+    fn reconnect_state_machine_exponential_backoff_cap_and_heartbeat_transitions() {
+        let policy = ReconnectPolicy {
+            initial_backoff_ms: 1_000,
+            max_backoff_ms: 8_000,
+            max_attempts: Some(5),
+            heartbeat_interval_ms: 10_000,
+            heartbeat_timeout_ms: 30_000,
+        };
+        let mut fsm = TransportStateMachine::new(policy);
+        assert_eq!(*fsm.state(), TransportConnectionState::Disconnected);
+
+        // Connecting -> Connected
+        assert_eq!(*fsm.begin_connect(), TransportConnectionState::Connecting);
+        fsm.on_connected("sess-1".into(), 100_000);
+        assert_eq!(
+            *fsm.state(),
+            TransportConnectionState::Connected {
+                session_id: "sess-1".into(),
+                last_heartbeat_ms: 100_000,
+                reconnect_count: 0,
+            }
+        );
+
+        // Heartbeat interval & timeout checks
+        assert!(!fsm.needs_heartbeat(109_999));
+        assert!(fsm.needs_heartbeat(110_000));
+        assert!(!fsm.is_heartbeat_timed_out(129_999));
+        assert!(fsm.is_heartbeat_timed_out(130_000));
+        assert!(fsm.on_heartbeat_ack(115_000));
+        assert!(!fsm.is_heartbeat_timed_out(144_999));
+
+        // Drops advance exponential backoff: 1s -> 2s -> 4s -> 8s (cap) -> 8s (cap) -> Disconnected
+        let expected = [(1, 1_000), (2, 2_000), (3, 4_000), (4, 8_000), (5, 8_000)];
+        let mut now = 200_000;
+        for (attempt, backoff_ms) in expected {
+            let st = fsm
+                .on_transport_drop(now, format!("drop-{attempt}"))
+                .clone();
+            assert_eq!(
+                st,
+                TransportConnectionState::Reconnecting {
+                    attempt,
+                    backoff_ms,
+                    next_retry_at_ms: now + backoff_ms,
+                    last_error: Some(format!("drop-{attempt}")),
+                }
+            );
+            assert!(!fsm.should_retry_now(now + backoff_ms - 1));
+            assert!(fsm.should_retry_now(now + backoff_ms));
+            now += backoff_ms;
+        }
+
+        // Attempt 6 exceeds max_attempts (5) -> transitions cleanly to Disconnected
+        assert_eq!(
+            *fsm.on_transport_drop(now, "drop-6"),
+            TransportConnectionState::Disconnected
+        );
+
+        // Recovering after a failure increments reconnect_count and resets failure counter
+        fsm.on_transport_drop(300_000, "transient");
+        fsm.begin_connect();
+        fsm.on_connected("sess-2".into(), 302_000);
+        assert_eq!(
+            *fsm.state(),
+            TransportConnectionState::Connected {
+                session_id: "sess-2".into(),
+                last_heartbeat_ms: 302_000,
+                reconnect_count: 1,
+            }
+        );
+
+        fsm.on_disconnect();
+        assert_eq!(*fsm.state(), TransportConnectionState::Disconnected);
+    }
+
+    #[test]
+    fn resilient_transport_auto_rehandshakes_fresh_e2ee_session_on_drop() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let desktop_kp = X25519Keypair::generate();
+        let desktop_pub = desktop_kp.public_bytes();
+        let desktop_fp = compute_key_fingerprint(&desktop_pub);
+        let pairing_code = "RECON-E2EE-4242";
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = format!("tcp://127.0.0.1:{port}");
+
+        // Mock desktop E2EE server:
+        // - Connection #1: completes handshake, serves 1 status heartbeat, then abruptly drops socket
+        //   on the next request.
+        // - Connection #2: completes fresh X25519 re-handshake and serves the retried RPC cleanly.
+        let server_handle = thread::spawn(move || {
+            for conn_idx in 0..2 {
+                let (mut sock, _) = listener.accept().expect("accept client");
+                let hello_raw = read_wire_frame(&mut sock)
+                    .expect("read client_hello")
+                    .expect("non-eof");
+                let hello: Value = serde_json::from_slice(&hello_raw).unwrap();
+                let mob_pub = crate::pairing::decode_public_key(
+                    hello["mobile_public_key_b64"].as_str().unwrap(),
+                )
+                .unwrap();
+                assert_eq!(hello["pairing_code"].as_str().unwrap(), pairing_code);
+
+                let mut srv_sess = EncryptedSession::derive(
+                    &desktop_kp,
+                    mob_pub,
+                    pairing_code,
+                    SessionRole::Desktop,
+                )
+                .unwrap();
+
+                let confirm_pt = serde_json::to_vec(&json!({
+                    "ok": true,
+                    "session_id": srv_sess.session_id(),
+                }))
+                .unwrap();
+                let confirm_frame = srv_sess.encrypt(&confirm_pt, MOBILE_TRANSPORT_AAD).unwrap();
+                let server_hello = serde_json::to_vec(&json!({
+                    "type": "server_hello",
+                    "version": FRAME_VERSION,
+                    "ok": true,
+                    "session_id": srv_sess.session_id(),
+                    "desktop_key_fingerprint": desktop_fp,
+                    "confirm_frame": confirm_frame,
+                }))
+                .unwrap();
+                write_wire_frame(&mut sock, &server_hello).unwrap();
+
+                if conn_idx == 0 {
+                    // Handle heartbeat #1 cleanly.
+                    let req_raw = read_wire_frame(&mut sock).unwrap().unwrap();
+                    let req_frame: EncryptedFrame = serde_json::from_slice(&req_raw).unwrap();
+                    let pt = srv_sess.decrypt(&req_frame, MOBILE_TRANSPORT_AAD).unwrap();
+                    let req: Value = serde_json::from_slice(&pt).unwrap();
+                    assert_eq!(req["method"], "status");
+                    let resp_pt = serde_json::to_vec(&json!({
+                        "id": req["id"],
+                        "ok": true,
+                        "result": { "running": true, "conn": 1 }
+                    }))
+                    .unwrap();
+                    let resp_frame = srv_sess.encrypt(&resp_pt, MOBILE_TRANSPORT_AAD).unwrap();
+                    write_wire_frame(&mut sock, &serde_json::to_vec(&resp_frame).unwrap()).unwrap();
+
+                    // Read next request then drop the socket abruptly without responding!
+                    let _dropped = read_wire_frame(&mut sock);
+                    drop(sock);
+                } else {
+                    // Handle retried call after automatic X25519 re-handshake.
+                    let req_raw = read_wire_frame(&mut sock).unwrap().unwrap();
+                    let req_frame: EncryptedFrame = serde_json::from_slice(&req_raw).unwrap();
+                    let pt = srv_sess.decrypt(&req_frame, MOBILE_TRANSPORT_AAD).unwrap();
+                    let req: Value = serde_json::from_slice(&pt).unwrap();
+                    assert_eq!(req["method"], "roster_list");
+                    let resp_pt = serde_json::to_vec(&json!({
+                        "id": req["id"],
+                        "ok": true,
+                        "result": { "recovered": true, "conn": 2 }
+                    }))
+                    .unwrap();
+                    let resp_frame = srv_sess.encrypt(&resp_pt, MOBILE_TRANSPORT_AAD).unwrap();
+                    write_wire_frame(&mut sock, &serde_json::to_vec(&resp_frame).unwrap()).unwrap();
+                }
+            }
+        });
+
+        let uri = crate::pairing::format_pairing_uri(
+            &endpoint,
+            &desktop_pub,
+            pairing_code,
+            None,
+            Some("desk-recon"),
+            None,
+        )
+        .unwrap();
+        let payload = parse_pairing_uri(&uri, None).unwrap();
+
+        let mut transport = ResilientMobileTransport::default();
+        let sess1 = transport
+            .connect_payload(&payload, Some("ios-recon-1"), 1_000)
+            .expect("initial E2EE connect");
+        assert!(transport.is_connected());
+
+        // Heartbeat #1 succeeds on connection #1.
+        let hb = transport.heartbeat(2_000, true).expect("heartbeat 1 ok");
+        assert_eq!(hb["conn"], 1);
+
+        // Next call hits abrupt socket drop -> auto-reconnect derives brand-new E2EE session keys -> succeeds!
+        let res = transport
+            .call_with_reconnect("roster_list", json!({}), 3_000, true)
+            .expect("transparent auto-reconnect succeeds");
+        assert_eq!(res["recovered"], true);
+        assert_eq!(res["conn"], 2);
+
+        let sess2 = transport.session_id().expect("active session").to_string();
+        assert_ne!(
+            sess1, sess2,
+            "re-handshake must negotiate fresh ephemeral X25519 session keys"
+        );
+        assert_eq!(
+            *transport.state(),
+            TransportConnectionState::Connected {
+                session_id: sess2,
+                last_heartbeat_ms: 3_000,
+                reconnect_count: 1,
+            }
+        );
+
+        assert!(transport.disconnect());
+        assert_eq!(*transport.state(), TransportConnectionState::Disconnected);
+        server_handle
+            .join()
+            .expect("server thread cleanly finished");
     }
 }

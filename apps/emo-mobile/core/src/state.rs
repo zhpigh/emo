@@ -1,13 +1,14 @@
 //! Zero-disk-body bounded in-memory client store for emo mobile.
 //!
 //! Hard architectural invariants:
-//! - ZERO message bodies, previews, or approval drafts are ever written to disk.
-//! - All live messages, previews, and pending approval drafts live strictly inside
+//! - ZERO message bodies, previews, approval drafts, or avatars are ever written to disk.
+//! - All live messages, previews, avatars, and pending approval drafts live strictly inside
 //!   bounded RAM ring buffers and are explicitly zeroized on eviction and `clear_memory()`.
 //! - Only non-secret `PersistedDeviceMetadata` (device key ID, endpoint, public key
 //!   fingerprint) is permitted to cross the persistence boundary.
 //! - `wecom` ("企业微信") and `wechat` ("微信") remain strictly separate channel IDs and badges.
 
+use crate::avatar::{sanitize_avatar_data_uri, sanitize_owner_name};
 use crate::pairing::PersistedDeviceMetadata;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -102,14 +103,100 @@ pub struct RosterEntry {
     pub last_activity_ms: u64,
     /// RAM-only ephemeral preview snippet; zeroized on eviction or `clear_memory()`.
     pub last_preview: Option<String>,
+    /// Strictly in-memory validated `data:image/...;base64,...` URI (<= 32 KiB).
+    /// NEVER persisted to disk; zeroized on overwrite, eviction, or `clear_memory()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// Optional group/channel owner display name (RAM-only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    /// Optional group/channel owner avatar data URI (<= 32 KiB, RAM-only).
+    /// NEVER persisted to disk; zeroized on overwrite, eviction, or `clear_memory()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_avatar: Option<String>,
 }
 
+/// Canonical alias for an in-memory mobile conversation model (`RosterEntry`).
+pub type MobileConversation = RosterEntry;
+
 impl RosterEntry {
-    fn wipe_ram_preview(&mut self) {
+    fn sanitize_in_memory_media(&mut self) {
+        self.avatar = self.avatar.as_deref().and_then(sanitize_avatar_data_uri);
+        self.owner_name = self.owner_name.as_deref().and_then(sanitize_owner_name);
+        self.owner_avatar = self
+            .owner_avatar
+            .as_deref()
+            .and_then(sanitize_avatar_data_uri);
+    }
+
+    fn wipe_ram_sensitive(&mut self) {
         if let Some(ref mut preview) = self.last_preview {
             preview.zeroize();
         }
         self.last_preview = None;
+        if let Some(ref mut avatar) = self.avatar {
+            avatar.zeroize();
+        }
+        self.avatar = None;
+        if let Some(ref mut owner_name) = self.owner_name {
+            owner_name.zeroize();
+        }
+        self.owner_name = None;
+        if let Some(ref mut owner_avatar) = self.owner_avatar {
+            owner_avatar.zeroize();
+        }
+        self.owner_avatar = None;
+    }
+}
+
+/// Strictly in-memory mobile contact model with optional real-client avatar and
+/// group/team owner metadata (validated `data:image/...` URIs <= 32 KiB, NEVER persisted).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MobileContact {
+    pub contact_id: String,
+    pub channel_id: String,
+    #[serde(default)]
+    pub channel_badge: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    /// Strictly in-memory validated `data:image/...;base64,...` URI (<= 32 KiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// Optional group/org owner display name (RAM-only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    /// Optional group/org owner avatar data URI (<= 32 KiB, RAM-only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_avatar: Option<String>,
+}
+
+impl MobileContact {
+    fn sanitize_in_memory_media(&mut self) {
+        if self.channel_badge.trim().is_empty() {
+            self.channel_badge = canonical_channel_badge(&self.channel_id);
+        }
+        self.avatar = self.avatar.as_deref().and_then(sanitize_avatar_data_uri);
+        self.owner_name = self.owner_name.as_deref().and_then(sanitize_owner_name);
+        self.owner_avatar = self
+            .owner_avatar
+            .as_deref()
+            .and_then(sanitize_avatar_data_uri);
+    }
+
+    fn wipe_ram_sensitive(&mut self) {
+        if let Some(ref mut avatar) = self.avatar {
+            avatar.zeroize();
+        }
+        self.avatar = None;
+        if let Some(ref mut owner_name) = self.owner_name {
+            owner_name.zeroize();
+        }
+        self.owner_name = None;
+        if let Some(ref mut owner_avatar) = self.owner_avatar {
+            owner_avatar.zeroize();
+        }
+        self.owner_avatar = None;
     }
 }
 
@@ -199,18 +286,22 @@ pub struct RosterFilter {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoryStats {
     pub roster_count: usize,
+    pub contact_count: usize,
     pub live_message_count: usize,
     pub pending_approval_count: usize,
     pub total_approval_count: usize,
     pub limits: StateLimits,
     /// Hard invariant indicator: emo mobile NEVER writes message bodies to disk.
     pub disk_body_bytes: u64,
+    /// Hard invariant indicator: emo mobile NEVER writes avatars to disk.
+    pub disk_avatar_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StateSnapshot {
     pub stats: MemoryStats,
     pub roster: Vec<RosterEntry>,
+    pub contacts: Vec<MobileContact>,
     pub messages: Vec<LiveMessage>,
     pub approvals: Vec<ApprovalRequest>,
 }
@@ -230,6 +321,15 @@ pub struct IncomingMessageInput {
     pub actor_id: Option<String>,
     pub ai_takeover: Option<bool>,
     pub auto_surface: Option<bool>,
+    /// Optional validated avatar data URI (<= 32 KiB, strictly RAM-only).
+    #[serde(default)]
+    pub conversation_avatar: Option<String>,
+    /// Optional group/channel owner display name (RAM-only).
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    /// Optional group/channel owner avatar data URI (<= 32 KiB, strictly RAM-only).
+    #[serde(default)]
+    pub owner_avatar: Option<String>,
 }
 
 /// Input payload for upserting a pending approval request into RAM.
@@ -250,6 +350,8 @@ pub struct ClientState {
     limits: StateLimits,
     roster: BTreeMap<String, RosterEntry>,
     roster_order: VecDeque<String>,
+    contacts: BTreeMap<String, MobileContact>,
+    contact_order: VecDeque<String>,
     messages_by_conv: BTreeMap<String, VecDeque<LiveMessage>>,
     global_message_order: VecDeque<(String, String)>,
     approvals: VecDeque<ApprovalRequest>,
@@ -273,6 +375,8 @@ impl ClientState {
             limits,
             roster: BTreeMap::new(),
             roster_order: VecDeque::new(),
+            contacts: BTreeMap::new(),
+            contact_order: VecDeque::new(),
             messages_by_conv: BTreeMap::new(),
             global_message_order: VecDeque::new(),
             approvals: VecDeque::new(),
@@ -283,15 +387,17 @@ impl ClientState {
         self.limits
     }
 
-    /// Insert or update a roster entry, enforcing the bounded roster cap.
+    /// Insert or update a roster entry, validating in-memory avatar data URIs and
+    /// enforcing the bounded roster cap.
     pub fn upsert_roster(&mut self, mut entry: RosterEntry) {
         if entry.channel_badge.trim().is_empty() {
             entry.channel_badge = canonical_channel_badge(&entry.channel_id);
         }
+        entry.sanitize_in_memory_media();
         let conv_id = entry.conversation_id.clone();
 
         if let Some(existing) = self.roster.get_mut(&conv_id) {
-            existing.wipe_ram_preview();
+            existing.wipe_ram_sensitive();
             *existing = entry;
             self.touch_roster_order(&conv_id);
         } else {
@@ -300,6 +406,39 @@ impl ClientState {
             self.enforce_roster_cap();
         }
         self.recompute_pending_approval_counts();
+    }
+
+    /// Insert or update a strictly in-memory mobile contact, validating avatar data URIs
+    /// (<= 32 KiB) and enforcing the bounded contact cap.
+    pub fn upsert_contact(&mut self, mut contact: MobileContact) {
+        contact.sanitize_in_memory_media();
+        let key = format!(
+            "{}::{}",
+            contact.channel_id.trim().to_ascii_lowercase(),
+            contact.contact_id
+        );
+
+        if let Some(existing) = self.contacts.get_mut(&key) {
+            existing.wipe_ram_sensitive();
+            *existing = contact;
+            self.touch_contact_order(&key);
+        } else {
+            self.contacts.insert(key.clone(), contact);
+            self.contact_order.push_back(key);
+            self.enforce_contact_cap();
+        }
+    }
+
+    /// Return all in-memory mobile contacts sorted deterministically by channel and display name.
+    pub fn contacts(&self) -> Vec<MobileContact> {
+        let mut list: Vec<MobileContact> = self.contacts.values().cloned().collect();
+        list.sort_by(|a, b| {
+            a.channel_id
+                .cmp(&b.channel_id)
+                .then_with(|| a.display_name.cmp(&b.display_name))
+                .then_with(|| a.contact_id.cmp(&b.contact_id))
+        });
+        list
     }
 
     /// Push a live message into the RAM ring buffer.
@@ -355,8 +494,34 @@ impl ClientState {
 
         if let Some(existing) = self.roster.get_mut(&input.conversation_id) {
             existing.last_activity_ms = existing.last_activity_ms.max(input.timestamp_ms);
-            existing.wipe_ram_preview();
+            if let Some(ref mut old_preview) = existing.last_preview {
+                old_preview.zeroize();
+            }
             existing.last_preview = Some(preview);
+            if let Some(ref raw_av) = input.conversation_avatar
+                && let Some(clean_av) = sanitize_avatar_data_uri(raw_av)
+            {
+                if let Some(ref mut old_av) = existing.avatar {
+                    old_av.zeroize();
+                }
+                existing.avatar = Some(clean_av);
+            }
+            if let Some(ref raw_owner) = input.owner_name
+                && let Some(clean_owner) = sanitize_owner_name(raw_owner)
+            {
+                if let Some(ref mut old_owner) = existing.owner_name {
+                    old_owner.zeroize();
+                }
+                existing.owner_name = Some(clean_owner);
+            }
+            if let Some(ref raw_oav) = input.owner_avatar
+                && let Some(clean_oav) = sanitize_avatar_data_uri(raw_oav)
+            {
+                if let Some(ref mut old_oav) = existing.owner_avatar {
+                    old_oav.zeroize();
+                }
+                existing.owner_avatar = Some(clean_oav);
+            }
             if matches!(input.direction, MessageDirection::Inbound) {
                 existing.unread_count = existing.unread_count.saturating_add(1);
             }
@@ -391,6 +556,9 @@ impl ClientState {
                 pending_approvals: 0,
                 last_activity_ms: input.timestamp_ms,
                 last_preview: Some(preview),
+                avatar: input.conversation_avatar,
+                owner_name: input.owner_name,
+                owner_avatar: input.owner_avatar,
             };
             self.upsert_roster(entry);
         }
@@ -450,6 +618,9 @@ impl ClientState {
                 pending_approvals: 1,
                 last_activity_ms: input.created_at_ms,
                 last_preview: None,
+                avatar: None,
+                owner_name: None,
+                owner_avatar: None,
             });
         } else {
             self.recompute_pending_approval_counts();
@@ -597,26 +768,35 @@ impl ClientState {
         StateSnapshot {
             stats: MemoryStats {
                 roster_count: self.roster.len(),
+                contact_count: self.contacts.len(),
                 live_message_count,
                 pending_approval_count,
                 total_approval_count: self.approvals.len(),
                 limits: self.limits,
                 disk_body_bytes: 0,
+                disk_avatar_bytes: 0,
             },
             roster,
+            contacts: self.contacts(),
             messages,
             approvals,
         }
     }
 
-    /// Explicitly zeroize all RAM message bodies, approval drafts, and previews,
+    /// Explicitly zeroize all RAM message bodies, avatars, approval drafts, and previews,
     /// then drop all collections.
     pub fn clear_memory(&mut self) {
         for entry in self.roster.values_mut() {
-            entry.wipe_ram_preview();
+            entry.wipe_ram_sensitive();
         }
         self.roster.clear();
         self.roster_order.clear();
+
+        for contact in self.contacts.values_mut() {
+            contact.wipe_ram_sensitive();
+        }
+        self.contacts.clear();
+        self.contact_order.clear();
 
         for deque in self.messages_by_conv.values_mut() {
             for msg in deque.iter_mut() {
@@ -640,16 +820,35 @@ impl ClientState {
         self.roster_order.push_back(conv_id.to_string());
     }
 
+    fn touch_contact_order(&mut self, key: &str) {
+        if let Some(pos) = self.contact_order.iter().position(|id| id == key) {
+            self.contact_order.remove(pos);
+        }
+        self.contact_order.push_back(key.to_string());
+    }
+
     fn enforce_roster_cap(&mut self) {
         while self.roster.len() > self.limits.max_roster_entries {
             if let Some(evicted_id) = self.roster_order.pop_front() {
                 if let Some(mut entry) = self.roster.remove(&evicted_id) {
-                    entry.wipe_ram_preview();
+                    entry.wipe_ram_sensitive();
                 }
                 if let Some(mut msgs) = self.messages_by_conv.remove(&evicted_id) {
                     for msg in msgs.iter_mut() {
                         msg.wipe_body();
                     }
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn enforce_contact_cap(&mut self) {
+        while self.contacts.len() > self.limits.max_roster_entries {
+            if let Some(evicted_key) = self.contact_order.pop_front() {
+                if let Some(mut contact) = self.contacts.remove(&evicted_key) {
+                    contact.wipe_ram_sensitive();
                 }
             } else {
                 break;
@@ -758,6 +957,9 @@ mod tests {
                 actor_id: Some("codex".into()),
                 ai_takeover: Some(true),
                 auto_surface: Some(true),
+                conversation_avatar: None,
+                owner_name: None,
+                owner_avatar: None,
             });
         }
 
@@ -765,5 +967,118 @@ mod tests {
         assert!(snap.stats.roster_count <= 2);
         assert!(snap.stats.live_message_count <= 3);
         assert_eq!(snap.stats.disk_body_bytes, 0);
+        assert_eq!(snap.stats.disk_avatar_bytes, 0);
+    }
+
+    #[test]
+    fn mobile_models_sanitize_avatars_and_keep_zero_bytes_on_disk() {
+        use crate::avatar::encode_avatar_data_uri;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let meta_path = dir.path().join("meta.json");
+
+        let valid_png = encode_avatar_data_uri(
+            "image/png",
+            &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 9, 8, 7, 6],
+        )
+        .expect("valid png uri");
+        let owner_svg = encode_avatar_data_uri(
+            "image/svg+xml",
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#10b981"/></svg>"##,
+        )
+        .expect("valid svg uri");
+
+        let mut st = ClientState::default();
+        st.upsert_roster(MobileConversation {
+            conversation_id: "conv-grp-1".into(),
+            title: "Core Team".into(),
+            channel_id: "feishu".into(),
+            channel_badge: String::new(),
+            source: RosterSource::AiTakeover,
+            ai_takeover: true,
+            active_actor_id: Some("claude-code".into()),
+            auto_surfaced: true,
+            unread_count: 1,
+            pending_approvals: 0,
+            last_activity_ms: 1_750_000_000_000,
+            last_preview: Some("Ready".into()),
+            avatar: Some(valid_png.clone()),
+            owner_name: Some("  Alice\n".into()),
+            owner_avatar: Some(owner_svg.clone()),
+        });
+        // Reject external URLs / oversized / XSS SVGs fail-closed on MobileContact.
+        st.upsert_contact(MobileContact {
+            contact_id: "u-bad".into(),
+            channel_id: "wechat".into(),
+            channel_badge: String::new(),
+            display_name: "Bob".into(),
+            handle: Some("bob_wx".into()),
+            avatar: Some("https://evil.example/tracker.png".into()),
+            owner_name: Some("Carol".into()),
+            owner_avatar: Some("file:///etc/passwd".into()),
+        });
+        st.upsert_contact(MobileContact {
+            contact_id: "u-good".into(),
+            channel_id: "wecom".into(),
+            channel_badge: String::new(),
+            display_name: "Dave".into(),
+            handle: None,
+            avatar: Some(valid_png.clone()),
+            owner_name: Some("Erin".into()),
+            owner_avatar: Some(owner_svg.clone()),
+        });
+
+        let snap = st.snapshot(None);
+        assert_eq!(snap.stats.disk_avatar_bytes, 0);
+        assert_eq!(snap.roster[0].avatar.as_deref(), Some(valid_png.as_str()));
+        assert_eq!(snap.roster[0].owner_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            snap.roster[0].owner_avatar.as_deref(),
+            Some(owner_svg.as_str())
+        );
+
+        let bad_contact = snap
+            .contacts
+            .iter()
+            .find(|c| c.contact_id == "u-bad")
+            .unwrap();
+        assert_eq!(bad_contact.avatar, None);
+        assert_eq!(bad_contact.owner_avatar, None);
+        assert_eq!(bad_contact.owner_name.as_deref(), Some("Carol"));
+
+        let good_contact = snap
+            .contacts
+            .iter()
+            .find(|c| c.contact_id == "u-good")
+            .unwrap();
+        assert_eq!(good_contact.avatar.as_deref(), Some(valid_png.as_str()));
+        assert_eq!(
+            good_contact.owner_avatar.as_deref(),
+            Some(owner_svg.as_str())
+        );
+        assert_eq!(good_contact.channel_badge, "企业微信");
+
+        // Persisting device metadata must never leak avatar or owner_avatar payloads to disk.
+        let meta = PersistedDeviceMetadata {
+            schema_version: 1,
+            device_key_id: "ios-zero-avatar-test".into(),
+            desktop_endpoint: "tcp://127.0.0.1:8787".into(),
+            relay_endpoint: None,
+            desktop_public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            desktop_key_fingerprint: "0000-0000-0000-0000".into(),
+            desktop_device_id: Some("mac-1".into()),
+            paired_at_ms: 1_750_000_000_000,
+        };
+        write_metadata_only_file(&meta_path, &meta).unwrap();
+        let disk_text = std::fs::read_to_string(&meta_path).unwrap();
+        assert!(!disk_text.contains(&valid_png));
+        assert!(!disk_text.contains(&owner_svg));
+        assert!(!disk_text.contains("data:image/"));
+
+        st.clear_memory();
+        let wiped = st.snapshot(None);
+        assert_eq!(wiped.roster.len(), 0);
+        assert_eq!(wiped.contacts.len(), 0);
+        assert_eq!(wiped.stats.disk_avatar_bytes, 0);
     }
 }

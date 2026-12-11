@@ -191,10 +191,61 @@
     height: 7px;
     border-radius: 50%;
     background: var(--text-tertiary);
+    flex-shrink: 0;
   }
-  .status-dot.paired {
+  .status-dot.paired,
+  .status-dot.connected {
     background: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .status-dot.connecting,
+  .status-dot.reconnecting {
+    background: #d97706;
+    box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.16);
+    animation: e2eePulse 1.4s ease-in-out infinite;
+  }
+  @keyframes e2eePulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.86); }
+  }
+
+  /* Whisper-quiet E2EE connection status pill (mobile topbar + HarmonyOS PC sidebar) */
+  .e2ee-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline);
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 550;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    white-space: nowrap;
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+  }
+  .e2ee-pill:hover {
+    background: var(--bg-hover);
+  }
+  .e2ee-pill.connected {
+    background: var(--bg-pill-active);
+    color: var(--pill-active-text);
+    border-color: var(--pill-active-border);
+  }
+  .e2ee-pill.connecting,
+  .e2ee-pill.reconnecting {
+    background: var(--ai-auto-soft);
+    color: var(--ai-auto);
+    border-color: var(--ai-auto-border);
+  }
+  .desktop-status-bar {
+    display: none;
   }
 
   /* Main content viewport above bottom tab bar */
@@ -251,134 +302,6 @@
   }
 
   .pane-resizer {
-    display: none;
-  }
-  @media (min-width: 900px) {
-    /* 3-column WhatsApp Desktop layout for HarmonyOS PC (2in1) and wide tablets */
-    .chats-layout {
-      --list-pane-width: 312px;
-    }
-    .app {
-      flex-direction: row;
-      padding-top: 0;
-    }
-    .topbar {
-      display: none;
-    }
-    .tabbar {
-      order: -1;
-      width: 56px;
-      height: 100%;
-      padding: 12px 0;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: flex-start;
-      gap: 10px;
-      background: #f5f5f5;
-      border-top: none;
-      border-right: 1px solid var(--hairline);
-    }
-    :root[data-theme="dark"] .tabbar {
-      background: #141d23;
-    }
-    .tab-btn {
-      width: 40px;
-      height: 40px;
-      border-radius: 10px;
-      font-size: 10px;
-    }
-    .tab-btn:hover {
-      background: var(--bg-hover);
-    }
-    .tab-btn.active {
-      background: var(--bg-active);
-      color: var(--accent);
-    }
-    .tab-badge {
-      top: 2px;
-      right: 2px;
-    }
-    .desktop-rail-brand {
-      display: flex !important;
-      margin-bottom: 6px;
-    }
-    .desktop-rail-spacer {
-      display: block !important;
-      flex: 1;
-    }
-    .desktop-rail-theme {
-      display: inline-flex !important;
-    }
-    .roster-pane {
-      width: var(--list-pane-width);
-      min-width: 0;
-      flex-shrink: 0;
-      border-right: 1px solid var(--hairline);
-    }
-    .pane-resizer {
-      display: block;
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      left: calc(var(--list-pane-width) - 3px);
-      width: 6px;
-      z-index: 25;
-      cursor: col-resize;
-      touch-action: none;
-      background: transparent;
-    }
-    .pane-resizer::after {
-      content: "";
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      left: 2.5px;
-      width: 1px;
-      background: transparent;
-      transition: background-color 0.14s ease, box-shadow 0.14s ease;
-    }
-    .pane-resizer:hover::after,
-    .pane-resizer.dragging::after {
-      background: var(--accent);
-      box-shadow: 0 0 0 0.5px var(--accent-soft);
-    }
-    body.pane-resizing,
-    body.pane-resizing * {
-      cursor: col-resize !important;
-      user-select: none !important;
-      -webkit-user-select: none !important;
-    }
-    .roster-row:hover {
-      background: var(--bg-hover);
-    }
-    .chat-pane {
-      position: relative;
-      transform: none !important;
-      flex: 1;
-      min-width: 0;
-    }
-    .chat-back-btn {
-      display: none !important;
-    }
-    .sheet-backdrop {
-      align-items: center;
-    }
-    .sheet {
-      border-radius: 16px;
-      padding: 18px 20px;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
-    }
-    .sheet-handle {
-      display: none;
-    }
-    .toast {
-      bottom: 20px;
-    }
-  }
-  .desktop-rail-brand,
-  .desktop-rail-spacer,
-  .desktop-rail-theme {
     display: none;
   }
 
@@ -448,20 +371,33 @@
   .roster-row:active, .roster-row.selected {
     background: var(--bg-active);
   }
-  .avatar {
+  .av-wrap {
+    position: relative;
     width: 44px;
     height: 44px;
+    flex-shrink: 0;
+  }
+  .av-wrap.hdr {
+    width: 34px;
+    height: 34px;
+  }
+  .avatar {
+    width: 100%;
+    height: 100%;
     border-radius: 50%;
     position: relative;
     overflow: hidden;
-    background: var(--accent-soft);
-    color: var(--accent);
+    background: linear-gradient(145deg, #54b292, #368a6d);
+    color: #ffffff;
     font-weight: 700;
-    font-size: 15px;
+    font-size: 16px;
     display: flex;
     align-items: center;
     justify-content: center;
-    flex-shrink: 0;
+    user-select: none;
+  }
+  .av-wrap.hdr .avatar {
+    font-size: 13px;
   }
   .avatar.has-img {
     background: var(--bg-surface);
@@ -473,6 +409,9 @@
     border-radius: 50%;
     pointer-events: none;
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  }
+  :root[data-theme="dark"] .avatar.has-img::after {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
   }
   @media (prefers-color-scheme: dark) {
     .avatar.has-img::after {
@@ -486,12 +425,46 @@
     border-radius: 50%;
     display: block;
   }
+  .ch-micro {
+    position: absolute;
+    right: -2px;
+    bottom: -1px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    color: #ffffff;
+    border: 1.5px solid var(--bg-surface);
+    box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.14);
+    user-select: none;
+  }
+  .ch-micro svg {
+    width: 10px;
+    height: 10px;
+    display: block;
+  }
+  .av-wrap.hdr .ch-micro {
+    width: 15px;
+    height: 15px;
+    font-size: 8px;
+    border-color: var(--bg-surface);
+  }
+  .av-wrap.hdr .ch-micro svg {
+    width: 8.5px;
+    height: 8.5px;
+  }
   .owner-inline {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     font-size: 11px;
     color: var(--text-secondary);
+    vertical-align: middle;
   }
   .owner-av {
     width: 16px;
@@ -500,6 +473,9 @@
     object-fit: cover;
     flex-shrink: 0;
     border: 1px solid rgba(0, 0, 0, 0.06);
+  }
+  :root[data-theme="dark"] .owner-av {
+    border-color: rgba(255, 255, 255, 0.10);
   }
   @media (prefers-color-scheme: dark) {
     .owner-av {
@@ -840,6 +816,151 @@
     color: var(--text-tertiary);
     font-size: 13px;
   }
+
+  /* Hide desktop-only rail controls on narrow mobile viewports */
+  .desktop-rail-brand,
+  .desktop-rail-spacer,
+  .desktop-rail-theme {
+    display: none;
+  }
+
+  /* 3-column WhatsApp Desktop layout for HarmonyOS PC (2in1) and wide tablets */
+  @media (min-width: 900px) {
+    .chats-layout {
+      --list-pane-width: 312px;
+    }
+    .app {
+      flex-direction: row;
+      padding-top: 0;
+    }
+    .topbar {
+      display: none;
+    }
+    .tabbar {
+      order: -1;
+      width: 56px;
+      height: 100%;
+      padding: 12px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 10px;
+      background: #f5f5f5;
+      border-top: none;
+      border-right: 1px solid var(--hairline);
+    }
+    :root[data-theme="dark"] .tabbar {
+      background: #141d23;
+    }
+    .tab-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      font-size: 10px;
+    }
+    .tab-btn:hover {
+      background: var(--bg-hover);
+    }
+    .tab-btn.active {
+      background: var(--bg-active);
+      color: var(--accent);
+    }
+    .tab-badge {
+      top: 2px;
+      right: 2px;
+    }
+    .desktop-rail-brand {
+      display: flex !important;
+      margin-bottom: 6px;
+    }
+    .desktop-rail-spacer {
+      display: block !important;
+      flex: 1;
+    }
+    .desktop-rail-theme {
+      display: inline-flex !important;
+    }
+    .desktop-status-bar {
+      display: flex !important;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px 2px;
+      background: var(--bg-surface);
+    }
+    .desktop-status-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    .roster-pane {
+      width: var(--list-pane-width);
+      min-width: 0;
+      flex-shrink: 0;
+      border-right: 1px solid var(--hairline);
+    }
+    .pane-resizer {
+      display: block;
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: calc(var(--list-pane-width) - 3px);
+      width: 6px;
+      z-index: 25;
+      cursor: col-resize;
+      touch-action: none;
+      background: transparent;
+    }
+    .pane-resizer::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 2.5px;
+      width: 1px;
+      background: transparent;
+      transition: background-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .pane-resizer:hover::after,
+    .pane-resizer.dragging::after {
+      background: var(--accent);
+      box-shadow: 0 0 0 0.5px var(--accent-soft);
+    }
+    body.pane-resizing,
+    body.pane-resizing * {
+      cursor: col-resize !important;
+      user-select: none !important;
+      -webkit-user-select: none !important;
+    }
+    .roster-row:hover {
+      background: var(--bg-hover);
+    }
+    .chat-pane {
+      position: relative;
+      transform: none !important;
+      flex: 1;
+      min-width: 0;
+    }
+    .chat-back-btn {
+      display: none !important;
+    }
+    .sheet-backdrop {
+      align-items: center;
+    }
+    .sheet {
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+    }
+    .sheet-handle {
+      display: none;
+    }
+    .toast {
+      bottom: 20px;
+    }
+  }
 </style>
 </head>
 <body>
@@ -853,8 +974,11 @@
       </div>
     </div>
     <div class="topbar-actions">
+      <button class="e2ee-pill disconnected" id="e2eeStatusPill" type="button" title="E2EE connection status">
+        <span class="status-dot" id="pairDot"></span>
+        <span id="e2eeStatusText">未配对</span>
+      </button>
       <button class="icon-btn" id="themeToggle" type="button">Theme</button>
-      <span class="status-dot" id="pairDot" title="Pairing status"></span>
     </div>
   </header>
 
@@ -863,6 +987,13 @@
     <section class="tab-panel active" id="tab-chats">
       <div class="chats-layout" id="chatsLayout">
         <aside class="roster-pane">
+          <div class="desktop-status-bar">
+            <span class="desktop-status-title">emo</span>
+            <button class="e2ee-pill disconnected" id="desktopE2eePill" type="button" title="E2EE connection status">
+              <span class="status-dot" id="desktopPairDot"></span>
+              <span id="desktopE2eeText">未配对</span>
+            </button>
+          </div>
           <div class="search-wrap">
             <input class="search-input" id="searchInput" type="search" placeholder="Search conversations, channels, AI actors…">
           </div>
@@ -883,6 +1014,7 @@
         <section class="chat-pane" id="chatPane">
           <div class="chat-header">
             <button class="chat-back-btn" id="chatBackBtn" type="button">‹ Back</button>
+            <div id="chatHeaderAvatar" style="display:none;"></div>
             <div style="min-width:0;flex:1;">
               <div class="row-title" id="chatTitle">Select a conversation</div>
               <div class="topbar-sub" id="chatSub">Swipe from left edge to return</div>
@@ -1035,6 +1167,101 @@
     return "badge";
   }
 
+  // Refined Apple soft-gradient avatar palette matching desktop emo.app 1:1
+  const AVATAR_GRADIENTS = [
+    "linear-gradient(145deg, #6894c6, #4b73a5)",
+    "linear-gradient(145deg, #54b292, #368a6d)",
+    "linear-gradient(145deg, #8f82cb, #685ca6)",
+    "linear-gradient(145deg, #d89277, #b5684d)",
+    "linear-gradient(145deg, #56a7b0, #39808a)",
+    "linear-gradient(145deg, #cda25f, #a67c3b)",
+    "linear-gradient(145deg, #be859a, #945d72)",
+    "linear-gradient(145deg, #7d8da0, #5b6a7c)"
+  ];
+
+  // Authentic vector channel micro-badges matching desktop emo.app 1:1
+  const CHANNEL_MICRO = {
+    wechat:   { bg: "#07c160", svg: '<svg viewBox="0 0 24 24" fill="currentColor"><ellipse cx="9.5" cy="10.5" rx="7" ry="5.8"/><ellipse cx="16" cy="15" rx="5.5" ry="4.5" opacity="0.92"/></svg>' },
+    whatsapp: { bg: "#25d366", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L4 20.5l1.5-4.4A8.5 8.5 0 1 1 21 11.5z"/></svg>' },
+    feishu:   { bg: "#3370ff", svg: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 4.5l14.5 6.8L12.5 14l-2 5.5L5 4.5z"/></svg>' },
+    lark:     { bg: "#3370ff", svg: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 4.5l14.5 6.8L12.5 14l-2 5.5L5 4.5z"/></svg>' },
+    dingtalk: { bg: "#0089ff", svg: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 3L5.5 13h5.5l-1 8 8.5-10.5h-5.5L13 3z"/></svg>' },
+    slack:    { bg: "#4a154b", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="9" y1="4" x2="7" y2="20"/><line x1="17" y1="4" x2="15" y2="20"/><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/></svg>' },
+    telegram: { bg: "#2aabee", svg: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 4L3.5 11.2l5.6 2.1L17.5 7.5l-6.3 7.6.2 4.9 3.1-3.1 4.4 2.7L21 4z"/></svg>' },
+    email:    { bg: "#f59e0b", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>' },
+    wecom:    { bg: "#2b7bfb", glyph: "W" },
+    qq:       { bg: "#12b7f5", glyph: "Q" },
+    harness:  { bg: "#4b5563", glyph: "H" }
+  };
+
+  function hashCode(str) {
+    let h = 0;
+    const s = String(str || "");
+    for (let i = 0; i < s.length; i++) {
+      h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    }
+    return Math.abs(h);
+  }
+
+  function resolveChannelMicro(channelId, displayName) {
+    const idLow = String(channelId || "").toLowerCase();
+    const dnLow = String(displayName || "").toLowerCase();
+    if (CHANNEL_MICRO[idLow]) return CHANNEL_MICRO[idLow];
+    if (dnLow.includes("企业微信")) return CHANNEL_MICRO.wecom;
+    if (dnLow.includes("微信")) return CHANNEL_MICRO.wechat;
+    if (dnLow.includes("飞书") || dnLow.includes("lark")) return CHANNEL_MICRO.feishu;
+    if (dnLow.includes("钉钉") || dnLow.includes("dingtalk")) return CHANNEL_MICRO.dingtalk;
+    if (dnLow.includes("whatsapp")) return CHANNEL_MICRO.whatsapp;
+    if (dnLow.includes("telegram")) return CHANNEL_MICRO.telegram;
+    if (dnLow.includes("slack")) return CHANNEL_MICRO.slack;
+    if (dnLow.includes("mail") || dnLow.includes("邮件")) return CHANNEL_MICRO.email;
+    const fallback = String(displayName || channelId || "C").trim();
+    return { bg: "#637282", glyph: (fallback[0] || "C").toUpperCase() };
+  }
+
+  function updateE2eeStatusUI(snap) {
+    const conn = (snap && snap.connection_state) || (snap && snap.paired ? { state: "connected" } : { state: "disconnected" });
+    const rawState = String(conn.state || "disconnected").toLowerCase();
+    let label = "未配对";
+    let cls = "disconnected";
+    let title = "未配对 · 点击配对桌面端";
+    if (rawState === "connected") {
+      label = "端到端加密已连接";
+      cls = "connected";
+      title = conn.reconnect_count > 0
+        ? "E2EE 已自动恢复 (重连 " + conn.reconnect_count + " 次)"
+        : "X25519 + ChaCha20-Poly1305 端到端加密已连接";
+    } else if (rawState === "reconnecting") {
+      label = "正在重连…";
+      cls = "reconnecting";
+      const attempt = conn.attempt || 1;
+      const backoff = conn.backoff_ms ? Math.round(conn.backoff_ms / 1000) + "s" : "";
+      title = "E2EE 正在自动重连 (第 " + attempt + " 次" + (backoff ? ", " + backoff : "") + ")";
+    } else if (rawState === "connecting") {
+      label = "正在连接…";
+      cls = "connecting";
+      title = "正在执行 X25519 端到端加密握手";
+    }
+
+    const targets = [
+      { pill: $("e2eeStatusPill"), dot: $("pairDot"), text: $("e2eeStatusText") },
+      { pill: $("desktopE2eePill"), dot: $("desktopPairDot"), text: $("desktopE2eeText") }
+    ];
+    for (const t of targets) {
+      if (t.pill) {
+        t.pill.className = "e2ee-pill " + cls;
+        t.pill.title = title;
+        t.pill.dataset.e2eeState = cls;
+      }
+      if (t.dot) {
+        t.dot.className = "status-dot " + cls;
+      }
+      if (t.text) {
+        t.text.textContent = label;
+      }
+    }
+  }
+
   async function refresh() {
     try {
       const snap = await B.stateSnapshot(activeConversationId);
@@ -1042,7 +1269,7 @@
       const runtime = B.runtimeInfo();
       $("runtimeLabel").textContent =
         runtime.platform + " · " + snap.stats.disk_body_bytes + " B disk";
-      $("pairDot").classList.toggle("paired", Boolean(snap.paired));
+      updateE2eeStatusUI(snap);
 
       $("statDiskBytes").textContent = snap.stats.disk_body_bytes + " B";
       $("statLiveMsgs").textContent = String(snap.stats.live_message_count);
@@ -1068,13 +1295,20 @@
     return /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
   }
 
-  function makeMobileAvatar(title, avatarUri) {
+  function makeMobileAvatar(title, seed, channelId, channelName, variant, avatarUri) {
+    const wrap = document.createElement("div");
+    wrap.className = "av-wrap" + (variant ? " " + variant : "");
+
     const avatar = document.createElement("div");
     avatar.className = "avatar";
-    const initial = (title || "?").slice(0, 1).toUpperCase();
+    const clean = String(title || "?").replace(/^[#@]+/, "").trim() || String(title || "?").trim();
+    const initial = (clean[0] || "?").toUpperCase();
+    const fallbackBg = AVATAR_GRADIENTS[hashCode(seed || clean) % AVATAR_GRADIENTS.length];
     const restore = () => {
       avatar.classList.remove("has-img");
+      avatar.replaceChildren();
       avatar.textContent = initial;
+      avatar.style.background = fallbackBg;
     };
     if (isSafeAvatarDataUri(avatarUri)) {
       avatar.classList.add("has-img");
@@ -1088,7 +1322,19 @@
     } else {
       restore();
     }
-    return avatar;
+    wrap.appendChild(avatar);
+
+    if (channelId) {
+      const m = resolveChannelMicro(channelId, channelName);
+      const badge = document.createElement("span");
+      badge.className = "ch-micro";
+      if (m.svg) badge.innerHTML = m.svg;
+      else badge.textContent = m.glyph || "C";
+      badge.style.background = m.bg;
+      badge.title = channelName || channelId;
+      wrap.appendChild(badge);
+    }
+    return wrap;
   }
 
   function makeMobileOwnerInline(ownerName, ownerAvatar) {
@@ -1134,7 +1380,14 @@
         (item.conversation_id === activeConversationId ? " selected" : "");
       row.addEventListener("click", () => openConversation(item.conversation_id));
 
-      const avatar = makeMobileAvatar(item.title, item.avatar);
+      const avatar = makeMobileAvatar(
+        item.title,
+        item.conversation_id,
+        item.channel_id,
+        item.channel_badge,
+        "",
+        item.avatar
+      );
 
       const body = document.createElement("div");
       body.className = "row-body";
@@ -1196,6 +1449,11 @@
     box.textContent = "";
 
     if (!conv) {
+      const hdrAv = $("chatHeaderAvatar");
+      if (hdrAv) {
+        hdrAv.style.display = "none";
+        hdrAv.replaceChildren();
+      }
       $("chatTitle").textContent = "Select a conversation";
       $("chatSub").textContent = "Swipe from left edge to return";
       $("chatMsgCount").textContent = "0 msgs";
@@ -1208,6 +1466,20 @@
       return;
     }
 
+    const hdrAv = $("chatHeaderAvatar");
+    if (hdrAv) {
+      hdrAv.style.display = "block";
+      hdrAv.replaceChildren(
+        makeMobileAvatar(
+          conv.title,
+          conv.conversation_id,
+          conv.channel_id,
+          conv.channel_badge,
+          "hdr",
+          conv.avatar
+        )
+      );
+    }
     $("chatTitle").textContent = conv.title;
     const chatSubEl = $("chatSub");
     chatSubEl.textContent = "";
@@ -1425,6 +1697,49 @@
   }
   $("themeToggle").addEventListener("click", toggleTheme);
   $("railThemeToggle").addEventListener("click", toggleTheme);
+
+  async function onE2eePillClick() {
+    const state =
+      currentSnapshot &&
+      currentSnapshot.connection_state &&
+      currentSnapshot.connection_state.state;
+    if (state === "reconnecting") {
+      try {
+        await B.transportReconnect();
+        toast("端到端加密已恢复");
+        await refresh();
+      } catch (err) {
+        toast(err.message || "重连失败");
+      }
+      return;
+    }
+    activateTab("security");
+  }
+  if ($("e2eeStatusPill")) $("e2eeStatusPill").addEventListener("click", onE2eePillClick);
+  if ($("desktopE2eePill")) $("desktopE2eePill").addEventListener("click", onE2eePillClick);
+
+  // Periodic E2EE heartbeat & auto-reconnect tick for live native shells.
+  setInterval(async () => {
+    if (!currentSnapshot || !currentSnapshot.connection_state) return;
+    const st = currentSnapshot.connection_state.state;
+    if (st !== "connected" && st !== "reconnecting") return;
+    if (B.detectRuntime() === "preview-ram") return;
+    try {
+      const res = await B.transportHeartbeat(true);
+      if (res && res.connection_state) {
+        currentSnapshot.connection_state = res.connection_state;
+        updateE2eeStatusUI(currentSnapshot);
+      }
+    } catch (_) {
+      try {
+        const status = await B.transportStatus();
+        if (status && status.connection_state) {
+          currentSnapshot.connection_state = status.connection_state;
+          updateE2eeStatusUI(currentSnapshot);
+        }
+      } catch (_) {}
+    }
+  }, 15000);
 
   document.querySelectorAll("#filterPills .pill").forEach((pill) => {
     pill.addEventListener("click", () => {

@@ -2,10 +2,11 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use emo_mobile_core::{
     CryptoError, EncryptedFrame, EncryptedSession, FrameDirection, IncomingApprovalInput,
-    IncomingMessageInput, MessageDirection, MobileEngine, PairingError, RosterFilter, RosterSource,
-    SessionRole, StateLimits, X25519Keypair, canonical_channel_badge, compute_key_fingerprint,
-    emo_mobile_dispatch_json, emo_mobile_free_string, emo_mobile_version, format_pairing_uri,
-    parse_pairing_uri, read_metadata_only_file, sha256_hex, write_metadata_only_file,
+    IncomingMessageInput, MOBILE_TRANSPORT_AAD, MessageDirection, MobileEngine, PairingError,
+    RosterFilter, RosterSource, SessionRole, StateLimits, X25519Keypair, canonical_channel_badge,
+    compute_key_fingerprint, decode_public_key, emo_mobile_dispatch_json, emo_mobile_free_string,
+    emo_mobile_version, encode_avatar_data_uri, format_pairing_uri, parse_pairing_uri,
+    read_metadata_only_file, sha256_hex, write_metadata_only_file,
 };
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString};
@@ -350,6 +351,9 @@ fn roster_auto_surface_wecom_wechat_separation_and_bounded_caps() {
         actor_id: None,
         ai_takeover: Some(false),
         auto_surface: Some(false),
+        conversation_avatar: None,
+        owner_name: None,
+        owner_avatar: None,
     });
     assert_eq!(
         engine.state().filter_roster(&RosterFilter::default()).len(),
@@ -370,6 +374,9 @@ fn roster_auto_surface_wecom_wechat_separation_and_bounded_caps() {
         actor_id: Some("codex".into()),
         ai_takeover: Some(true),
         auto_surface: None,
+        conversation_avatar: None,
+        owner_name: None,
+        owner_avatar: None,
     });
 
     // Personal WeChat manual conversation remains distinct from WeCom.
@@ -386,6 +393,9 @@ fn roster_auto_surface_wecom_wechat_separation_and_bounded_caps() {
         actor_id: None,
         ai_takeover: Some(false),
         auto_surface: Some(true),
+        conversation_avatar: None,
+        owner_name: None,
+        owner_avatar: None,
     });
 
     let wecom_only = call_engine(
@@ -439,6 +449,9 @@ fn roster_auto_surface_wecom_wechat_separation_and_bounded_caps() {
             actor_id: Some("codex".into()),
             ai_takeover: Some(true),
             auto_surface: None,
+            conversation_avatar: None,
+            owner_name: None,
+            owner_avatar: None,
         });
     }
     let snap = engine.state().snapshot(Some("conv-wecom"));
@@ -626,6 +639,9 @@ fn zero_disk_body_and_memory_wipe_verification() {
         actor_id: Some("claude-code".into()),
         ai_takeover: Some(true),
         auto_surface: Some(true),
+        conversation_avatar: None,
+        owner_name: None,
+        owner_avatar: None,
     });
     engine.state_mut().push_approval(IncomingApprovalInput {
         approval_id: "appr-audit".into(),
@@ -685,4 +701,263 @@ fn zero_disk_body_and_memory_wipe_verification() {
     assert_eq!(snap["result"]["stats"]["live_message_count"], 0);
     assert_eq!(snap["result"]["stats"]["total_approval_count"], 0);
     assert_eq!(snap["result"]["stats"]["disk_body_bytes"], 0);
+    assert_eq!(snap["result"]["stats"]["disk_avatar_bytes"], 0);
+}
+
+#[test]
+fn real_avatars_and_group_owner_zero_disk_parity() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let meta_path = dir.path().join("paired_meta.json");
+
+    let avatar_png = encode_avatar_data_uri(
+        "image/png",
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 42, 43, 44],
+    )
+    .expect("valid png data uri");
+    let owner_svg = encode_avatar_data_uri(
+        "image/svg+xml",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#10b981"/></svg>"##,
+    )
+    .expect("valid svg data uri");
+
+    let mut engine = MobileEngine::default();
+    let desktop_kp = X25519Keypair::generate();
+    let uri = format_pairing_uri(
+        "tcp://127.0.0.1:8787",
+        &desktop_kp.public_bytes(),
+        "AVATAR-TEST-77",
+        None,
+        Some("desk-av"),
+        None,
+    )
+    .unwrap();
+    let hs = call_engine(&mut engine, "handshake_init", json!({ "uri": uri }));
+    assert_eq!(hs["ok"], true);
+
+    let sync_res = call_engine(
+        &mut engine,
+        "sync_apply",
+        json!({
+            "roster": [
+                {
+                    "conversation_id": "conv-feishu-grp",
+                    "title": "Architecture Guild",
+                    "channel_id": "feishu",
+                    "channel_badge": "飞书",
+                    "source": "ai_takeover",
+                    "ai_takeover": true,
+                    "active_actor_id": "claude-code",
+                    "auto_surfaced": true,
+                    "unread_count": 2,
+                    "pending_approvals": 0,
+                    "last_activity_ms": 1_750_000_500_000u64,
+                    "last_preview": "Avatar parity check",
+                    "avatar": avatar_png,
+                    "owner_name": "Zhanping",
+                    "owner_avatar": owner_svg
+                }
+            ],
+            "contacts": [
+                {
+                    "contact_id": "u-alice",
+                    "channel_id": "wechat",
+                    "display_name": "Alice",
+                    "avatar": avatar_png,
+                    "owner_name": "OwnerA",
+                    "owner_avatar": owner_svg
+                },
+                {
+                    "contact_id": "u-untrusted",
+                    "channel_id": "wecom",
+                    "display_name": "Untrusted",
+                    "avatar": "https://tracker.evil.example/pixel.png",
+                    "owner_avatar": "file:///etc/passwd"
+                }
+            ]
+        }),
+    );
+    assert_eq!(sync_res["ok"], true);
+    assert_eq!(sync_res["result"]["applied_roster"], 1);
+    assert_eq!(sync_res["result"]["applied_contacts"], 2);
+
+    let snap = call_engine(&mut engine, "state_snapshot", json!({}));
+    assert_eq!(snap["ok"], true);
+    assert_eq!(snap["result"]["stats"]["disk_avatar_bytes"], 0);
+    assert_eq!(snap["result"]["stats"]["contact_count"], 2);
+    assert_eq!(snap["result"]["roster"][0]["avatar"], avatar_png);
+    assert_eq!(snap["result"]["roster"][0]["owner_name"], "Zhanping");
+    assert_eq!(snap["result"]["roster"][0]["owner_avatar"], owner_svg);
+
+    let contacts = snap["result"]["contacts"].as_array().unwrap();
+    let alice = contacts
+        .iter()
+        .find(|c| c["contact_id"] == "u-alice")
+        .unwrap();
+    assert_eq!(alice["avatar"], avatar_png);
+    assert_eq!(alice["owner_avatar"], owner_svg);
+    assert_eq!(alice["channel_badge"], "微信");
+
+    let untrusted = contacts
+        .iter()
+        .find(|c| c["contact_id"] == "u-untrusted")
+        .unwrap();
+    assert!(untrusted.get("avatar").is_none());
+    assert!(untrusted.get("owner_avatar").is_none());
+
+    // Metadata persistence must never write avatar or owner_avatar payloads to disk.
+    let meta = engine.metadata().unwrap().clone();
+    write_metadata_only_file(&meta_path, &meta).unwrap();
+    let on_disk = std::fs::read_to_string(&meta_path).unwrap();
+    assert!(!on_disk.contains(&avatar_png));
+    assert!(!on_disk.contains(&owner_svg));
+    assert!(!on_disk.contains("data:image/"));
+
+    // clear_memory wipes avatars & contacts completely.
+    let cleared = call_engine(&mut engine, "clear_memory", json!({}));
+    assert_eq!(cleared["ok"], true);
+    assert_eq!(cleared["result"]["disk_avatar_bytes"], 0);
+    let after = call_engine(&mut engine, "state_snapshot", json!({}));
+    assert_eq!(after["result"]["roster"].as_array().unwrap().len(), 0);
+    assert_eq!(after["result"]["contacts"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn bridge_e2ee_auto_reconnect_and_heartbeat_lifecycle() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn read_frame(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).ok()?;
+        let len = u32::from_be_bytes(len_buf) as usize;
+        let mut buf = vec![0u8; len];
+        stream.read_exact(&mut buf).ok()?;
+        Some(buf)
+    }
+
+    fn write_frame(stream: &mut std::net::TcpStream, payload: &[u8]) {
+        let len = (payload.len() as u32).to_be_bytes();
+        stream.write_all(&len).unwrap();
+        stream.write_all(payload).unwrap();
+        stream.flush().unwrap();
+    }
+
+    let desktop_kp = X25519Keypair::generate();
+    let desktop_pub = desktop_kp.public_bytes();
+    let desktop_fp = compute_key_fingerprint(&desktop_pub);
+    let code = "BRIDGE-RECON-9911";
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let endpoint = format!("tcp://127.0.0.1:{port}");
+
+    let server = thread::spawn(move || {
+        for idx in 0..2 {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let hello_raw = read_frame(&mut sock).expect("client_hello");
+            let hello: Value = serde_json::from_slice(&hello_raw).unwrap();
+            let mob_pub =
+                decode_public_key(hello["mobile_public_key_b64"].as_str().unwrap()).unwrap();
+            let mut srv_sess =
+                EncryptedSession::derive(&desktop_kp, mob_pub, code, SessionRole::Desktop).unwrap();
+            let confirm_pt = serde_json::to_vec(&json!({
+                "ok": true,
+                "session_id": srv_sess.session_id(),
+            }))
+            .unwrap();
+            let confirm_frame = srv_sess.encrypt(&confirm_pt, MOBILE_TRANSPORT_AAD).unwrap();
+            let server_hello = serde_json::to_vec(&json!({
+                "type": "server_hello",
+                "version": 1,
+                "ok": true,
+                "session_id": srv_sess.session_id(),
+                "desktop_key_fingerprint": desktop_fp,
+                "confirm_frame": confirm_frame,
+            }))
+            .unwrap();
+            write_frame(&mut sock, &server_hello);
+
+            if idx == 0 {
+                // Respond to initial heartbeat, then drop on next RPC to force auto-reconnect.
+                let raw = read_frame(&mut sock).expect("hb req");
+                let frame: EncryptedFrame = serde_json::from_slice(&raw).unwrap();
+                let pt = srv_sess.decrypt(&frame, MOBILE_TRANSPORT_AAD).unwrap();
+                let req: Value = serde_json::from_slice(&pt).unwrap();
+                let resp_pt = serde_json::to_vec(&json!({
+                    "id": req["id"],
+                    "ok": true,
+                    "result": { "running": true, "phase": "initial" }
+                }))
+                .unwrap();
+                let resp_frame = srv_sess.encrypt(&resp_pt, MOBILE_TRANSPORT_AAD).unwrap();
+                write_frame(&mut sock, &serde_json::to_vec(&resp_frame).unwrap());
+
+                let _ = read_frame(&mut sock);
+                drop(sock);
+            } else {
+                // Serve retried call after automatic X25519 re-handshake.
+                let raw = read_frame(&mut sock).expect("retried req");
+                let frame: EncryptedFrame = serde_json::from_slice(&raw).unwrap();
+                let pt = srv_sess.decrypt(&frame, MOBILE_TRANSPORT_AAD).unwrap();
+                let req: Value = serde_json::from_slice(&pt).unwrap();
+                let resp_pt = serde_json::to_vec(&json!({
+                    "id": req["id"],
+                    "ok": true,
+                    "result": { "ok": true, "phase": "resumed" }
+                }))
+                .unwrap();
+                let resp_frame = srv_sess.encrypt(&resp_pt, MOBILE_TRANSPORT_AAD).unwrap();
+                write_frame(&mut sock, &serde_json::to_vec(&resp_frame).unwrap());
+            }
+        }
+    });
+
+    let uri =
+        format_pairing_uri(&endpoint, &desktop_pub, code, None, Some("desk-1"), None).unwrap();
+    let mut engine = MobileEngine::default();
+
+    let conn = call_engine(
+        &mut engine,
+        "transport_connect",
+        json!({ "uri": uri, "now_ms": 10_000u64 }),
+    );
+    assert_eq!(conn["ok"], true);
+    assert_eq!(conn["result"]["connection_state"]["state"], "connected");
+    let sess1 = conn["result"]["session_id"].as_str().unwrap().to_string();
+
+    let hb = call_engine(
+        &mut engine,
+        "transport_heartbeat",
+        json!({ "now_ms": 15_000u64, "auto_reconnect": true }),
+    );
+    assert_eq!(hb["ok"], true);
+    assert_eq!(hb["result"]["alive"], true);
+    assert_eq!(hb["result"]["status"]["phase"], "initial");
+
+    // Next call hits abrupt socket close -> transparent re-handshake with brand-new session_id.
+    let resumed = call_engine(
+        &mut engine,
+        "transport_call",
+        json!({ "method": "status", "params": {}, "now_ms": 20_000u64, "auto_reconnect": true }),
+    );
+    assert_eq!(resumed["ok"], true);
+    assert_eq!(resumed["result"]["phase"], "resumed");
+
+    let status = call_engine(&mut engine, "transport_status", json!({}));
+    assert_eq!(status["ok"], true);
+    assert_eq!(status["result"]["connection_state"]["state"], "connected");
+    assert_eq!(status["result"]["connection_state"]["reconnect_count"], 1);
+    let sess2 = status["result"]["session_id"].as_str().unwrap().to_string();
+    assert_ne!(sess1, sess2);
+
+    let snap = call_engine(&mut engine, "state_snapshot", json!({}));
+    assert_eq!(snap["result"]["paired"], true);
+    assert_eq!(snap["result"]["connection_state"]["state"], "connected");
+
+    let disc = call_engine(&mut engine, "transport_disconnect", json!({}));
+    assert_eq!(disc["ok"], true);
+    assert_eq!(disc["result"]["connection_state"]["state"], "disconnected");
+
+    server.join().expect("mock server joined");
 }
