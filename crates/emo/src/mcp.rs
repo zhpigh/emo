@@ -403,6 +403,14 @@ async fn dispatch_tool(
         "list_responder_rules" => IpcCommand::ResponderList {
             channel: opt_str(&args, "channel"),
         },
+        "list_responder_events" => IpcCommand::ResponderEvents {
+            channel: opt_str(&args, "channel"),
+            conversation_id: opt_str(&args, "conversation_id"),
+            limit: args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize),
+        },
         _ => {
             return Err(("unknown_tool".into(), format!("unknown tool: {name}")));
         }
@@ -781,6 +789,19 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "channel": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_responder_events",
+            "description": "List recent metadata-only inbound cascading responder routing events and active anti-loop circuit breakers (zero message bodies).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel": { "type": "string" },
+                    "conversation_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
                 },
                 "additionalProperties": false
             }

@@ -20,7 +20,7 @@ use crate::qr::{RenderedQr, render_qr};
 use crate::secrets::{inspect_plugin_secrets, load_plugin_secrets, set_plugin_secrets};
 use crate::{DaemonError, EmoHome};
 
-pub type InboundCallback = Arc<dyn Fn(Envelope, String) + Send + Sync>;
+pub type InboundCallback = Arc<dyn Fn(Envelope, String, String) + Send + Sync>;
 type PendingSendsMap = Arc<Mutex<HashMap<String, oneshot::Sender<Result<SentOutcome, String>>>>>;
 type PendingConversationsMap =
     Arc<Mutex<HashMap<String, oneshot::Sender<Result<Vec<PluginConversation>, String>>>>>;
@@ -138,7 +138,7 @@ impl PluginHost {
     /// Creates a lightweight standalone host (no inbound callback) suitable for
     /// offline `emo connect <plugin-id>` when no resident daemon is running.
     pub fn standalone_auth(home: EmoHome) -> Self {
-        Self::new(home, Arc::new(|_, _| {}))
+        Self::new(home, Arc::new(|_, _, _| {}))
     }
 
     pub async fn reload(&self) -> Result<(), DaemonError> {
@@ -352,6 +352,7 @@ impl PluginHost {
         let status_reader = Arc::clone(&status);
         let inbound_cb = Arc::clone(&self.inbound_cb);
         let expected_channel = installed.manifest.channel_id.clone();
+        let channel_display_name = installed.manifest.display_name.clone();
 
         tokio::spawn(async move {
             loop {
@@ -370,7 +371,7 @@ impl PluginHost {
                                 st.connected = true;
                                 st.last_error = None;
                             }
-                            (inbound_cb)(envelope, text);
+                            (inbound_cb)(envelope, text, channel_display_name.clone());
                         }
                         PluginToHost::SendResult {
                             request_id,

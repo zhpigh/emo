@@ -283,6 +283,16 @@ async fn handle_http(
                 .await
                 .map(|v| v["effective"].clone())
                 .unwrap_or_else(|_| json!({}));
+            let responder_events_resp = client
+                .call(IpcCommand::ResponderEvents {
+                    channel: None,
+                    conversation_id: None,
+                    limit: Some(40),
+                })
+                .await
+                .unwrap_or_else(|_| json!({ "events": [], "active_breakers": [] }));
+            let responder_events = responder_events_resp["events"].clone();
+            let responder_circuit_breakers = responder_events_resp["active_breakers"].clone();
             let rsi = crate::rsi::collect_live_rsi_health(home, &daemon);
             #[cfg(target_os = "macos")]
             let mut daemon = daemon;
@@ -306,7 +316,9 @@ async fn handle_http(
                 "actors": actors,
                 "roster": roster,
                 "responder_rules": responder_rules,
-                "responder_global": responder_global
+                "responder_global": responder_global,
+                "responder_events": responder_events,
+                "responder_circuit_breakers": responder_circuit_breakers
             });
             #[cfg(target_os = "macos")]
             let mut state_payload = state_payload;
@@ -1401,6 +1413,18 @@ async fn handle_http(
             )
             .await
         }
+        ("POST", p)
+            if p.starts_with("/api/goals/") && (p.ends_with("/run") || p.ends_with("/advance")) =>
+        {
+            let suffix = if p.ends_with("/advance") {
+                "/advance"
+            } else {
+                "/run"
+            };
+            let goal_id =
+                decode_segment(p.trim_start_matches("/api/goals/").trim_end_matches(suffix));
+            forward_ipc(&mut write_half, client, IpcCommand::RunGoal { goal_id }).await
+        }
         ("POST", p) if p.starts_with("/api/goals/") && p.ends_with("/cancel") => {
             let goal_id = decode_segment(
                 p.trim_start_matches("/api/goals/")
@@ -1451,6 +1475,30 @@ async fn handle_http(
                 &mut write_half,
                 client,
                 IpcCommand::ResponderList { channel },
+            )
+            .await
+        }
+        ("GET", "/api/responder/events") => {
+            let channel = query_params
+                .get("channel")
+                .cloned()
+                .filter(|s| !s.is_empty());
+            let conversation_id = query_params
+                .get("conversation_id")
+                .or_else(|| query_params.get("conversation"))
+                .cloned()
+                .filter(|s| !s.is_empty());
+            let limit = query_params
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok());
+            forward_ipc(
+                &mut write_half,
+                client,
+                IpcCommand::ResponderEvents {
+                    channel,
+                    conversation_id,
+                    limit,
+                },
             )
             .await
         }
