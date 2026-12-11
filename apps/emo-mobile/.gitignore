@@ -10,3 +10,8 @@ harmonyos/entry/libs/
 harmonyos/entry/oh_modules/
 harmonyos/entry/src/main/cpp/include/
 harmonyos/entry/src/main/resources/rawfile/shared-ui/
+
+# Generated native iOS XCFramework and Xcode build outputs
+ios/Frameworks/
+ios/build/
+ios/DerivedData/
