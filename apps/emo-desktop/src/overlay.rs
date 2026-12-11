@@ -409,6 +409,12 @@ pub fn spawn_overlay<T>(
         builder.with_skip_taskbar(true).with_drag_and_drop(false)
     };
 
+    #[cfg(target_os = "linux")]
+    let builder = {
+        use tao::platform::unix::WindowBuilderExtUnix;
+        builder.with_skip_taskbar(true)
+    };
+
     let window = builder
         .build(target)
         .map_err(|e| format!("failed to create flash overlay window: {e}"))?;

@@ -35,10 +35,30 @@
   }
 
   // Strictly RAM-only preview state when opened directly in a browser without native shell.
+  // Sample avatars are tiny inline SVG data URIs (<= 32 KiB, strictly in RAM, never persisted).
+  const PREVIEW_AVATAR_RELEASE =
+    "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSIjMjU2M2ViIi8+PGNpcmNsZSBjeD0iMzIiIGN5PSIyNCIgcj0iMTEiIGZpbGw9IiNmZmYiLz48cGF0aCBkPSJNMTQgNTZjMy0xMSAzMy0xMSAzNiAwIiBmaWxsPSIjZmZmIi8+PC9zdmc+";
+  const PREVIEW_AVATAR_OWNER =
+    "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiBmaWxsPSIjMTBiOTgxIi8+PGNpcmNsZSBjeD0iMTYiIGN5PSIxMyIgcj0iNSIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik03IDI4YzItNiAxNi02IDE4IDAiIGZpbGw9IiNmZmYiLz48L3N2Zz4=";
+  const PREVIEW_AVATAR_OPS =
+    "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSIjMTExNDE3Ii8+PHBhdGggZD0iTTE4IDQ2TDI2IDIwaDEybDggMjZoLTdsLTItN2gtMTBsLTIgN3oiIGZpbGw9IiMxMGI5ODEiLz48L3N2Zz4=";
+
   const previewState = {
     paired: false,
     session_id: null,
+    connection_state: { state: "disconnected" },
     metadata: null,
+    contacts: [
+      {
+        contact_id: "u_alice",
+        channel_id: "feishu",
+        channel_badge: "飞书",
+        display_name: "Alice",
+        avatar: PREVIEW_AVATAR_OWNER,
+        owner_name: "Alice",
+        owner_avatar: PREVIEW_AVATAR_OWNER,
+      },
+    ],
     roster: [
       {
         conversation_id: "conv-feishu-release",
@@ -53,6 +73,9 @@
         pending_approvals: 1,
         last_activity_ms: Date.now() - 45000,
         last_preview: "Staged hotfix rollout confirmation awaiting your approval.",
+        avatar: PREVIEW_AVATAR_RELEASE,
+        owner_name: "Alice",
+        owner_avatar: PREVIEW_AVATAR_OWNER,
       },
       {
         conversation_id: "conv-wecom-ops",
@@ -67,6 +90,9 @@
         pending_approvals: 0,
         last_activity_ms: Date.now() - 180000,
         last_preview: "Canary metrics green across all regions.",
+        avatar: PREVIEW_AVATAR_OPS,
+        owner_name: "On-call Lead",
+        owner_avatar: null,
       },
       {
         conversation_id: "conv-wechat-personal",
@@ -81,6 +107,9 @@
         pending_approvals: 0,
         last_activity_ms: Date.now() - 600000,
         last_preview: "Mobile touch layout looks super clean.",
+        avatar: null,
+        owner_name: null,
+        owner_avatar: null,
       },
     ],
     messages: {
@@ -176,9 +205,11 @@
         result: {
           paired: previewState.paired,
           session_id: previewState.session_id,
+          connection_state: previewState.connection_state,
           metadata: previewState.metadata,
           stats: {
             roster_count: previewState.roster.length,
+            contact_count: previewState.contacts.length,
             live_message_count: totalMsgs,
             pending_approval_count: pending,
             total_approval_count: previewState.approvals.length,
@@ -189,8 +220,10 @@
               max_approvals: 128,
             },
             disk_body_bytes: 0,
+            disk_avatar_bytes: 0,
           },
           roster: previewState.roster,
+          contacts: previewState.contacts,
           messages: msgs,
           approvals: previewState.approvals,
         },
@@ -302,6 +335,12 @@
     if (method === "handshake_init") {
       previewState.paired = true;
       previewState.session_id = "preview-session-ram";
+      previewState.connection_state = {
+        state: "connected",
+        session_id: previewState.session_id,
+        last_heartbeat_ms: Date.now(),
+        reconnect_count: 0,
+      };
       previewState.metadata = {
         schema_version: 1,
         device_key_id: "preview-ram-device",
@@ -314,6 +353,7 @@
         id,
         result: {
           session_id: previewState.session_id,
+          connection_state: previewState.connection_state,
           desktop_key_fingerprint: "preview-only-fp",
           device_key_id: "preview-ram-device",
           endpoint: previewState.metadata.desktop_endpoint,
@@ -321,19 +361,91 @@
         },
       };
     }
+    if (method === "transport_status") {
+      return {
+        ok: true,
+        id,
+        result: {
+          paired: previewState.paired,
+          connected: previewState.connection_state.state === "connected",
+          session_id: previewState.session_id,
+          connection_state: previewState.connection_state,
+        },
+      };
+    }
+    if (method === "transport_heartbeat") {
+      if (previewState.connection_state.state === "connected") {
+        previewState.connection_state.last_heartbeat_ms = Date.now();
+        return {
+          ok: true,
+          id,
+          result: {
+            alive: true,
+            session_id: previewState.session_id,
+            connection_state: previewState.connection_state,
+          },
+        };
+      }
+      return {
+        ok: false,
+        id,
+        error: { code: "not_connected", message: "Not connected in preview" },
+      };
+    }
+    if (method === "transport_reconnect") {
+      previewState.paired = true;
+      previewState.session_id = "preview-session-resumed";
+      previewState.connection_state = {
+        state: "connected",
+        session_id: previewState.session_id,
+        last_heartbeat_ms: Date.now(),
+        reconnect_count:
+          ((previewState.connection_state &&
+            previewState.connection_state.reconnect_count) ||
+            0) + 1,
+      };
+      return {
+        ok: true,
+        id,
+        result: {
+          connected: true,
+          session_id: previewState.session_id,
+          connection_state: previewState.connection_state,
+        },
+      };
+    }
+    if (method === "transport_disconnect") {
+      previewState.connection_state = { state: "disconnected" };
+      return {
+        ok: true,
+        id,
+        result: {
+          connected: false,
+          disconnected: true,
+          connection_state: previewState.connection_state,
+        },
+      };
+    }
     if (method === "clear_memory") {
       previewState.roster = [];
+      previewState.contacts = [];
       previewState.messages = {};
       previewState.approvals = [];
       previewState.paired = false;
       previewState.session_id = null;
+      previewState.connection_state = { state: "disconnected" };
       if (!params.keep_pairing_metadata) {
         previewState.metadata = null;
       }
       return {
         ok: true,
         id,
-        result: { cleared: true, disk_body_bytes: 0 },
+        result: {
+          cleared: true,
+          disk_body_bytes: 0,
+          disk_avatar_bytes: 0,
+          connection_state: previewState.connection_state,
+        },
       };
     }
     return {
@@ -411,5 +523,15 @@
       }),
     syncApply: (batch) => call("sync_apply", batch),
     exportMetadata: () => call("export_metadata", {}),
+    transportConnect: (params) => call("transport_connect", params || {}),
+    transportStatus: () => call("transport_status", {}),
+    transportHeartbeat: (autoReconnect) =>
+      call("transport_heartbeat", {
+        now_ms: Date.now(),
+        auto_reconnect: autoReconnect !== false,
+      }),
+    transportReconnect: (params) =>
+      call("transport_reconnect", Object.assign({ now_ms: Date.now() }, params || {})),
+    transportDisconnect: () => call("transport_disconnect", {}),
   };
 })(window);

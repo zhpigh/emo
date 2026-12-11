@@ -8,10 +8,10 @@ use crate::pairing::{
     encode_key_b64, parse_pairing_uri,
 };
 use crate::state::{
-    ApprovalDecision, ClientState, IncomingApprovalInput, IncomingMessageInput, RosterEntry,
-    RosterFilter, StateLimits,
+    ApprovalDecision, ClientState, IncomingApprovalInput, IncomingMessageInput, MobileContact,
+    RosterEntry, RosterFilter, StateLimits,
 };
-use crate::transport::{MobileTransportClient, TransportError};
+use crate::transport::{ResilientMobileTransport, TransportConnectionState, TransportError};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,8 @@ struct SyncBatchParams {
     #[serde(default)]
     roster: Vec<RosterEntry>,
     #[serde(default)]
+    contacts: Vec<MobileContact>,
+    #[serde(default)]
     messages: Vec<IncomingMessageInput>,
     #[serde(default)]
     approvals: Vec<IncomingApprovalInput>,
@@ -165,14 +167,40 @@ struct TransportCallParams {
     method: String,
     #[serde(default)]
     params: Value,
+    #[serde(default = "default_true")]
+    auto_reconnect: bool,
+    #[serde(default)]
+    now_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct TransportHeartbeatParams {
+    #[serde(default)]
+    now_ms: Option<u64>,
+    #[serde(default = "default_true")]
+    auto_reconnect: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct TransportReconnectParams {
+    #[serde(default)]
+    uri: Option<String>,
+    #[serde(default)]
+    device_key_id: Option<String>,
+    #[serde(default)]
+    now_ms: Option<u64>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Stateful in-memory mobile engine holding bounded RAM state, active E2EE session,
-/// optional live desktop E2EE transport connection, and strictly non-secret pairing metadata.
+/// optional live auto-reconnecting desktop E2EE transport, and strictly non-secret pairing metadata.
 pub struct MobileEngine {
     state: ClientState,
     session: Option<EncryptedSession>,
-    live_transport: Option<MobileTransportClient>,
+    live_transport: ResilientMobileTransport,
     last_parsed_pairing: Option<PairingPayload>,
     metadata: Option<PersistedDeviceMetadata>,
     mobile_public_key_b64: Option<String>,
@@ -189,7 +217,7 @@ impl MobileEngine {
         Self {
             state: ClientState::new(limits),
             session: None,
-            live_transport: None,
+            live_transport: ResilientMobileTransport::default(),
             last_parsed_pairing: None,
             metadata: None,
             mobile_public_key_b64: None,
@@ -209,11 +237,28 @@ impl MobileEngine {
     }
 
     pub fn has_active_session(&self) -> bool {
-        self.session.is_some() || self.live_transport.is_some()
+        self.session.is_some() || self.live_transport.is_connected()
     }
 
     pub fn is_transport_connected(&self) -> bool {
-        self.live_transport.is_some()
+        self.live_transport.is_connected()
+    }
+
+    pub fn connection_state(&self) -> TransportConnectionState {
+        match self.live_transport.state() {
+            TransportConnectionState::Disconnected => {
+                if let Some(ref sess) = self.session {
+                    TransportConnectionState::Connected {
+                        session_id: sess.session_id().to_string(),
+                        last_heartbeat_ms: self.metadata.as_ref().map_or(0, |m| m.paired_at_ms),
+                        reconnect_count: 0,
+                    }
+                } else {
+                    TransportConnectionState::Disconnected
+                }
+            }
+            other => other.clone(),
+        }
     }
 
     /// Unified single JSON-RPC command dispatcher.
@@ -243,6 +288,9 @@ impl MobileEngine {
             "export_metadata" => self.cmd_export_metadata(id),
             "transport_connect" => self.cmd_transport_connect(id, parsed.params),
             "transport_call" => self.cmd_transport_call(id, parsed.params),
+            "transport_status" => self.cmd_transport_status(id),
+            "transport_heartbeat" => self.cmd_transport_heartbeat(id, parsed.params),
+            "transport_reconnect" => self.cmd_transport_reconnect(id, parsed.params),
             "transport_disconnect" => self.cmd_transport_disconnect(id),
             other => BridgeResponse::err(
                 id,
@@ -519,15 +567,21 @@ impl MobileEngine {
     fn cmd_state_snapshot(&self, id: Option<Value>, params: Value) -> BridgeResponse {
         let p: StateSnapshotParams = serde_json::from_value(params).unwrap_or_default();
         let snap = self.state.snapshot(p.conversation_id.as_deref());
+        let active_session_id = self
+            .live_transport
+            .session_id()
+            .or_else(|| self.session.as_ref().map(EncryptedSession::session_id));
         BridgeResponse::ok(
             id,
             json!({
-                "paired": self.session.is_some(),
-                "session_id": self.session.as_ref().map(EncryptedSession::session_id),
+                "paired": self.has_active_session(),
+                "session_id": active_session_id,
+                "connection_state": self.connection_state(),
                 "mobile_public_key_b64": self.mobile_public_key_b64,
                 "metadata": self.metadata,
                 "stats": snap.stats,
                 "roster": snap.roster,
+                "contacts": snap.contacts,
                 "messages": snap.messages,
                 "approvals": snap.approvals,
             }),
@@ -622,11 +676,10 @@ impl MobileEngine {
     fn cmd_clear_memory(&mut self, id: Option<Value>, params: Value) -> BridgeResponse {
         let p: ClearMemoryParams = serde_json::from_value(params).unwrap_or_default();
         self.state.clear_memory();
-        // Dropping `EncryptedSession`, `MobileTransportClient`, and `PairingPayload` invokes `ZeroizeOnDrop`.
+        // Dropping `EncryptedSession`, `ResilientMobileTransport` credentials, and `PairingPayload`
+        // invokes `ZeroizeOnDrop`.
         self.session = None;
-        if let Some(client) = self.live_transport.take() {
-            client.disconnect();
-        }
+        self.live_transport.disconnect();
         self.last_parsed_pairing = None;
         if !p.keep_pairing_metadata {
             self.metadata = None;
@@ -638,6 +691,8 @@ impl MobileEngine {
                 "cleared": true,
                 "kept_pairing_metadata": p.keep_pairing_metadata,
                 "disk_body_bytes": 0,
+                "disk_avatar_bytes": 0,
+                "connection_state": self.connection_state(),
             }),
         )
     }
@@ -653,11 +708,12 @@ impl MobileEngine {
                 );
             }
         };
-        let (r, m, a) = self.apply_sync_batch(batch);
+        let (r, c, m, a) = self.apply_sync_batch(batch);
         BridgeResponse::ok(
             id,
             json!({
                 "applied_roster": r,
+                "applied_contacts": c,
                 "applied_messages": m,
                 "applied_approvals": a,
             }),
@@ -670,6 +726,7 @@ impl MobileEngine {
             json!({
                 "metadata": self.metadata,
                 "disk_body_bytes": 0,
+                "disk_avatar_bytes": 0,
             }),
         )
     }
@@ -701,25 +758,114 @@ impl MobileEngine {
             );
         };
 
-        if let Some(old) = self.live_transport.take() {
-            old.disconnect();
-        }
-        match MobileTransportClient::connect_payload(&payload, p.device_key_id.as_deref()) {
-            Ok(client) => {
-                let meta = client.metadata().clone();
-                let session_id = client.session_id().to_string();
+        match self
+            .live_transport
+            .connect_payload(&payload, p.device_key_id.as_deref(), now_ms)
+        {
+            Ok(session_id) => {
+                let meta = self
+                    .live_transport
+                    .metadata()
+                    .cloned()
+                    .unwrap_or_else(|| payload.to_persisted_metadata("mob-device", now_ms));
                 self.metadata = Some(meta.clone());
-                self.live_transport = Some(client);
                 self.last_parsed_pairing = None;
                 BridgeResponse::ok(
                     id,
                     json!({
                         "connected": true,
                         "session_id": session_id,
+                        "connection_state": self.connection_state(),
                         "desktop_key_fingerprint": meta.desktop_key_fingerprint,
                         "device_key_id": meta.device_key_id,
                         "endpoint": meta.desktop_endpoint,
                         "e2ee_cipher": "X25519+HKDF-SHA256+ChaCha20-Poly1305",
+                    }),
+                )
+            }
+            Err(err) => {
+                let code = transport_error_code(&err);
+                BridgeResponse::err(id, code, err.to_string())
+            }
+        }
+    }
+
+    fn cmd_transport_status(&self, id: Option<Value>) -> BridgeResponse {
+        BridgeResponse::ok(
+            id,
+            json!({
+                "paired": self.has_active_session(),
+                "connected": self.live_transport.is_connected(),
+                "session_id": self
+                    .live_transport
+                    .session_id()
+                    .or_else(|| self.session.as_ref().map(EncryptedSession::session_id)),
+                "connection_state": self.connection_state(),
+                "policy": self.live_transport.policy(),
+            }),
+        )
+    }
+
+    fn cmd_transport_heartbeat(&mut self, id: Option<Value>, params: Value) -> BridgeResponse {
+        let p: TransportHeartbeatParams = match serde_json::from_value(params) {
+            Ok(v) => v,
+            Err(e) => {
+                return BridgeResponse::err(
+                    id,
+                    "invalid_params",
+                    format!("transport_heartbeat params: {e}"),
+                );
+            }
+        };
+        let now_ms = p.now_ms.unwrap_or_else(current_unix_ms);
+        match self.live_transport.heartbeat(now_ms, p.auto_reconnect) {
+            Ok(status_val) => BridgeResponse::ok(
+                id,
+                json!({
+                    "alive": true,
+                    "status": status_val,
+                    "session_id": self.live_transport.session_id(),
+                    "connection_state": self.connection_state(),
+                }),
+            ),
+            Err(err) => {
+                let code = transport_error_code(&err);
+                BridgeResponse::err(id, code, err.to_string())
+            }
+        }
+    }
+
+    fn cmd_transport_reconnect(&mut self, id: Option<Value>, params: Value) -> BridgeResponse {
+        let p: TransportReconnectParams = match serde_json::from_value(params) {
+            Ok(v) => v,
+            Err(e) => {
+                return BridgeResponse::err(
+                    id,
+                    "invalid_params",
+                    format!("transport_reconnect params: {e}"),
+                );
+            }
+        };
+        let now_ms = p.now_ms.unwrap_or_else(current_unix_ms);
+        if let Some(ref uri) = p.uri {
+            let payload = match parse_pairing_uri(uri, Some(now_ms)) {
+                Ok(parsed) => parsed,
+                Err(e) => return BridgeResponse::err(id, "pairing_invalid", e.to_string()),
+            };
+            self.live_transport
+                .update_resume_pairing(&payload, p.device_key_id.as_deref());
+        }
+        match self.live_transport.reconnect_now(now_ms) {
+            Ok(session_id) => {
+                if let Some(meta) = self.live_transport.metadata().cloned() {
+                    self.metadata = Some(meta);
+                }
+                BridgeResponse::ok(
+                    id,
+                    json!({
+                        "connected": true,
+                        "session_id": session_id,
+                        "connection_state": self.connection_state(),
                     }),
                 )
             }
@@ -741,56 +887,42 @@ impl MobileEngine {
                 );
             }
         };
-        let Some(client) = self.live_transport.as_mut() else {
-            return BridgeResponse::err(
-                id,
-                "not_connected",
-                "no live E2EE transport connection; call transport_connect first",
-            );
-        };
-        match client.call(&p.method, p.params) {
+        let now_ms = p.now_ms.unwrap_or_else(current_unix_ms);
+        match self
+            .live_transport
+            .call_with_reconnect(&p.method, p.params, now_ms, p.auto_reconnect)
+        {
             Ok(val) => BridgeResponse::ok(id, val),
             Err(err) => {
-                let drop_conn = matches!(
-                    err,
-                    TransportError::Io(_)
-                        | TransportError::RemoteRejected { .. }
-                        | TransportError::Crypto(_)
-                        | TransportError::Protocol(_)
-                );
                 let code = transport_error_code(&err);
-                let msg = err.to_string();
-                if drop_conn && let Some(c) = self.live_transport.take() {
-                    c.disconnect();
-                }
-                BridgeResponse::err(id, code, msg)
+                BridgeResponse::err(id, code, err.to_string())
             }
         }
     }
 
     fn cmd_transport_disconnect(&mut self, id: Option<Value>) -> BridgeResponse {
-        let was_connected = if let Some(client) = self.live_transport.take() {
-            client.disconnect();
-            true
-        } else {
-            false
-        };
+        let was_connected = self.live_transport.disconnect();
         BridgeResponse::ok(
             id,
             json!({
                 "connected": false,
                 "disconnected": was_connected,
+                "connection_state": self.connection_state(),
             }),
         )
     }
 
-    fn apply_sync_batch(&mut self, batch: SyncBatchParams) -> (usize, usize, usize) {
+    fn apply_sync_batch(&mut self, batch: SyncBatchParams) -> (usize, usize, usize, usize) {
         let r_len = batch.roster.len();
+        let c_len = batch.contacts.len();
         let m_len = batch.messages.len();
         let a_len = batch.approvals.len();
 
         for entry in batch.roster {
             self.state.upsert_roster(entry);
+        }
+        for contact in batch.contacts {
+            self.state.upsert_contact(contact);
         }
         for msg in batch.messages {
             self.state.push_message(msg);
@@ -799,7 +931,7 @@ impl MobileEngine {
             self.state.push_approval(approval);
         }
 
-        (r_len, m_len, a_len)
+        (r_len, c_len, m_len, a_len)
     }
 }
 
@@ -814,6 +946,7 @@ fn transport_error_code(err: &TransportError) -> &'static str {
         TransportError::RemoteRejected { .. } => "remote_rejected",
         TransportError::Rpc { .. } => "rpc_error",
         TransportError::Protocol(_) => "protocol_error",
+        TransportError::NoReconnectCredentials => "no_reconnect_credentials",
     }
 }
 
