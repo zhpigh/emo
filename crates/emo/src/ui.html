@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>emo</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M21.44 0H42.56C60.87 0 64 3.13 64 21.44V42.56C64 60.87 60.87 64 42.56 64H21.44C3.13 64 0 60.87 0 42.56V21.44C0 3.13 3.13 0 21.44 0Z' fill='%23111417'/%3E%3Cpath d='M24.59 14.16L15.17 23.58A11.9 11.9 0 0 0 32 40.42L40.42 32' fill='none' stroke='%23ffffff' stroke-width='6.72' stroke-linecap='round'/%3E%3Cpath d='M39.41 49.84L48.83 40.42A11.9 11.9 0 0 0 32 23.58L23.58 32' fill='none' stroke='%2310b981' stroke-width='6.72' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M21.44 0H42.56C60.87 0 64 3.13 64 21.44V42.56C64 60.87 60.87 64 42.56 64H21.44C3.13 64 0 60.87 0 42.56V21.44C0 3.13 3.13 0 21.44 0Z' fill='%23111417'/%3E%3Cpath d='M26.42 18.57L19.33 25.66A8.96 8.96 0 0 0 32 38.34L38.34 32' fill='none' stroke='%23ffffff' stroke-width='5.12' stroke-linecap='round'/%3E%3Cpath d='M37.58 45.43L44.67 38.34A8.96 8.96 0 0 0 32 25.66L25.66 32' fill='none' stroke='%2310b981' stroke-width='5.12' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
   :root {
     --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
@@ -212,40 +212,47 @@
   }
   ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
 
-  /* 3-Zone Apple macOS Sequoia Shell */
+  /* 3-Zone Apple macOS Sequoia Shell (Sleek 50px Rail) */
   .shell {
     display: grid;
-    grid-template-columns: 56px 312px minmax(0, 1fr);
+    grid-template-columns: 50px 312px minmax(0, 1fr);
     height: 100vh;
     width: 100vw;
     overflow: hidden;
     background: var(--bg-app);
   }
   .shell.with-inspector {
-    grid-template-columns: 56px 312px minmax(0, 1fr) 316px;
+    grid-template-columns: 50px 312px minmax(0, 1fr) 316px;
+  }
+  .shell.view-settings {
+    grid-template-columns: 50px 252px minmax(0, 1fr);
   }
   .shell > * { min-width: 0; }
 
   @media (max-width: 1120px) {
-    .shell.with-inspector { grid-template-columns: 56px 282px minmax(0, 1fr) 292px; }
+    .shell.with-inspector { grid-template-columns: 50px 282px minmax(0, 1fr) 292px; }
   }
   @media (max-width: 860px) {
-    .shell, .shell.with-inspector { grid-template-columns: 56px 264px minmax(0, 1fr); }
+    .shell, .shell.with-inspector { grid-template-columns: 50px 264px minmax(0, 1fr); }
+    .shell.view-settings { grid-template-columns: 50px 236px minmax(0, 1fr); }
     .inspector { position: fixed; right: 0; top: 0; bottom: 0; width: 312px; z-index: 40; box-shadow: var(--shadow-pop); }
   }
 
   /* macOS Native Titlebar & Traffic-Light Breathing Room */
   html.emo-desktop-macos .sb-head {
-    height: 58px;
-    padding-top: 12px !important;
-    padding-bottom: 4px;
+    height: auto;
+    min-height: 40px;
+    padding: 44px 12px 6px 16px !important;
   }
   html.emo-desktop-macos .pane-header {
     height: 52px;
   }
 
-  /* Zone 1: 56px Translucent Icon Rail */
+  /* Zone 1: Sleek 50px Translucent Icon Rail */
   .rail {
+    position: relative;
+    width: 50px;
+    min-width: 50px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -257,6 +264,20 @@
     user-select: none;
     z-index: 10;
   }
+  html.emo-desktop-macos .rail {
+    padding-top: 44px;
+    border-right: none;
+  }
+  html.emo-desktop-macos .rail::after {
+    content: "";
+    position: absolute;
+    top: 38px;
+    right: 0;
+    bottom: 0;
+    width: 0.5px;
+    background: var(--hairline);
+    pointer-events: none;
+  }
   .rail-nav {
     display: flex;
     flex-direction: column;
@@ -267,9 +288,9 @@
   }
   .rail-btn {
     position: relative;
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
     border: none;
     background: transparent;
     color: var(--text-secondary);
@@ -286,18 +307,18 @@
     background: var(--bg-rail-active);
     color: var(--text);
   }
-  .rail-btn svg { width: 20px; height: 20px; stroke-width: 1.65; }
+  .rail-btn svg { width: 18px; height: 18px; stroke-width: 1.5; }
   .rail-badge {
     position: absolute;
-    top: 3px;
-    right: 3px;
-    min-width: 16px;
-    height: 16px;
+    top: 2px;
+    right: 2px;
+    min-width: 15px;
+    height: 15px;
     padding: 0 4px;
     border-radius: 999px;
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 600;
-    line-height: 16px;
+    line-height: 15px;
     text-align: center;
     display: none;
     align-items: center;
@@ -307,6 +328,18 @@
     box-shadow: 0 0 0 1.5px var(--bg-rail);
   }
   .rail-badge.show { display: inline-flex; }
+  .rail-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warn);
+    box-shadow: 0 0 0 1.5px var(--bg-rail);
+    display: none;
+  }
+  .rail-dot.show { display: block; }
   .rail-bottom {
     display: flex;
     flex-direction: column;
@@ -323,6 +356,9 @@
     border-right: 0.5px solid var(--hairline-sidebar);
     min-width: 0;
     overflow: hidden;
+  }
+  .shell.view-settings .sidebar {
+    background: var(--bg-rail);
   }
   .sb-head {
     height: 52px;
@@ -1787,8 +1823,8 @@
     position: fixed;
     right: 20px;
     bottom: 20px;
-    max-width: 360px;
-    padding: 10px 15px;
+    max-width: 420px;
+    padding: 10px 14px;
     border-radius: 11px;
     background: var(--bg-elevated);
     backdrop-filter: saturate(180%) blur(20px);
@@ -1798,9 +1834,174 @@
     font-size: 13px;
     font-weight: 500;
     display: none;
+    align-items: center;
+    gap: 10px;
     z-index: 70;
   }
+  .toast.show { display: inline-flex; }
   .toast.err { color: var(--err); }
+  .toast-msg { flex: 1; min-width: 0; line-height: 1.4; }
+  .toast-act {
+    flex-shrink: 0;
+    border: none;
+    background: var(--accent-soft);
+    color: var(--pill-active-text);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .toast-act:hover { background: var(--accent); color: #ffffff; }
+
+  /* Authentic Apple macOS System Settings Sidebar Nav */
+  .settings-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 10px 16px;
+  }
+  .settings-nav-item {
+    width: 100%;
+    height: 36px;
+    padding: 0 9px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .settings-nav-item:hover { background: var(--bg-row-hover); }
+  .settings-nav-item.active {
+    background: var(--bg-row-active);
+    font-weight: 600;
+  }
+  .settings-nav-ico {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: var(--bg-control-subtle);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .settings-nav-ico svg { width: 14px; height: 14px; stroke-width: 1.7; }
+  .settings-nav-item.active .settings-nav-ico {
+    background: var(--accent);
+    color: #ffffff;
+  }
+  .settings-nav-label {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .settings-nav-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .settings-count-pill {
+    font-size: 11px;
+    font-weight: 560;
+    font-variant-numeric: tabular-nums;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+  }
+  .settings-nav-item.active .settings-count-pill {
+    background: var(--bg-control);
+    color: var(--text);
+  }
+
+  /* Verified Zero-Storage Privacy Hero & Keycaps & Loading Pulse */
+  .privacy-hero {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 16px 18px;
+  }
+  .privacy-badge-ico {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: var(--bg-pill-active);
+    color: var(--pill-active-text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .privacy-badge-ico svg { width: 20px; height: 20px; stroke-width: 1.85; }
+  .kbd-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .kbd-cap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 6px;
+    background: var(--bg-workspace);
+    border: 0.5px solid var(--border-control);
+    box-shadow: 0 1px 0 var(--hairline);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .chat-empty-card {
+    background: var(--bg-surface);
+    border-radius: 14px;
+    box-shadow: var(--shadow-sheet);
+    padding: 18px 22px;
+    max-width: 400px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .pulse-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 18px;
+  }
+  .pulse-dots span {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: 0.35;
+    animation: emoPulseDot 1.1s ease-in-out infinite;
+  }
+  .pulse-dots span:nth-child(2) { animation-delay: 0.18s; }
+  .pulse-dots span:nth-child(3) { animation-delay: 0.36s; }
+  @keyframes emoPulseDot {
+    0%, 80%, 100% { opacity: 0.28; transform: scale(0.85); }
+    40% { opacity: 1; transform: scale(1.1); }
+  }
 
   details.sub-disc { margin-top: 6px; }
   details.sub-disc > summary {
@@ -1830,8 +2031,9 @@
       <button class="rail-btn" data-view="goals" title="Goals &amp; Dispatch · AI 任务">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><line x1="12" y1="3" x2="12" y2="5.5"/><line x1="12" y1="18.5" x2="12" y2="21"/><line x1="3" y1="12" x2="5.5" y2="12"/><line x1="18.5" y1="12" x2="21" y2="12"/></svg>
       </button>
-      <button class="rail-btn" data-view="channels" title="Settings &amp; Channels · 设置与渠道">
+      <button class="rail-btn" data-view="channels" title="Settings · 设置 (⌘,)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span id="dotSettingsPerm" class="rail-dot" title="需要授予 macOS 系统权限"></span>
       </button>
     </nav>
     <div class="rail-bottom">
@@ -1881,28 +2083,68 @@ function resolveInitialTab(raw) {
   return "chats";
 }
 
+function resolveInitialSection(raw) {
+  const v = (raw || "").trim().toLowerCase();
+  if (v === "general" || v === "permissions") return "general";
+  if (v === "channels" || v === "plugins") return "channels";
+  if (v === "ai" || v === "responder") return "ai";
+  if (v === "pairing" || v === "mobile") return "pairing";
+  if (v === "system" || v === "privacy") return "system";
+  return "general";
+}
+
+let themePref = "light"; // light | dark | system
+const systemColorQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+function applyThemePref(pref, persist = false) {
+  themePref = (pref === "dark" || pref === "light" || pref === "system") ? pref : "light";
+  const resolved = themePref === "system"
+    ? (systemColorQuery && systemColorQuery.matches ? "dark" : "light")
+    : themePref;
+  document.documentElement.setAttribute("data-theme", resolved);
+  if (persist) {
+    try { window.localStorage.setItem("emo-ui-theme", themePref); } catch (_) {}
+  }
+}
+
 (function initTheme() {
   const qTheme = (params.get("theme") || "").trim().toLowerCase();
-  let saved = "light";
-  if (qTheme === "dark" || qTheme === "light") {
-    saved = qTheme;
+  let initial = "light";
+  if (qTheme === "dark" || qTheme === "light" || qTheme === "system") {
+    initial = qTheme;
   } else {
     try {
       const v = window.localStorage.getItem("emo-ui-theme");
-      if (v === "dark" || v === "light") saved = v;
+      if (v === "dark" || v === "light" || v === "system") initial = v;
     } catch (_) {}
   }
-  document.documentElement.setAttribute("data-theme", saved);
+  applyThemePref(initial, false);
+  if (systemColorQuery && typeof systemColorQuery.addEventListener === "function") {
+    systemColorQuery.addEventListener("change", () => {
+      if (themePref === "system") {
+        applyThemePref("system", false);
+        updateThemeButton();
+        renderAll();
+      }
+    });
+  }
 })();
 
 let currentView = resolveInitialTab(params.get("tab")); // chats | directory | approvals | goals | channels
+let settingsSection = resolveInitialSection(params.get("section")); // general | channels | ai | pairing | system
 let latestState = null;
-let selectedChat = null;    // { channel_id, conversation_id }
+let desktopPerms = null;    // Authoritative native macOS TCC snapshot from window.__EMO_DESKTOP__
+let permissionActionTaken = false;
+let relaunchBusy = false;
+let selectedChat = null;    // { channel_id, conversation_id, title?, kind? }
 let selectedContact = null; // { channel_id, conversation_id }
+let focusComposerNext = false;
 let historyCache = {};      // key -> MessageView[]
 let loadingChats = new Set();
 let draftCache = {};        // key -> unsent composer text (RAM only)
 let responderDrafts = {};   // "global" | chatKey | contactKey -> unsaved form draft (RAM only)
+let expandedPluginCreds = new Set();
+let expandedPluginActions = new Set();
 let inspectorOpen = params.get("inspector") === "1" || params.get("inspector") === "true";
 let searchText = "";
 let rosterFilter = { mode: "all", channel: "", groupTag: "" }; // mode: all | roster | ai | group
@@ -1912,7 +2154,6 @@ let activeAuth = null;
 let activePairing = null;   // RAM-only ephemeral mobile E2EE pairing offer
 let pairAllowLan = false;   // Default false -> safe 127.0.0.1:0 loopback bind
 let pairBusy = false;
-let diagOpen = false;
 let pluginBusyIds = new Set();
 let pluginBulkBusy = false;
 let refreshInFlight = false;
@@ -2034,13 +2275,22 @@ async function enableAllInstalledPlugins() {
 
 function chatKey(ch, conv) { return ch + "\0" + conv; }
 
-function showToast(msg, isErr = false) {
+function showToast(msg, isErr = false, action = null) {
   const n = document.getElementById("toast");
-  n.textContent = msg;
-  n.className = "toast" + (isErr ? " err" : "");
-  n.style.display = "block";
+  n.replaceChildren();
+  n.className = "toast show" + (isErr ? " err" : "");
+  n.appendChild(el("span", "toast-msg", msg));
+  if (action && action.label && typeof action.onClick === "function") {
+    const actBtn = el("button", "toast-act", action.label);
+    actBtn.type = "button";
+    actBtn.onclick = () => {
+      n.classList.remove("show");
+      action.onClick();
+    };
+    n.appendChild(actBtn);
+  }
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => { n.style.display = "none"; }, 3400);
+  showToast._t = setTimeout(() => { n.classList.remove("show"); }, action ? 5600 : 3400);
 }
 
 async function api(path, method = "GET", body = null) {
@@ -2173,26 +2423,55 @@ const LOCATE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentCol
 const PLUS_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
 const CHECK_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 
-async function locateInSourceApp({ channel, target_kind = "conversation", target_id = "", display_name = "" }) {
+async function locateInSourceApp({ channel, target_kind = "conversation", target_id = "", display_name = "", kind = "" }) {
   if (!channel) return;
+  const resolvedKind = kind || (target_kind === "group_owner" ? "group" : "direct");
   try {
     const res = await api("/api/locate", "POST", {
       channel,
+      conversation_id: target_id || undefined,
       target_kind,
       target_id: target_id || undefined,
-      display_name: display_name || undefined
+      display_name: display_name || undefined,
+      kind: resolvedKind
     });
     const appName = res.app || channelDisplayName(channel);
+    const precision = String(res.precision || "").trim().toLowerCase();
+    const hint = (res.hint ? String(res.hint) : "").trim();
+    const msg = (res.message ? String(res.message) : "").trim();
+    const openPermAction = {
+      label: "去授权辅助功能",
+      onClick: () => switchView("channels", "general")
+    };
+
     if (res.located && res.rect) {
       const label = appName + (display_name ? (" · " + display_name) : "");
       if (window.__EMO_DESKTOP__ && typeof window.__EMO_DESKTOP__.flashRect === "function") {
         window.__EMO_DESKTOP__.flashRect(res.rect, label);
       }
-      showToast("已在 " + appName + " 中定位并高亮");
+    }
+
+    if (precision === "window_fallback" || precision === "app_only" || precision === "window") {
+      const text = msg || ("已切换至 " + appName + " 窗口（未精准定位到行）");
+      const full = hint ? (text + " · " + hint) : text;
+      showToast(full, false, openPermAction);
+    } else if (
+      precision === "exact_row" ||
+      precision === "row" ||
+      precision === "deep_link" ||
+      precision === "exact_message" ||
+      precision === "message"
+    ) {
+      showToast("已精准定位并高亮 · " + appName);
+    } else if (res.located && res.rect) {
+      showToast("已精准定位并高亮 · " + appName);
     } else if (res.located) {
-      showToast(res.message || ("已在 " + appName + " 中定位"));
+      showToast(msg || ("已在 " + appName + " 中定位"));
     } else {
-      showToast(res.message || ("当前渠道（" + appName + "）暂不支持原应用定位"));
+      const combined = [msg, hint].filter(Boolean).join(" · ") || ("当前渠道（" + appName + "）暂不支持原应用定位");
+      const low = combined.toLowerCase();
+      const needsPerm = combined.includes("辅助功能") || combined.includes("屏幕录制") || low.includes("accessibility") || low.includes("permission");
+      showToast(combined, false, needsPerm ? openPermAction : null);
     }
   } catch (e) {
     showToast("定位失败: " + e.message, true);
@@ -2361,6 +2640,32 @@ function buildUnifiedChats() {
     }
   }
 
+  if (selectedChat && selectedChat.channel_id && selectedChat.conversation_id) {
+    const sk = chatKey(selectedChat.channel_id, selectedChat.conversation_id);
+    if (!merged.has(sk)) {
+      const dirMatch = buildDirectoryItems().find(it =>
+        it.channel_id === selectedChat.channel_id && it.conversation_id === selectedChat.conversation_id
+      );
+      const sess = activeSessionFor(selectedChat.channel_id, selectedChat.conversation_id);
+      merged.set(sk, {
+        channel_id: selectedChat.channel_id,
+        channel_display_name: channelDisplayName(selectedChat.channel_id),
+        conversation_id: selectedChat.conversation_id,
+        title: selectedChat.title || (dirMatch && dirMatch.title) || selectedChat.conversation_id,
+        kind: selectedChat.kind || (dirMatch && dirMatch.kind) || "direct",
+        owner_name: null,
+        group_tag: null,
+        pinned: false,
+        source: "contact",
+        active_actor_id: (sess && sess.assigned_actor_id) || null,
+        updated_at_ms: 0,
+        last_timestamp_ms: 0,
+        unread_count: 0,
+        in_roster: false
+      });
+    }
+  }
+
   const items = [...merged.values()];
   items.sort((a, b) => {
     const ta = latestTimestampFor(a);
@@ -2381,13 +2686,14 @@ function chatEntryFor(channelId, convId) {
   const unified = buildUnifiedChats();
   const found = unified.find(c => c.channel_id === channelId && c.conversation_id === convId);
   if (found) return found;
+  const dirMatch = buildDirectoryItems().find(it => it.channel_id === channelId && it.conversation_id === convId);
   const sess = activeSessionFor(channelId, convId);
   return {
     channel_id: channelId,
     channel_display_name: channelDisplayName(channelId),
     conversation_id: convId,
-    title: convId,
-    kind: "direct",
+    title: (dirMatch && dirMatch.title) || convId,
+    kind: (dirMatch && dirMatch.kind) || "direct",
     owner_name: null,
     group_tag: null,
     pinned: false,
@@ -2440,7 +2746,67 @@ function selectChatEntry(channelId, convId) {
   loadConversationMessages(channelId, convId, true);
 }
 
+function hasDesktopBridge() {
+  return !!(window.__EMO_DESKTOP__ && typeof window.__EMO_DESKTOP__.checkPermissions === "function");
+}
+
+function getEffectiveMacPermissions() {
+  if (desktopPerms && desktopPerms.supported !== false) {
+    return desktopPerms;
+  }
+  const d = latestState && latestState.daemon;
+  const daemonPerms = (latestState && latestState.macos_permissions) || (d && d.macos_permissions) || null;
+  if (daemonPerms) return daemonPerms;
+  if (desktopPerms) return desktopPerms;
+  return null;
+}
+
+function hasMissingMacPermissions() {
+  const mp = getEffectiveMacPermissions();
+  return !!(mp && (mp.screen_recording === false || mp.accessibility === false));
+}
+
+async function pollDesktopPermissions() {
+  if (!hasDesktopBridge()) return null;
+  try {
+    const snap = await window.__EMO_DESKTOP__.checkPermissions();
+    if (snap && typeof snap === "object") {
+      desktopPerms = snap;
+      return snap;
+    }
+  } catch (_) {}
+  return null;
+}
+
 async function openMacOsPermissionSettings(kind) {
+  permissionActionTaken = true;
+  if (
+    kind === "screen_recording" &&
+    window.__EMO_DESKTOP__ &&
+    typeof window.__EMO_DESKTOP__.requestScreenRecording === "function"
+  ) {
+    try {
+      const res = await window.__EMO_DESKTOP__.requestScreenRecording();
+      if (res && typeof res === "object") desktopPerms = res;
+      showToast("已将 emo 注册至屏幕录制列表并打开系统设置，勾选后请点击「重启 emo 生效」");
+      renderAll();
+      return;
+    } catch (_) {}
+  }
+  if (
+    kind === "accessibility" &&
+    window.__EMO_DESKTOP__ &&
+    typeof window.__EMO_DESKTOP__.requestAccessibility === "function"
+  ) {
+    try {
+      const res = await window.__EMO_DESKTOP__.requestAccessibility();
+      if (res && typeof res === "object") desktopPerms = res;
+      showToast("已将 emo 注册至辅助功能列表并打开系统设置，勾选后即刻生效");
+      renderAll();
+      return;
+    } catch (_) {}
+  }
+  // Graceful fallback when opened in a plain browser without emo-desktop host.
   try {
     const res = await api("/api/permissions/open", "POST", { kind });
     if (res && res.ok) {
@@ -2452,6 +2818,30 @@ async function openMacOsPermissionSettings(kind) {
     showToast("打开系统设置失败: " + e.message, true);
   }
 }
+
+async function relaunchEmoDesktop() {
+  if (relaunchBusy) return;
+  if (!window.__EMO_DESKTOP__ || typeof window.__EMO_DESKTOP__.relaunchApp !== "function") {
+    showToast("当前在浏览器中打开，请手动重新启动 emo.app 以使权限生效");
+    return;
+  }
+  relaunchBusy = true;
+  renderAll();
+  showToast("正在重启 emo 以应用最新系统权限…");
+  try {
+    await window.__EMO_DESKTOP__.relaunchApp();
+  } catch (e) {
+    relaunchBusy = false;
+    renderAll();
+    showToast("重启失败: " + e.message, true);
+  }
+}
+
+window.addEventListener("focus", () => {
+  pollDesktopPermissions().then((snap) => {
+    if (snap) renderAll();
+  });
+});
 
 function pendingApprovalsCountFor(channelId, convId) {
   if (!latestState) return 0;
@@ -2660,7 +3050,9 @@ function buildHeaderSubtitle(chName, entry, activeActor) {
 }
 
 function syncInspectorShellClass() {
-  document.getElementById("appShell").classList.toggle("with-inspector", inspectorOpen && currentView === "chats" && !!selectedChat);
+  const shell = document.getElementById("appShell");
+  shell.classList.toggle("with-inspector", inspectorOpen && currentView === "chats" && !!selectedChat);
+  shell.classList.toggle("view-settings", currentView === "channels");
 }
 
 function closePopover() {
@@ -2787,8 +3179,11 @@ function syncRailSelection() {
   }
 }
 
-function switchView(view) {
+function switchView(view, section) {
   currentView = view;
+  if (view === "channels" && section) {
+    settingsSection = resolveInitialSection(section);
+  }
   closePopover();
   syncRailSelection();
   syncInspectorShellClass();
@@ -2808,8 +3203,7 @@ syncRailSelection();
 
 document.getElementById("themeBtn").onclick = () => {
   const next = isDarkMode() ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", next);
-  try { window.localStorage.setItem("emo-ui-theme", next); } catch (_) {}
+  applyThemePref(next, true);
   updateThemeButton();
   renderAll();
 };
@@ -2821,9 +3215,36 @@ document.getElementById("sbSearch").oninput = (e) => {
 };
 
 document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+    const k = (e.key || "").toLowerCase();
+    if (k === "k") {
+      e.preventDefault();
+      if (currentView !== "chats" && currentView !== "directory") {
+        switchView("chats");
+      }
+      const inp = document.getElementById("sbSearch");
+      if (inp) {
+        inp.focus();
+        try { inp.select(); } catch (_) {}
+      }
+      return;
+    }
+    if (k === ",") {
+      e.preventDefault();
+      switchView("channels");
+      return;
+    }
+  }
   if (e.key === "Escape") {
-    closePopover();
-    closeModal();
+    const bd = document.getElementById("modalBackdrop");
+    const pop = document.getElementById("actionPopover");
+    if (bd && bd.classList.contains("show")) {
+      closeModal();
+    } else if (pop && pop.classList.contains("show")) {
+      closePopover();
+    } else if (inspectorOpen && currentView === "chats") {
+      toggleInspector(false);
+    }
   }
 });
 
@@ -3005,6 +3426,10 @@ function renderChromeMeta() {
   const bApr = document.getElementById("badgeApprovals");
   bApr.textContent = String(pendingApr);
   bApr.classList.toggle("show", pendingApr > 0);
+  const permDot = document.getElementById("dotSettingsPerm");
+  if (permDot) {
+    permDot.classList.toggle("show", hasMissingMacPermissions());
+  }
 }
 
 // ---- Zone 2: Sidebar ----
@@ -3106,7 +3531,7 @@ function renderSidebar() {
         emp.appendChild(el("h3", "", "暂无会话"));
         emp.appendChild(el("p", "", "在设置中启用渠道插件，或从联系人中添加好友与群聊。"));
         const goSet = el("button", "btn primary sm pill", "查看渠道设置");
-        goSet.onclick = () => switchView("channels");
+        goSet.onclick = () => switchView("channels", "channels");
         emp.appendChild(goSet);
       } else if (rosterFilter.mode === "roster") {
         emp.appendChild(el("h3", "", "暂无已纳入会话"));
@@ -3134,7 +3559,8 @@ function renderSidebar() {
           channel: entry.channel_id,
           target_kind: "conversation",
           target_id: entry.conversation_id,
-          display_name: entry.title || entry.conversation_id
+          display_name: entry.title || entry.conversation_id,
+          kind: entry.kind || "direct"
         }
       ));
 
@@ -3160,7 +3586,8 @@ function renderSidebar() {
         channel: entry.channel_id,
         target_kind: "conversation",
         target_id: entry.conversation_id,
-        display_name: entry.title || entry.conversation_id
+        display_name: entry.title || entry.conversation_id,
+        kind: entry.kind || "direct"
       }));
       row.appendChild(hoverActs);
 
@@ -3278,7 +3705,8 @@ function renderSidebar() {
         channel: item.channel_id,
         target_kind: item.kind === "group" ? "group_owner" : "contact",
         target_id: item.conversation_id,
-        display_name: item.title
+        display_name: item.title,
+        kind: item.kind
       }));
 
       const pinGhost = el("button", "row-ghost-btn" + (isPinned ? " pinned" : ""));
@@ -3374,36 +3802,99 @@ function renderSidebar() {
   } else if (currentView === "channels") {
     titleNode.textContent = "Settings";
     const plugins = latestState.plugins || [];
-    for (const p of plugins) {
-      const r = el("div", "chat-row compact");
-      r.appendChild(makeAvatar(p.display_name || p.id, p.channel_id, p.channel_id, p.display_name || p.id, "sm"));
-      const b = el("div", "chat-body");
-      const l1 = el("div", "chat-line1");
-      l1.appendChild(el("span", "chat-name", p.display_name || p.id));
-      const st = pluginStatusMeta(p);
-      const dot = el("span", st.dotCls);
-      dot.title = st.label;
-      l1.appendChild(dot);
-      b.appendChild(l1);
-      const l2 = el("div", "chat-line2");
-      l2.appendChild(el("span", "chat-sub", st.label + " · v" + p.version));
-      b.appendChild(l2);
-      r.appendChild(b);
-      r.onclick = () => {
-        const card = document.querySelector('[data-plugin-card="' + CSS.escape(p.id) + '"]');
-        if (card) {
-          card.scrollIntoView({ behavior: "smooth", block: "center" });
-          card.classList.add("flash-focus");
-          setTimeout(() => card.classList.remove("flash-focus"), 1100);
+    const enabledCount = plugins.filter(p => !!p.enabled).length;
+    const macPerms = getEffectiveMacPermissions();
+    const missingPerms = hasMissingMacPermissions();
+    const d = latestState.daemon || {};
+    const rsi = latestState.rsi || {};
+    const ml = d.mobile_listener || {};
+    const isPairLive = !!ml.listening || !!(activePairing && activePairing.active);
+    const gRule = findResponderRule("global", null, null) || latestState.responder_global || {};
+    const zeroOk = rsi.zero_disk_body_ok !== false;
+
+    const navItems = [
+      {
+        id: "general",
+        label: "通用与权限",
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="currentColor" stroke="none"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="currentColor" stroke="none"/></svg>',
+        renderMeta: (box) => {
+          if (missingPerms) {
+            const dot = el("span", "status-dot warn");
+            dot.title = "缺少 macOS 系统权限";
+            box.appendChild(dot);
+          } else if (macPerms && macPerms.screen_recording && macPerms.accessibility) {
+            const dot = el("span", "status-dot ok");
+            dot.title = "系统权限已就绪";
+            box.appendChild(dot);
+          }
         }
+      },
+      {
+        id: "channels",
+        label: "渠道连接",
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+        renderMeta: (box) => {
+          if (plugins.length > 0) {
+            box.appendChild(el("span", "settings-count-pill", enabledCount + "/" + plugins.length));
+          }
+        }
+      },
+      {
+        id: "ai",
+        label: "默认 AI 接管",
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></svg>',
+        renderMeta: (box) => {
+          if (gRule && gRule.policy) {
+            box.appendChild(el("span", "settings-count-pill", policyLabel(gRule.policy)));
+          }
+        }
+      },
+      {
+        id: "pairing",
+        label: "跨端配对",
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><line x1="10.5" y1="18" x2="13.5" y2="18"/></svg>',
+        renderMeta: (box) => {
+          if (isPairLive) {
+            const dot = el("span", "status-dot ok");
+            dot.title = "E2EE 配对监听中";
+            box.appendChild(dot);
+          }
+        }
+      },
+      {
+        id: "system",
+        label: "系统与隐私",
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>',
+        renderMeta: (box) => {
+          const dot = el("span", "status-dot " + (d.running && zeroOk ? "ok" : "warn"));
+          dot.title = d.running && zeroOk ? "守护进程正常 · 零落盘已验证" : "运行状态需关注";
+          box.appendChild(dot);
+        }
+      }
+    ];
+
+    const nav = el("nav", "settings-nav");
+    nav.setAttribute("aria-label", "设置分类");
+    for (const item of navItems) {
+      const btn = el("button", "settings-nav-item" + (settingsSection === item.id ? " active" : ""));
+      btn.type = "button";
+      btn.setAttribute("data-settings-nav", item.id);
+      const ico = el("span", "settings-nav-ico");
+      ico.innerHTML = item.svg;
+      btn.appendChild(ico);
+      btn.appendChild(el("span", "settings-nav-label", item.label));
+      const meta = el("span", "settings-nav-meta");
+      item.renderMeta(meta);
+      btn.appendChild(meta);
+      btn.onclick = () => {
+        if (settingsSection === item.id) return;
+        settingsSection = item.id;
+        renderSidebar();
+        renderMain();
       };
-      list.appendChild(r);
+      nav.appendChild(btn);
     }
-    if (plugins.length === 0) {
-      const emp = el("div", "empty-state");
-      emp.appendChild(el("p", "", "尚未安装渠道插件"));
-      list.appendChild(emp);
-    }
+    list.appendChild(nav);
   }
 }
 
@@ -3464,7 +3955,8 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
       channel: chId,
       target_kind: "conversation",
       target_id: convId,
-      display_name: title
+      display_name: title,
+      kind: (entry && entry.kind) || "direct"
     }
   ));
 
@@ -3521,7 +4013,49 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   if (msgs.length === 0) {
     const emp = el("div", "empty-state");
     emp.appendChild(el("div", "date-divider", "今天"));
-    emp.appendChild(el("p", "", loadingChats.has(ck) ? "正在拉取实时消息…" : "暂无内存消息，可点击右上角刷新或在下方起草回复。"));
+    const pl = (latestState.plugins || []).find(p => p.channel_id === chId || p.id === chId);
+    const macPerms = getEffectiveMacPermissions();
+    const det = pl ? classifyPluginDetail(pl) : null;
+    const needsScreenPerm = !!(
+      macPerms &&
+      macPerms.screen_recording === false &&
+      (
+        (det && det.tone === "warn" && (det.text.includes("屏幕录制") || det.text.toLowerCase().includes("screen_recording"))) ||
+        (["wechat", "dingtalk", "slack"].includes(String(chId).toLowerCase()) && pl && !pl.connected)
+      )
+    );
+
+    if (loadingChats.has(ck)) {
+      const card = el("div", "chat-empty-card");
+      const dots = el("div", "pulse-dots");
+      dots.appendChild(el("span", ""));
+      dots.appendChild(el("span", ""));
+      dots.appendChild(el("span", ""));
+      card.appendChild(dots);
+      card.appendChild(el("h3", "", "正在同步近期消息"));
+      card.appendChild(el("p", "", "正在从 " + chName + " 内存通道拉取最新对话…"));
+      emp.appendChild(card);
+    } else if (needsScreenPerm) {
+      const card = el("div", "chat-empty-card");
+      card.appendChild(el("span", "chip warn", "需要 macOS 屏幕录制权限"));
+      card.appendChild(el("h3", "", "授予权限后即可读取 " + chName + " 消息"));
+      card.appendChild(el("p", "", "所有桌面会话仅在本机内存读取，绝不落盘、绝不上传。"));
+      const permBtn = el("button", "btn primary sm pill", "前往通用与权限授权");
+      permBtn.onclick = () => switchView("channels", "general");
+      card.appendChild(permBtn);
+      emp.appendChild(card);
+    } else if (pl && !pl.enabled) {
+      const card = el("div", "chat-empty-card");
+      card.appendChild(el("span", "chip off", "渠道未启用"));
+      card.appendChild(el("h3", "", chName + " 尚未启用"));
+      card.appendChild(el("p", "", "前往设置启用该渠道插件后，即可自动同步会话并收发消息。"));
+      const enBtn = el("button", "btn primary sm pill", "前往渠道连接");
+      enBtn.onclick = () => switchView("channels", "channels");
+      card.appendChild(enBtn);
+      emp.appendChild(card);
+    } else {
+      emp.appendChild(el("p", "", "暂无内存消息，可点击右上角刷新或在下方直接输入消息。"));
+    }
     canvas.appendChild(emp);
   } else {
     let lastDay = null;
@@ -3686,9 +4220,10 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
   compBar.appendChild(sendBtn);
   root.appendChild(compBar);
 
-  if (restoreFocus) {
+  if (restoreFocus || focusComposerNext) {
+    focusComposerNext = false;
     ta.focus();
-    if (selStart !== null && selEnd !== null) {
+    if (restoreFocus && selStart !== null && selEnd !== null) {
       try { ta.setSelectionRange(selStart, selEnd); } catch (_) {}
     }
   }
@@ -4160,7 +4695,7 @@ function renderDirectoryWorkspace(root) {
     const addB = el("button", "btn primary sm pill", "手动添加会话");
     addB.onclick = () => openManualAddModal();
     const setB = el("button", "btn sm pill", "前往渠道设置");
-    setB.onclick = () => switchView("channels");
+    setB.onclick = () => switchView("channels", "channels");
     btnRow.appendChild(addB);
     btnRow.appendChild(setB);
     emp.appendChild(btnRow);
@@ -4191,7 +4726,8 @@ function renderDirectoryWorkspace(root) {
       channel: chId,
       target_kind: isGroup ? "group_owner" : "contact",
       target_id: convId,
-      display_name: active.title
+      display_name: active.title,
+      kind: active.kind
     }
   ));
 
@@ -4211,10 +4747,25 @@ function renderDirectoryWorkspace(root) {
 
   const pActs = el("div", "profile-actions");
   const msgBtn = el("button", "btn primary pill", "发消息");
+  msgBtn.setAttribute("data-contact-message-btn", "1");
   msgBtn.onclick = () => {
-    selectedChat = { channel_id: chId, conversation_id: convId };
+    selectedChat = {
+      channel_id: chId,
+      conversation_id: convId,
+      title: active.title,
+      kind: active.kind
+    };
+    rosterFilter = { mode: "all", channel: "", groupTag: "" };
+    searchText = "";
+    const sbSearch = document.getElementById("sbSearch");
+    if (sbSearch) sbSearch.value = "";
+    focusComposerNext = true;
     switchView("chats");
     loadConversationMessages(chId, convId, true);
+    requestAnimationFrame(() => {
+      const ta = document.getElementById("chatComposerInput");
+      if (ta) ta.focus();
+    });
   };
   pActs.appendChild(msgBtn);
 
@@ -4243,7 +4794,8 @@ function renderDirectoryWorkspace(root) {
     channel: chId,
     target_kind: isGroup ? "group_owner" : "contact",
     target_id: convId,
-    display_name: active.title
+    display_name: active.title,
+    kind: active.kind
   });
   pActs.appendChild(locBtn);
 
@@ -4663,55 +5215,262 @@ function renderGoalsWorkspace(root) {
   root.appendChild(ws);
 }
 
-// ---- TAB 5: Apple macOS Sequoia Inset Grouped Settings ----
+// ---- TAB 5: Authentic Apple macOS System Settings (Single-Category Right Pane) ----
+const SETTINGS_TITLES = {
+  general: "通用与权限",
+  channels: "渠道连接",
+  ai: "默认 AI 接管",
+  pairing: "跨端配对",
+  system: "系统与隐私"
+};
+
 function renderChannelsWorkspace(root) {
+  const secKey = SETTINGS_TITLES[settingsSection] ? settingsSection : "general";
   const hdr = el("div", "pane-header");
-  hdr.appendChild(el("div", "hdr-name", "设置与渠道"));
+  hdr.appendChild(el("div", "hdr-name", SETTINGS_TITLES[secKey]));
   const syncBtn = el("button", "icon-btn");
   syncBtn.title = "刷新状态";
   syncBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
-  syncBtn.onclick = () => refresh();
+  syncBtn.onclick = () => refresh(false);
   hdr.appendChild(syncBtn);
   root.appendChild(hdr);
 
   const ws = el("div", "workspace-scroll");
+  ws.setAttribute("data-settings-section", secKey);
   const inner = el("div", "ws-inner");
 
-  const d = latestState.daemon || {};
-  const rsi = latestState.rsi || {};
+  if (secKey === "general") {
+    renderSettingsGeneral(inner);
+  } else if (secKey === "channels") {
+    renderSettingsChannels(inner);
+  } else if (secKey === "ai") {
+    renderSettingsAi(inner);
+  } else if (secKey === "pairing") {
+    renderSettingsPairing(inner);
+  } else if (secKey === "system") {
+    renderSettingsSystem(inner);
+  }
 
-  // SECTION 1 (Conditional): macOS Screen Recording Permission Notice
-  const macPerms = (latestState && latestState.macos_permissions) || (d && d.macos_permissions) || null;
-  if (macPerms && macPerms.screen_recording === false) {
+  ws.appendChild(inner);
+  root.appendChild(ws);
+}
+
+// 1. 通用与权限 (General & Permissions)
+function renderSettingsGeneral(inner) {
+  const macPerms = getEffectiveMacPermissions();
+  const isMacHost = !!(macPerms && macPerms.supported !== false);
+  const scrOk = !!(macPerms && macPerms.screen_recording === true);
+  const axOk = !!(macPerms && macPerms.accessibility === true);
+  const missingAny = isMacHost && (!scrOk || !axOk);
+
+  // Conditional Apple-style guidance banner when macOS permissions are missing
+  if (missingAny) {
     const pCard = el("div", "perm-notice");
     pCard.setAttribute("data-permission-card", "screen_recording");
     const pBody = el("div", "perm-notice-body");
     const pTitle = el("div", "perm-notice-title");
     pTitle.appendChild(el("span", "status-dot warn"));
-    pTitle.appendChild(el("span", "", "授予屏幕录制权限以读取微信 / 钉钉 / Slack 桌面会话"));
+    pTitle.appendChild(el(
+      "span",
+      "",
+      !scrOk
+        ? "授予屏幕录制权限以读取微信 / 钉钉 / Slack 桌面会话"
+        : "授予辅助功能权限以精准定位并高亮联系人与会话行"
+    ));
     pBody.appendChild(pTitle);
-    pBody.appendChild(
-      el(
-        "div",
-        "perm-notice-desc",
-        "所有桌面会话读取仅在本机内存完成，绝不落盘、绝不上传。请在系统设置中勾选 emo 后重新打开应用。"
-      )
-    );
+    pBody.appendChild(el(
+      "div",
+      "perm-notice-desc",
+      "1. 点击下方授权按钮，系统会自动将 emo 加入隐私列表，请在列表中勾选 emo → 2. 点击「重启 emo 生效」。所有读取仅在本机内存完成，绝不落盘。"
+    ));
     pCard.appendChild(pBody);
 
     const pActs = el("div", "row-inline");
-    const openScrBtn = el("button", "btn primary sm pill", "打开系统设置");
-    openScrBtn.setAttribute("data-open-permission", "screen_recording");
-    openScrBtn.onclick = () => openMacOsPermissionSettings("screen_recording");
-    pActs.appendChild(openScrBtn);
-    if (macPerms.accessibility === false) {
-      const openAxBtn = el("button", "btn sm pill", "辅助功能设置");
-      openAxBtn.setAttribute("data-open-permission", "accessibility");
-      openAxBtn.onclick = () => openMacOsPermissionSettings("accessibility");
-      pActs.appendChild(openAxBtn);
+    if (!scrOk) {
+      const scrQuick = el("button", "btn primary sm pill", "授权屏幕录制");
+      scrQuick.setAttribute("data-open-permission", "screen_recording");
+      scrQuick.onclick = () => openMacOsPermissionSettings("screen_recording");
+      pActs.appendChild(scrQuick);
+    } else if (!axOk) {
+      const axQuick = el("button", "btn primary sm pill", "授权辅助功能");
+      axQuick.setAttribute("data-open-permission", "accessibility");
+      axQuick.onclick = () => openMacOsPermissionSettings("accessibility");
+      pActs.appendChild(axQuick);
     }
+    const relaunchBannerBtn = el("button", "btn sm pill", relaunchBusy ? "重启中…" : "重启 emo 生效");
+    relaunchBannerBtn.disabled = relaunchBusy;
+    relaunchBannerBtn.setAttribute("data-relaunch-app", "true");
+    relaunchBannerBtn.onclick = () => relaunchEmoDesktop();
+    pActs.appendChild(relaunchBannerBtn);
     pCard.appendChild(pActs);
     inner.appendChild(pCard);
+  }
+
+  // macOS Permissions 2-Row Status Card
+  const permSec = el("div", "ig-section");
+  const permHead = el("div", "ig-header");
+  permHead.appendChild(el("h3", "ig-title", "macOS 系统权限"));
+  const permSummaryChip = !isMacHost
+    ? el("span", "chip", "非 macOS 平台")
+    : (scrOk && axOk
+      ? el("span", "chip ok", "✓ 全部已授权")
+      : el("span", "chip warn", "待授权"));
+  permHead.appendChild(permSummaryChip);
+  permSec.appendChild(permHead);
+
+  const permCard = el("div", "ig-card");
+  permCard.setAttribute("data-permissions-card", "true");
+
+  // Row 1: Screen Recording
+  const rScr = el("div", "ig-row");
+  rScr.setAttribute("data-permission-row", "screen_recording");
+  const scrL = el("div", "ig-label-col");
+  scrL.appendChild(el("div", "ig-label", "屏幕录制"));
+  scrL.appendChild(el("div", "ig-desc", "读取微信 / 钉钉 / Slack 桌面会话（仅驻留内存，绝不落盘）"));
+  rScr.appendChild(scrL);
+
+  const scrR = el("div", "row-inline");
+  if (isMacHost) {
+    scrR.appendChild(el("span", "chip " + (scrOk ? "ok" : "warn"), scrOk ? "✓ 已授权" : "未授权"));
+    const scrBtn = el("button", scrOk ? "btn ghost sm pill" : "btn primary sm pill", scrOk ? "系统设置" : "授权屏幕录制");
+    scrBtn.setAttribute("data-request-permission", "screen_recording");
+    scrBtn.onclick = () => openMacOsPermissionSettings("screen_recording");
+    scrR.appendChild(scrBtn);
+  } else {
+    scrR.appendChild(el("span", "chip ok", "无需授权"));
+  }
+  rScr.appendChild(scrR);
+  permCard.appendChild(rScr);
+
+  // Row 2: Accessibility
+  const rAx = el("div", "ig-row");
+  rAx.setAttribute("data-permission-row", "accessibility");
+  const axL = el("div", "ig-label-col");
+  axL.appendChild(el("div", "ig-label", "辅助功能"));
+  axL.appendChild(el("div", "ig-desc", "精准定位并高亮原应用中的联系人与会话行"));
+  rAx.appendChild(axL);
+
+  const axR = el("div", "row-inline");
+  if (isMacHost) {
+    axR.appendChild(el("span", "chip " + (axOk ? "ok" : "warn"), axOk ? "✓ 已授权" : "未授权"));
+    const axBtn = el("button", axOk ? "btn ghost sm pill" : (scrOk ? "btn primary sm pill" : "btn sm pill"), axOk ? "系统设置" : "授权辅助功能");
+    axBtn.setAttribute("data-request-permission", "accessibility");
+    axBtn.onclick = () => openMacOsPermissionSettings("accessibility");
+    axR.appendChild(axBtn);
+  } else {
+    axR.appendChild(el("span", "chip ok", "无需授权"));
+  }
+  rAx.appendChild(axR);
+  permCard.appendChild(rAx);
+
+  // Footer Row: 2-step guide + recheck + 1-click relaunch
+  const permFoot = el("div", "ig-footer-row");
+  const bundleHint = (macPerms && macPerms.app_bundle_id) || (window.__EMO_DESKTOP__ && window.__EMO_DESKTOP__.appBundleId) || "io.emo.desktop";
+  permFoot.appendChild(el(
+    "span",
+    "muted",
+    "1. 点击授权并在列表中勾选 emo（" + bundleHint + "） → 2. 点击重启生效"
+  ));
+  const footBtns = el("div", "row-inline");
+  const recheckBtn = el("button", "btn ghost sm pill", "重新检测");
+  recheckBtn.onclick = async () => {
+    await pollDesktopPermissions();
+    await refresh(false);
+    showToast("已刷新系统权限状态");
+  };
+  footBtns.appendChild(recheckBtn);
+
+  const relaunchBtn = el(
+    "button",
+    (permissionActionTaken || missingAny) ? "btn primary sm pill" : "btn sm pill",
+    relaunchBusy ? "重启中…" : (permissionActionTaken ? "已勾选，立即重启生效" : "重启 emo 生效")
+  );
+  relaunchBtn.disabled = relaunchBusy;
+  relaunchBtn.setAttribute("data-relaunch-app", "true");
+  relaunchBtn.onclick = () => relaunchEmoDesktop();
+  footBtns.appendChild(relaunchBtn);
+  permFoot.appendChild(footBtns);
+  permCard.appendChild(permFoot);
+
+  permSec.appendChild(permCard);
+  inner.appendChild(permSec);
+
+  // Appearance & Shortcuts Section
+  const appSec = el("div", "ig-section");
+  const appHead = el("div", "ig-header");
+  appHead.appendChild(el("h3", "ig-title", "外观与通用"));
+  appSec.appendChild(appHead);
+
+  const appCard = el("div", "ig-card");
+
+  const rTheme = el("div", "ig-row responsive-field");
+  const tL = el("div", "ig-label-col");
+  tL.appendChild(el("div", "ig-label", "外观主题"));
+  tL.appendChild(el("div", "ig-desc", "选择浅色、深色或自动跟随 macOS 系统外观"));
+  const tC = el("div", "ig-ctrl-col wide");
+  const themeSeg = el("div", "seg-ctrl");
+  for (const [val, lbl] of [["light", "浅色"], ["dark", "深色"], ["system", "跟随系统"]]) {
+    const b = el("button", "seg-btn" + (themePref === val ? " active" : ""), lbl);
+    b.type = "button";
+    b.setAttribute("data-theme-option", val);
+    b.onclick = () => {
+      applyThemePref(val, true);
+      updateThemeButton();
+      renderAll();
+    };
+    themeSeg.appendChild(b);
+  }
+  tC.appendChild(themeSeg);
+  rTheme.appendChild(tL);
+  rTheme.appendChild(tC);
+  appCard.appendChild(rTheme);
+
+  const rKeys = el("div", "ig-row");
+  const kL = el("div", "ig-label-col");
+  kL.appendChild(el("div", "ig-label", "键盘快捷键"));
+  kL.appendChild(el("div", "ig-desc", "快速搜索会话、打开设置或关闭当前浮层"));
+  const kR = el("div", "row-inline");
+  kR.style.gap = "12px";
+  for (const [cap, desc] of [["⌘K", "搜索"], ["⌘,", "设置"], ["Esc", "关闭浮层"]]) {
+    const chip = el("span", "kbd-chip");
+    chip.appendChild(el("kbd", "kbd-cap", cap));
+    chip.appendChild(el("span", "", desc));
+    kR.appendChild(chip);
+  }
+  rKeys.appendChild(kL);
+  rKeys.appendChild(kR);
+  appCard.appendChild(rKeys);
+
+  appSec.appendChild(appCard);
+  inner.appendChild(appSec);
+}
+
+// 2. 渠道连接 (Channels) — The ONLY place where the channel plugins appear!
+function renderSettingsChannels(inner) {
+  const plugins = latestState.plugins || [];
+  const enabledCount = plugins.filter(p => !!p.enabled).length;
+  const connectedCount = plugins.filter(p => !!p.enabled && !!p.connected).length;
+  const disabledCount = plugins.length - enabledCount;
+
+  // Compact permission bridge hint if desktop capture channels need Screen Recording
+  const macPerms = getEffectiveMacPermissions();
+  const hasPermWarnPlugin = plugins.some(p => {
+    const det = classifyPluginDetail(p);
+    return det && det.tone === "warn" && (det.text.includes("屏幕录制") || det.text.toLowerCase().includes("screen_recording"));
+  });
+  if (macPerms && macPerms.screen_recording === false && hasPermWarnPlugin) {
+    const pBar = el("div", "perm-notice");
+    pBar.style.marginBottom = "16px";
+    const pBody = el("div", "perm-notice-body");
+    const pTitle = el("div", "perm-notice-title");
+    pTitle.appendChild(el("span", "status-dot warn"));
+    pTitle.appendChild(el("span", "", "部分桌面渠道需要 macOS 屏幕录制权限才能读取实时会话"));
+    pBody.appendChild(pTitle);
+    pBar.appendChild(pBody);
+    const goPerm = el("button", "btn primary sm pill", "前往通用与权限授权");
+    goPerm.onclick = () => switchView("channels", "general");
+    pBar.appendChild(goPerm);
+    inner.appendChild(pBar);
   }
 
   // Active Interactive Auth Challenge Slot (QR / Fields / OAuth)
@@ -4753,7 +5512,186 @@ function renderChannelsWorkspace(root) {
     inner.appendChild(box);
   }
 
-  // SECTION 2: 默认 AI 接管 (Apple Inset Grouped Rows)
+  const chSec = el("div", "ig-section");
+  chSec.setAttribute("data-plugins-section", "true");
+
+  const chHead = el("div", "ig-header");
+  const chTitleWrap = el("div", "row-inline");
+  chTitleWrap.appendChild(el("h3", "ig-title", "已安装渠道插件"));
+  if (plugins.length > 0) {
+    chTitleWrap.appendChild(el("span", "chip", "已启用 " + enabledCount + " / " + plugins.length));
+    if (connectedCount > 0) {
+      chTitleWrap.appendChild(el("span", "chip ok", connectedCount + " 已连接"));
+    }
+  }
+  chHead.appendChild(chTitleWrap);
+
+  if (plugins.length > 0) {
+    const enableAllBtn = el(
+      "button",
+      disabledCount > 0 ? "btn link sm" : "btn ghost sm",
+      pluginBulkBusy ? "启用中…" : "一键启用全部已装渠道"
+    );
+    enableAllBtn.setAttribute("data-enable-all-plugins", "true");
+    enableAllBtn.disabled = disabledCount === 0 || pluginBulkBusy;
+    enableAllBtn.title = disabledCount > 0
+      ? ("立即启用剩余 " + disabledCount + " 个未启用渠道插件")
+      : "所有已安装渠道插件均已启用";
+    enableAllBtn.onclick = () => enableAllInstalledPlugins();
+    chHead.appendChild(enableAllBtn);
+  }
+  chSec.appendChild(chHead);
+
+  const pluginsCard = el("div", "ig-card");
+  if (plugins.length === 0) {
+    const empRow = el("div", "ig-row");
+    empRow.appendChild(el("div", "muted", "尚未安装渠道插件。可使用 `emo plugin install <dir>` 安装。"));
+    pluginsCard.appendChild(empRow);
+  } else {
+    for (const p of plugins) {
+      const isBusy = pluginBusyIds.has(p.id) || pluginBulkBusy;
+      const rowWrap = el("div", "plugin-row-wrap" + (p.enabled ? "" : " disabled-plugin"));
+      rowWrap.setAttribute("data-plugin-card", p.id);
+
+      const mainRow = el("div", "plugin-row-main");
+      const lhs = el("div", "plugin-row-left");
+      lhs.appendChild(makeAvatar(p.display_name || p.id, p.channel_id, p.channel_id, p.display_name || p.id, "sm"));
+      const info = el("div", "plugin-row-info");
+      info.appendChild(el("div", "hdr-name", p.display_name || p.id));
+      const subParts = [p.id, "v" + p.version];
+      if (p.configured) subParts.push((p.configured_keys || []).length + " 项凭据");
+      info.appendChild(el("div", "muted", subParts.join(" · ")));
+      lhs.appendChild(info);
+      mainRow.appendChild(lhs);
+
+      const rhs = el("div", "plugin-row-right");
+      rhs.appendChild(buildStatusChip(p));
+
+      const authCaps = pluginAuthCapabilities(p);
+      if (p.enabled && authCaps.length > 0) {
+        const authBtn = el("button", "btn link sm", "连接 / 配对");
+        authBtn.setAttribute("data-plugin-auth", p.id);
+        authBtn.disabled = isBusy;
+        authBtn.onclick = () => startPluginAuth(p.id, {});
+        rhs.appendChild(authBtn);
+      }
+
+      const swLabel = el("label", "macos-switch" + (isBusy ? " busy" : ""));
+      swLabel.setAttribute("data-plugin-toggle", p.id);
+      swLabel.setAttribute("data-plugin-action", p.enabled ? "disable" : "enable");
+      swLabel.title = p.enabled ? ("停用 " + (p.display_name || p.id)) : ("启用 " + (p.display_name || p.id));
+      const swInput = document.createElement("input");
+      swInput.type = "checkbox";
+      swInput.setAttribute("role", "switch");
+      swInput.setAttribute("aria-label", (p.enabled ? "停用 " : "启用 ") + (p.display_name || p.id));
+      swInput.setAttribute("data-plugin-switch", p.id);
+      swInput.checked = !!p.enabled;
+      swInput.disabled = isBusy;
+      swInput.onchange = () => togglePluginEnabled(p);
+      swLabel.appendChild(swInput);
+      swLabel.appendChild(el("span", "macos-switch-track"));
+      rhs.appendChild(swLabel);
+
+      mainRow.appendChild(rhs);
+      rowWrap.appendChild(mainRow);
+
+      const detailInfo = classifyPluginDetail(p);
+      if (detailInfo) {
+        const detEl = el("div", "plugin-detail " + detailInfo.tone);
+        detEl.setAttribute("data-plugin-detail-tone", detailInfo.tone);
+        detEl.appendChild(el("span", "", detailInfo.text));
+        if (detailInfo.tone === "warn" && (detailInfo.text.includes("屏幕录制") || detailInfo.text.toLowerCase().includes("screen_recording"))) {
+          const fixLink = el("button", "btn link sm", "前往授权 →");
+          fixLink.type = "button";
+          fixLink.style.marginLeft = "6px";
+          fixLink.style.fontSize = "11.5px";
+          fixLink.onclick = () => switchView("channels", "general");
+          detEl.appendChild(fixLink);
+        }
+        rowWrap.appendChild(detEl);
+      }
+
+      const envKeys = [...(p.required_env || []), ...(p.optional_env || [])];
+      if (p.configured || envKeys.length > 0 || (p.actions || []).length > 0) {
+        const subBar = el("div", "plugin-sub-bar");
+        if (envKeys.length > 0) {
+          const det = document.createElement("details");
+          det.className = "sub-disc inline-disc";
+          if (expandedPluginCreds.has(p.id)) det.open = true;
+          det.ontoggle = () => {
+            if (det.open) expandedPluginCreds.add(p.id);
+            else expandedPluginCreds.delete(p.id);
+          };
+          det.appendChild(el("summary", "", "配置凭据（只写）"));
+          const wrap = el("div", ""); wrap.style.marginTop = "8px"; wrap.style.minWidth = "280px";
+          const inputs = {};
+          for (const k of envKeys) {
+            const lbl = el("label", "fld"); lbl.appendChild(el("span", "", k + ((p.required_env || []).includes(k) ? " *" : "")));
+            const inp = el("input", "inp compact"); inp.type = "password";
+            inp.placeholder = (p.configured_keys || []).includes(k) ? "（已配置，输入新值可覆盖）" : "输入值";
+            inputs[k] = inp; lbl.appendChild(inp); wrap.appendChild(lbl);
+          }
+          const sB = el("button", "btn primary sm pill", "保存并启用");
+          sB.onclick = async () => {
+            const secrets = {};
+            for (const [k, inp] of Object.entries(inputs)) if (inp.value.trim() !== "") secrets[k] = inp.value.trim();
+            if (Object.keys(secrets).length === 0) return;
+            try {
+              await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets", "POST", { secrets, merge: true, enable: true });
+              for (const inp of Object.values(inputs)) inp.value = "";
+              expandedPluginCreds.delete(p.id);
+              showToast("凭据已保存");
+              await refresh(false);
+            } catch (e) { showToast(e.message, true); }
+          };
+          wrap.appendChild(sB); det.appendChild(wrap); subBar.appendChild(det);
+        }
+        if ((p.actions || []).length > 0) {
+          const aDet = document.createElement("details");
+          aDet.className = "sub-disc inline-disc";
+          if (expandedPluginActions.has(p.id)) aDet.open = true;
+          aDet.ontoggle = () => {
+            if (aDet.open) expandedPluginActions.add(p.id);
+            else expandedPluginActions.delete(p.id);
+          };
+          aDet.appendChild(el("summary", "", "扩展动作 (" + p.actions.length + ")"));
+          const aWrap = el("div", ""); aWrap.style.minWidth = "320px";
+          for (const act of p.actions) {
+            const ab = el("div", "action-item-box");
+            ab.appendChild(el("strong", "", act.name + (act.requires_approval ? " · 需确认" : "")));
+            if (act.description) ab.appendChild(el("div", "muted", act.description));
+            const pi = el("input", "inp compact mono"); pi.value = "{}"; pi.style.marginTop = "6px"; ab.appendChild(pi);
+            const out = el("div", "mono");
+            const rb = el("button", "btn primary sm pill", act.requires_approval ? "确认并执行" : "执行");
+            rb.style.marginTop = "6px";
+            rb.onclick = async () => {
+              let po = {}; try { po = JSON.parse(pi.value || "{}"); } catch (e) { showToast(e.message, true); return; }
+              try {
+                const r = await api("/api/actions/invoke", "POST", { channel: p.channel_id, action: act.name, params: po, approved: !!act.requires_approval });
+                out.textContent = JSON.stringify(r.data);
+              } catch (e) { showToast(e.message, true); }
+            };
+            ab.appendChild(rb); ab.appendChild(out); aWrap.appendChild(ab);
+          }
+          aDet.appendChild(aWrap); subBar.appendChild(aDet);
+        }
+        if (p.configured) {
+          const cB = el("button", "plugin-micro-link", "清除凭据");
+          cB.type = "button";
+          cB.onclick = async () => { try { await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets/clear", "POST", {}); await refresh(false); } catch (e) { showToast(e.message, true); } };
+          subBar.appendChild(cB);
+        }
+        if (subBar.childNodes.length > 0) rowWrap.appendChild(subBar);
+      }
+      pluginsCard.appendChild(rowWrap);
+    }
+  }
+  chSec.appendChild(pluginsCard);
+  inner.appendChild(chSec);
+}
+
+// 3. 默认 AI 接管 (AI Defaults)
+function renderSettingsAi(inner) {
   const gRule = findResponderRule("global", null, null) || latestState.responder_global || {
     harness: "",
     model: "",
@@ -4851,7 +5789,7 @@ function renderChannelsWorkspace(root) {
       });
       delete responderDrafts["global"];
       showToast("已保存默认 AI 接管配置");
-      await refresh();
+      await refresh(false);
     } catch (e) { showToast(e.message, true); }
   };
   aiFooter.appendChild(gSaveBtn);
@@ -4860,165 +5798,53 @@ function renderChannelsWorkspace(root) {
   secAi.appendChild(cardAi);
   inner.appendChild(secAi);
 
-  // SECTION 3: 已安装渠道插件 (Apple Inset Grouped List with 38x22px Switches)
-  const chSec = el("div", "ig-section");
-  chSec.setAttribute("data-plugins-section", "true");
-  const plugins = latestState.plugins || [];
-  const enabledCount = plugins.filter(p => !!p.enabled).length;
-  const disabledCount = plugins.length - enabledCount;
+  // Scoped overrides overview
+  const overrides = (latestState.responder_rules || []).filter(r => r && r.scope && r.scope !== "global");
+  const ovSec = el("div", "ig-section");
+  const ovHead = el("div", "ig-header");
+  ovHead.appendChild(el("h3", "ig-title", "已配置的单独覆盖规则"));
+  ovHead.appendChild(el("span", "chip", overrides.length + " 条"));
+  ovSec.appendChild(ovHead);
 
-  const chHead = el("div", "ig-header");
-  const chTitleWrap = el("div", "row-inline");
-  chTitleWrap.appendChild(el("h3", "ig-title", "已安装渠道插件"));
-  if (plugins.length > 0) {
-    chTitleWrap.appendChild(el("span", "chip", "已启用 " + enabledCount + " / " + plugins.length));
-  }
-  chHead.appendChild(chTitleWrap);
-
-  if (plugins.length > 0) {
-    const enableAllBtn = el(
-      "button",
-      disabledCount > 0 ? "btn link sm" : "btn ghost sm",
-      pluginBulkBusy ? "启用中…" : "一键启用全部已装渠道"
-    );
-    enableAllBtn.setAttribute("data-enable-all-plugins", "true");
-    enableAllBtn.disabled = disabledCount === 0 || pluginBulkBusy;
-    enableAllBtn.title = disabledCount > 0
-      ? ("立即启用剩余 " + disabledCount + " 个未启用渠道插件")
-      : "所有已安装渠道插件均已启用";
-    enableAllBtn.onclick = () => enableAllInstalledPlugins();
-    chHead.appendChild(enableAllBtn);
-  }
-  chSec.appendChild(chHead);
-
-  const pluginsCard = el("div", "ig-card");
-  if (plugins.length === 0) {
-    const empRow = el("div", "ig-row");
-    empRow.appendChild(el("div", "muted", "尚未安装渠道插件。可使用 `emo plugin install <dir>` 安装。"));
-    pluginsCard.appendChild(empRow);
+  const ovCard = el("div", "ig-card");
+  if (overrides.length === 0) {
+    const emptyR = el("div", "ig-row");
+    emptyR.appendChild(el("span", "muted", "暂无单独覆盖规则。可在会话右侧详情或联系人页面中为特定好友与群聊单独指定 Harness、模型与回复策略。"));
+    ovCard.appendChild(emptyR);
   } else {
-    for (const p of plugins) {
-      const isBusy = pluginBusyIds.has(p.id) || pluginBulkBusy;
-      const rowWrap = el("div", "plugin-row-wrap" + (p.enabled ? "" : " disabled-plugin"));
-      rowWrap.setAttribute("data-plugin-card", p.id);
-
-      const mainRow = el("div", "plugin-row-main");
-      const lhs = el("div", "plugin-row-left");
-      lhs.appendChild(makeAvatar(p.display_name || p.id, p.channel_id, p.channel_id, p.display_name || p.id, "sm"));
-      const info = el("div", "plugin-row-info");
-      info.appendChild(el("div", "hdr-name", p.display_name || p.id));
-      const subParts = [p.id, "v" + p.version];
-      if (p.configured) subParts.push((p.configured_keys || []).length + " 项凭据");
-      info.appendChild(el("div", "muted", subParts.join(" · ")));
-      lhs.appendChild(info);
-      mainRow.appendChild(lhs);
-
-      const rhs = el("div", "plugin-row-right");
-      rhs.appendChild(buildStatusChip(p));
-
-      const authCaps = pluginAuthCapabilities(p);
-      if (p.enabled && authCaps.length > 0) {
-        const authBtn = el("button", "btn link sm", "连接 / 配对");
-        authBtn.setAttribute("data-plugin-auth", p.id);
-        authBtn.disabled = isBusy;
-        authBtn.onclick = () => startPluginAuth(p.id, {});
-        rhs.appendChild(authBtn);
-      }
-
-      const swLabel = el("label", "macos-switch" + (isBusy ? " busy" : ""));
-      swLabel.setAttribute("data-plugin-toggle", p.id);
-      swLabel.setAttribute("data-plugin-action", p.enabled ? "disable" : "enable");
-      swLabel.title = p.enabled ? ("停用 " + (p.display_name || p.id)) : ("启用 " + (p.display_name || p.id));
-      const swInput = document.createElement("input");
-      swInput.type = "checkbox";
-      swInput.setAttribute("role", "switch");
-      swInput.setAttribute("aria-label", (p.enabled ? "停用 " : "启用 ") + (p.display_name || p.id));
-      swInput.setAttribute("data-plugin-switch", p.id);
-      swInput.checked = !!p.enabled;
-      swInput.disabled = isBusy;
-      swInput.onchange = () => togglePluginEnabled(p);
-      swLabel.appendChild(swInput);
-      swLabel.appendChild(el("span", "macos-switch-track"));
-      rhs.appendChild(swLabel);
-
-      mainRow.appendChild(rhs);
-      rowWrap.appendChild(mainRow);
-
-      const detailInfo = classifyPluginDetail(p);
-      if (detailInfo) {
-        const detEl = el("div", "plugin-detail " + detailInfo.tone, detailInfo.text);
-        detEl.setAttribute("data-plugin-detail-tone", detailInfo.tone);
-        rowWrap.appendChild(detEl);
-      }
-
-      const envKeys = [...(p.required_env || []), ...(p.optional_env || [])];
-      if (p.configured || envKeys.length > 0 || (p.actions || []).length > 0) {
-        const subBar = el("div", "plugin-sub-bar");
-        if (envKeys.length > 0) {
-          const det = document.createElement("details");
-          det.className = "sub-disc inline-disc";
-          det.appendChild(el("summary", "", "配置凭据（只写）"));
-          const wrap = el("div", ""); wrap.style.marginTop = "8px"; wrap.style.minWidth = "280px";
-          const inputs = {};
-          for (const k of envKeys) {
-            const lbl = el("label", "fld"); lbl.appendChild(el("span", "", k + ((p.required_env || []).includes(k) ? " *" : "")));
-            const inp = el("input", "inp compact"); inp.type = "password";
-            inp.placeholder = (p.configured_keys || []).includes(k) ? "（已配置，输入新值可覆盖）" : "输入值";
-            inputs[k] = inp; lbl.appendChild(inp); wrap.appendChild(lbl);
-          }
-          const sB = el("button", "btn primary sm pill", "保存并启用");
-          sB.onclick = async () => {
-            const secrets = {};
-            for (const [k, inp] of Object.entries(inputs)) if (inp.value.trim() !== "") secrets[k] = inp.value.trim();
-            if (Object.keys(secrets).length === 0) return;
-            try {
-              await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets", "POST", { secrets, merge: true, enable: true });
-              for (const inp of Object.values(inputs)) inp.value = "";
-              showToast("凭据已保存");
-              await refresh();
-            } catch (e) { showToast(e.message, true); }
-          };
-          wrap.appendChild(sB); det.appendChild(wrap); subBar.appendChild(det);
-        }
-        if ((p.actions || []).length > 0) {
-          const aDet = document.createElement("details");
-          aDet.className = "sub-disc inline-disc";
-          aDet.appendChild(el("summary", "", "扩展动作 (" + p.actions.length + ")"));
-          const aWrap = el("div", ""); aWrap.style.minWidth = "320px";
-          for (const act of p.actions) {
-            const ab = el("div", "action-item-box");
-            ab.appendChild(el("strong", "", act.name + (act.requires_approval ? " · 需确认" : "")));
-            if (act.description) ab.appendChild(el("div", "muted", act.description));
-            const pi = el("input", "inp compact mono"); pi.value = "{}"; pi.style.marginTop = "6px"; ab.appendChild(pi);
-            const out = el("div", "mono");
-            const rb = el("button", "btn primary sm pill", act.requires_approval ? "确认并执行" : "执行");
-            rb.style.marginTop = "6px";
-            rb.onclick = async () => {
-              let po = {}; try { po = JSON.parse(pi.value || "{}"); } catch (e) { showToast(e.message, true); return; }
-              try {
-                const r = await api("/api/actions/invoke", "POST", { channel: p.channel_id, action: act.name, params: po, approved: !!act.requires_approval });
-                out.textContent = JSON.stringify(r.data);
-              } catch (e) { showToast(e.message, true); }
-            };
-            ab.appendChild(rb); ab.appendChild(out); aWrap.appendChild(ab);
-          }
-          aDet.appendChild(aWrap); subBar.appendChild(aDet);
-        }
-        if (p.configured) {
-          const cB = el("button", "plugin-micro-link", "清除凭据");
-          cB.type = "button";
-          cB.onclick = async () => { try { await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets/clear", "POST", {}); await refresh(); } catch (e) { showToast(e.message, true); } };
-          subBar.appendChild(cB);
-        }
-        if (subBar.childNodes.length > 0) rowWrap.appendChild(subBar);
-      }
-      pluginsCard.appendChild(rowWrap);
+    for (const rule of overrides) {
+      const r = el("div", "ig-row");
+      const l = el("div", "ig-label-col");
+      const chName = rule.channel ? channelDisplayName(rule.channel) : "全局";
+      const scopeLbl = rule.scope === "conversation" ? "会话" : (rule.scope === "group" ? "群组" : "联系人");
+      l.appendChild(el("div", "ig-label", chName + " · " + (rule.target_id || "—")));
+      const hTxt = rule.harness || "继承 Harness";
+      const mTxt = rule.model ? (" / " + rule.model) : "";
+      l.appendChild(el("div", "ig-desc", scopeLbl + "覆盖 · " + hTxt + mTxt + " · " + policyLabel(rule.policy)));
+      r.appendChild(l);
+      const delBtn = el("button", "btn ghost sm pill", "清除");
+      delBtn.onclick = async () => {
+        try {
+          await api("/api/responder/clear", "POST", {
+            scope: rule.scope,
+            channel: rule.channel,
+            target_id: rule.target_id
+          });
+          showToast("已恢复继承全局默认配置");
+          await refresh(false);
+        } catch (e) { showToast(e.message, true); }
+      };
+      r.appendChild(delBtn);
+      ovCard.appendChild(r);
     }
   }
-  chSec.appendChild(pluginsCard);
-  inner.appendChild(chSec);
+  ovSec.appendChild(ovCard);
+  inner.appendChild(ovSec);
+}
 
-  // SECTION 4: 手机与鸿蒙跨端配对（E2EE）(Apple Inset Grouped)
+// 4. 跨端配对 (Mobile & Pairing)
+function renderSettingsPairing(inner) {
+  const d = latestState.daemon || {};
   const ml = d.mobile_listener || {};
   const daemonListening = !!ml.listening;
   const isPairingActive = daemonListening || !!(activePairing && activePairing.active);
@@ -5162,54 +5988,66 @@ function renderChannelsWorkspace(root) {
   }
 
   pairSec.appendChild(pairCard);
+  pairSec.appendChild(el("div", "ig-footnote", "安全设计：跨端配对默认零监听。开启后临时生成一次性 X25519 密钥对与 ChaCha20-Poly1305 会话，密钥永不写入磁盘。"));
   inner.appendChild(pairSec);
+}
 
-  // SECTION 5 (Collapsed by Default): 运行与隐私诊断 (RSI Runtime Health)
-  const zeroOk = rsi.zero_disk_body_ok !== false;
-  const binSummary = typeof rsi.binary_mib === "number"
-    ? rsi.binary_mib.toFixed(1) + " MiB"
-    : (typeof rsi.daemon_rss_mib === "number"
-      ? rsi.daemon_rss_mib.toFixed(1) + " MiB"
-      : (d.rss_kb ? (d.rss_kb / 1024).toFixed(1) + " MiB" : "—"));
-  const inlineSummary = (d.running ? "运行正常" : "未运行")
-    + " · " + binSummary
-    + " · " + String(rsi.disk_body_columns || 0) + " 磁盘正文";
+// 5. 系统与隐私 (System & Privacy)
+function renderSettingsSystem(inner) {
+  const d = latestState.daemon || {};
+  const rsi = latestState.rsi || {};
+  const zeroOk = rsi.zero_disk_body_ok !== false && Number(rsi.disk_body_columns || 0) === 0;
 
+  // Card 1: Verified Zero-Storage Privacy Audit
+  const privSec = el("div", "ig-section");
+  const privHead = el("div", "ig-header");
+  privHead.appendChild(el("h3", "ig-title", "零存储隐私审计"));
+  privHead.appendChild(el("span", "chip " + (zeroOk ? "ok" : "warn"), zeroOk ? "✓ 0 字节正文落盘" : "需核查"));
+  privSec.appendChild(privHead);
+
+  const privCard = el("div", "ig-card");
+  const hero = el("div", "privacy-hero");
+  const ico = el("div", "privacy-badge-ico");
+  ico.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
+  hero.appendChild(ico);
+  const heroText = el("div", "ig-label-col");
+  heroText.appendChild(el("div", "ig-label", zeroOk ? "已验证：emo 客户端不持久化任何消息正文" : "隐私审计检测到异常列"));
+  heroText.appendChild(el(
+    "div",
+    "ig-desc",
+    "所有消息内容、草稿预览与 E2EE 临时配对密钥仅驻留本机 RAM，SQLite facts.db 仅保存会话路由元数据，零正文列、零遥测、零云端中继。"
+  ));
+  hero.appendChild(heroText);
+  privCard.appendChild(hero);
+  privSec.appendChild(privCard);
+  inner.appendChild(privSec);
+
+  // Card 2: Daemon & Runtime Diagnostics
   const diagSec = el("div", "ig-section");
-  const diagDet = document.createElement("details");
-  diagDet.className = "ig-disclosure";
-  diagDet.setAttribute("data-diagnostics-disclosure", "true");
-  if (diagOpen) diagDet.open = true;
-  diagDet.ontoggle = () => { diagOpen = diagDet.open; };
+  const diagHead = el("div", "ig-header");
+  diagHead.appendChild(el("h3", "ig-title", "守护进程与资源指标"));
+  diagHead.appendChild(el("span", "chip " + (d.running ? "ok" : "err"), d.running ? "运行中" : "未运行"));
+  diagSec.appendChild(diagHead);
 
-  const diagSum = document.createElement("summary");
-  const sumLeft = el("div", "row-inline");
-  sumLeft.appendChild(el("span", "status-dot " + (d.running && zeroOk ? "ok" : "warn")));
-  sumLeft.appendChild(el("span", "", "运行与隐私诊断"));
-  diagSum.appendChild(sumLeft);
+  const diagCard = el("div", "ig-card");
+  diagCard.setAttribute("data-diagnostics-disclosure", "true");
 
-  const sumRight = el("span", "ig-disc-summary-right");
-  sumRight.appendChild(el("span", "", inlineSummary));
-  const chev = document.createElement("span");
-  chev.style.display = "inline-flex";
-  chev.innerHTML = '<svg class="ig-disc-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
-  sumRight.appendChild(chev);
-  diagSum.appendChild(sumRight);
-  diagDet.appendChild(diagSum);
-
-  const diagBody = el("div", "ig-disc-body");
   const rssVal = typeof rsi.daemon_rss_mib === "number"
     ? rsi.daemon_rss_mib.toFixed(1) + " MiB / ≤ " + ((rsi.budgets && rsi.budgets.rss_mib) || 32) + " MiB"
     : (d.rss_kb ? (d.rss_kb / 1024).toFixed(1) + " MiB" : "—");
   const binVal = typeof rsi.binary_mib === "number"
     ? rsi.binary_mib.toFixed(2) + " MiB / ≤ " + ((rsi.budgets && rsi.budgets.binary_mib) || 6) + " MiB"
     : "—";
+  const hostVal = window.__EMO_DESKTOP__
+    ? ("emo.app (" + (window.__EMO_DESKTOP__.appBundleId || "io.emo.desktop") + ") · v" + (window.__EMO_DESKTOP__.version || "0.2.0"))
+    : "Web 浏览器模式";
 
   const diagRows = [
     ["守护进程", d.running ? ("运行中 · PID " + d.pid) : "未运行", d.running ? "ok" : "err"],
+    ["桌面宿主", hostVal, null],
     ["内存占用 (RSS)", rssVal, null],
     ["核心二进制体积", binVal, null],
-    ["监听范围", "127.0.0.1（仅本机）", null],
+    ["监听范围", "127.0.0.1（仅本机回环）", null],
     ["磁盘消息正文列 · RSI Runtime Health", String(rsi.disk_body_columns || 0) + (zeroOk ? "（纯内存零落盘）" : "（异常）"), zeroOk ? "ok" : "warn"]
   ];
   for (const [k, v, dot] of diagRows) {
@@ -5219,34 +6057,65 @@ function renderChannelsWorkspace(root) {
     if (dot) valEl.appendChild(el("span", "status-dot " + dot));
     valEl.appendChild(el("span", "", v));
     r.appendChild(valEl);
-    diagBody.appendChild(r);
+    diagCard.appendChild(r);
   }
-  diagDet.appendChild(diagBody);
-  diagSec.appendChild(diagDet);
-  inner.appendChild(diagSec);
 
-  ws.appendChild(inner);
-  root.appendChild(ws);
+  const sysFoot = el("div", "ig-footer-row");
+  sysFoot.appendChild(el("span", "muted", d.exe_sha256 ? ("SHA-256: " + String(d.exe_sha256).slice(0, 16) + "…") : "本地 Unix Socket IPC"));
+  const sysBtns = el("div", "row-inline");
+  const refBtn = el("button", "btn ghost sm pill", "刷新指标");
+  refBtn.onclick = async () => {
+    await pollDesktopPermissions();
+    await refresh(false);
+    showToast("已刷新系统状态");
+  };
+  sysBtns.appendChild(refBtn);
+  if (window.__EMO_DESKTOP__ && typeof window.__EMO_DESKTOP__.relaunchApp === "function") {
+    const rBtn = el("button", "btn sm pill", relaunchBusy ? "重启中…" : "重启 emo 应用");
+    rBtn.disabled = relaunchBusy;
+    rBtn.onclick = () => relaunchEmoDesktop();
+    sysBtns.appendChild(rBtn);
+  }
+  sysFoot.appendChild(sysBtns);
+  diagCard.appendChild(sysFoot);
+
+  diagSec.appendChild(diagCard);
+  inner.appendChild(diagSec);
 }
 
-function renderAll() {
+function isUserEditingFormIn(containerId) {
+  const elActive = document.activeElement;
+  if (!elActive) return false;
+  const tag = (elActive.tagName || "").toUpperCase();
+  if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return false;
+  if (elActive.id === "chatComposerInput") return false; // Chat composer restores focus safely
+  const root = document.getElementById(containerId);
+  return !!(root && root.contains(elActive));
+}
+
+function renderAll(isBackgroundPoll = false) {
   try { syncRailSelection(); } catch (_) {}
   try { syncInspectorShellClass(); } catch (_) {}
   try { renderChromeMeta(); } catch (_) {}
   try { renderSidebar(); } catch (_) {}
-  try { renderMain(); } catch (_) {}
-  try { renderInspector(); } catch (_) {}
+  if (!isBackgroundPoll || !isUserEditingFormIn("mainPane")) {
+    try { renderMain(); } catch (_) {}
+  }
+  if (!isBackgroundPoll || !isUserEditingFormIn("inspectorDrawer")) {
+    try { renderInspector(); } catch (_) {}
+  }
 }
 
-async function refresh() {
+async function refresh(isBackgroundPoll = false) {
   if (refreshInFlight) return;
   refreshInFlight = true;
   try {
-    const [stateRes, rosterRes, convRes, statusRes] = await Promise.allSettled([
+    const [stateRes, rosterRes, convRes, statusRes, nativePerms] = await Promise.allSettled([
       api("/api/state"),
       api("/api/roster"),
       api("/api/conversations"),
-      api("/api/status")
+      api("/api/status"),
+      pollDesktopPermissions()
     ]);
 
     const next = Object.assign(
@@ -5266,6 +6135,9 @@ async function refresh() {
       if (statusRes.value.macos_permissions) {
         next.macos_permissions = statusRes.value.macos_permissions;
       }
+    }
+    if (nativePerms.status === "fulfilled" && nativePerms.value && nativePerms.value.supported !== false) {
+      next.macos_permissions = nativePerms.value;
     }
 
     if (stateRes.status !== "fulfilled") {
@@ -5323,7 +6195,7 @@ async function refresh() {
       }
     }
 
-    renderAll();
+    renderAll(isBackgroundPoll);
     if (autoSelected) {
       loadConversationMessages(autoSelected.channel_id, autoSelected.conversation_id, true);
     }
@@ -5334,8 +6206,8 @@ async function refresh() {
   }
 }
 
-refresh();
-setInterval(refresh, 3000);
+refresh(false);
+setInterval(() => refresh(true), 3000);
 setInterval(() => {
   if (!activePairing || !activePairing.expires_at_ms) return;
   const node = document.querySelector("[data-pair-countdown]");

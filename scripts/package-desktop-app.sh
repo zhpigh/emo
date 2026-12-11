@@ -89,8 +89,8 @@ generate_app_icon() {
 
   # Render the official emo Plan-1 Flat 2D Swiss Interlock icon directly at every
   # macOS iconset resolution (16..1024px) using pure Python stdlib:
-  # - Apple Sequoia continuous squircle (840/1024, superellipse n=5.4), solid #111417
-  # - 180-deg rotationally symmetric 45-deg interlocking U-arcs (#FFFFFF & #10B981)
+  # - Apple macOS HIG Icon Grid continuous squircle (824/1024 = 80.5%, 100px margin, superellipse n=5.4), solid #111417
+  # - Refined optical-scale 180-deg rotationally symmetric 45-deg interlocking U-arcs (#FFFFFF & #10B981)
   # - 4x4 supersampled AA for small sizes (<=128px) and exact SDF AA for large sizes.
   python3 - "${iconset_dir}" <<'PY'
 import math
@@ -103,10 +103,10 @@ import zlib
 iconset_dir = sys.argv[1]
 
 # Canonical Plan-1 Swiss Interlock geometry (matches assets/emo-logo.svg 1:1)
-SQ_FRAC = 840.0 / 1024.0
+SQ_FRAC = 824.0 / 1024.0
 SQ_N = 5.4
-STROKE_FRAC = 0.105
-GAP_FRAC = 0.081
+STROKE_FRAC = 0.080
+GAP_FRAC = 0.060
 U_OUT_RATIO = 1.24
 INV_SQRT2 = 1.0 / math.sqrt(2.0)
 

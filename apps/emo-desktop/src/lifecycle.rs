@@ -211,12 +211,34 @@ impl DesktopInstanceLock {
 
 /// Ensure the resident `emo daemon` is running and matches the resolved `emo` binary
 /// (respecting inherited `EMO_HOME`).
-/// `emo daemon start` automatically stops and upgrades any stale daemon whose `exe_sha256`
-/// is missing/mismatched or whose IPC schema is outdated; as a defense-in-depth fallback
-/// against older `emo` binaries, if `already_running` is returned without `exe_sha256`,
-/// we explicitly stop and restart once.
+///
+/// When no daemon is currently running, `emo-desktop` spawns `emo daemon` directly
+/// as a child process (placed in its own process group so it stays resident) so
+/// macOS TCC grants (`io.emo.desktop` Screen Recording & Accessibility) flow cleanly
+/// from `emo.app` to `emo-daemon` and its out-of-process plugins.
+///
+/// When a daemon is already running, we delegate to `emo daemon start` so its
+/// `exe_sha256` and IPC schema staleness upgrade logic runs; if an older daemon
+/// reports `already_running` without `exe_sha256`, we stop it and spawn a fresh
+/// direct-child `emo daemon`.
 pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
     let path_env = augmented_path();
+    let status_probe = Command::new(emo_bin)
+        .args(["daemon", "status"])
+        .env("PATH", &path_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output();
+
+    let already_running = status_probe.as_ref().is_ok_and(|out| {
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("\"running\":true")
+    });
+
+    if !already_running {
+        return spawn_daemon_direct_child(emo_bin, &path_env, Duration::from_secs(6));
+    }
+
     let output = Command::new(emo_bin)
         .args(["daemon", "start"])
         .env("PATH", &path_env)
@@ -233,42 +255,11 @@ pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
 
     if output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);
-        // Defense in depth: if an older daemon replied without `exe_sha256`, force a clean restart.
+        // Defense in depth: if an older daemon replied without `exe_sha256`, force a clean restart
+        // as a direct child of `emo-desktop`.
         if stdout.contains("\"already_running\":true") && !stdout.contains("\"exe_sha256\"") {
-            let _ = Command::new(emo_bin)
-                .args(["daemon", "stop"])
-                .env("PATH", &path_env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let retry = Command::new(emo_bin)
-                .args(["daemon", "start"])
-                .env("PATH", &path_env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .map_err(|e| {
-                    format!(
-                        "failed to restart `{}` daemon start: {e}",
-                        emo_bin.display()
-                    )
-                })?;
-            if retry.status.success() {
-                return Ok(());
-            }
-            let stderr = String::from_utf8_lossy(&retry.stderr);
-            let retry_out = String::from_utf8_lossy(&retry.stdout);
-            let detail = if !stderr.trim().is_empty() {
-                stderr.trim()
-            } else {
-                retry_out.trim()
-            };
-            return Err(format!(
-                "`emo daemon start` (after stale upgrade) failed with status {}: {detail}",
-                retry.status
-            ));
+            stop_daemon_best_effort(emo_bin);
+            return spawn_daemon_direct_child(emo_bin, &path_env, Duration::from_secs(6));
         }
         return Ok(());
     }
@@ -284,6 +275,88 @@ pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
         "`emo daemon start` failed with status {}: {detail}",
         output.status
     ))
+}
+
+/// Spawn `emo daemon` directly as a child of `emo-desktop` (in its own process
+/// group on Unix so it survives desktop window shutdown as the single resident
+/// daemon) and wait until `emo daemon status` reports `"running":true`.
+fn spawn_daemon_direct_child(
+    emo_bin: &Path,
+    path_env: &OsStr,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut cmd = Command::new(emo_bin);
+    cmd.arg("daemon")
+        .env("PATH", path_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "failed to spawn direct child `{}` daemon: {e}",
+            emo_bin.display()
+        )
+    })?;
+
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Ok(Some(exit)) = child.try_wait() {
+            return Err(format!(
+                "direct child `emo daemon` exited prematurely with status {exit}"
+            ));
+        }
+
+        let probe = Command::new(emo_bin)
+            .args(["daemon", "status"])
+            .env("PATH", path_env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+
+        if let Ok(out) = probe
+            && out.status.success()
+            && String::from_utf8_lossy(&out.stdout).contains("\"running\":true")
+        {
+            // Reap asynchronously if the daemon ever stops while emo-desktop is alive
+            // without terminating it on emo-desktop shutdown.
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(());
+        }
+
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "timed out after {}ms waiting for direct child `emo daemon` readiness",
+                timeout.as_millis()
+            ));
+        }
+
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
+/// Best-effort graceful stop of `emo daemon` (used prior to app relaunch so
+/// newly granted macOS TCC permissions apply cleanly to the restarted daemon).
+pub fn stop_daemon_best_effort(emo_bin: &Path) {
+    let path_env = augmented_path();
+    let _ = Command::new(emo_bin)
+        .args(["daemon", "stop", "--timeout-ms", "2000"])
+        .env("PATH", &path_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Parse the authenticated loopback URL printed by `emo ui` on stdout.

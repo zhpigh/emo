@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="emo monochrome mark">
-  <!-- Plan 1: Flat 2D Swiss Interlock — Monochrome template mark for menu bar, tray, and docs -->
-  <g fill="none" stroke="#000000" stroke-width="6.80" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M 24.04 12.81 L 13.90 22.95 A 12.80 12.80 0 0 0 32.00 41.05 L 41.05 32.00" />
-    <path d="M 39.96 51.19 L 50.10 41.05 A 12.80 12.80 0 0 0 32.00 22.95 L 22.95 32.00" />
+  <!-- Plan 1: Flat 2D Swiss Interlock — Refined optical-scale monochrome template mark for menu bar, tray, and docs -->
+  <g fill="none" stroke="#000000" stroke-width="5.36" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 25.09 15.36 L 16.30 24.15 A 11.10 11.10 0 0 0 32.00 39.85 L 39.85 32.00" />
+    <path d="M 38.91 48.64 L 47.70 39.85 A 11.10 11.10 0 0 0 32.00 24.15 L 24.15 32.00" />
   </g>
 </svg>

@@ -1,5 +1,6 @@
 //! Minimal initialization script injected into the WebView to expose desktop
-//! host metadata and apply lightweight macOS traffic-light spacing.
+//! host metadata, native macOS TCC permission / relaunch IPC bridge, and
+//! sleek 50px macOS traffic-light-safe chrome spacing.
 
 pub fn current_platform() -> &'static str {
     #[cfg(target_os = "macos")]
@@ -25,30 +26,49 @@ pub fn build_init_script(platform: &str, native_titlebar: bool, version: &str) -
     let macos_css = if native_titlebar {
         concat!(
             "html.emo-desktop-macos .shell {",
-            " grid-template-columns: 76px 332px 1fr;",
+            " grid-template-columns: 50px 312px minmax(0, 1fr);",
             "}\n",
             "html.emo-desktop-macos .shell.with-inspector {",
-            " grid-template-columns: 76px 332px 1fr 316px;",
+            " grid-template-columns: 50px 312px minmax(0, 1fr) 316px;",
             "}\n",
-            "@media (max-width: 1080px) {",
+            "html.emo-desktop-macos .shell.view-settings {",
+            " grid-template-columns: 50px 252px minmax(0, 1fr);",
+            "}\n",
+            "@media (max-width: 1120px) {",
             " html.emo-desktop-macos .shell.with-inspector {",
-            " grid-template-columns: 76px 290px 1fr 284px;",
+            " grid-template-columns: 50px 282px minmax(0, 1fr) 292px;",
             " }",
             "}\n",
-            "@media (max-width: 820px) {",
+            "@media (max-width: 860px) {",
             " html.emo-desktop-macos .shell,",
             " html.emo-desktop-macos .shell.with-inspector {",
-            " grid-template-columns: 74px 264px 1fr;",
+            " grid-template-columns: 50px 264px minmax(0, 1fr);",
+            " }",
+            " html.emo-desktop-macos .shell.view-settings {",
+            " grid-template-columns: 50px 236px minmax(0, 1fr);",
             " }",
             "}\n",
             "html.emo-desktop-macos .rail {",
-            " padding-top: 38px;",
+            " width: 50px;",
+            " min-width: 50px;",
+            " padding-top: 44px;",
+            " border-right: none;",
+            " position: relative;",
             "}\n",
-            "html.emo-desktop-macos .rail-btn.active::before {",
-            " left: -15px;",
+            "html.emo-desktop-macos .rail::after {",
+            " content: \"\";",
+            " position: absolute;",
+            " top: 38px;",
+            " right: 0;",
+            " bottom: 0;",
+            " width: 0.5px;",
+            " background: var(--hairline);",
+            " pointer-events: none;",
             "}\n",
             "html.emo-desktop-macos .sb-head {",
-            " padding-top: 16px;",
+            " height: auto;",
+            " min-height: 40px;",
+            " padding: 44px 12px 6px 16px !important;",
             "}\n",
         )
     } else {
@@ -58,6 +78,50 @@ pub fn build_init_script(platform: &str, native_titlebar: bool, version: &str) -
     format!(
         r#"(function () {{
   try {{
+    var nextReqId = 1;
+    var pending = Object.create(null);
+
+    function callDesktopIpc(type, payload) {{
+      if (!window.ipc || typeof window.ipc.postMessage !== "function") {{
+        return Promise.reject(new Error("desktop IPC unavailable"));
+      }}
+      var id = nextReqId++;
+      var msg = Object.assign({{ type: type, id: id }}, payload || {{}});
+      return new Promise(function (resolve, reject) {{
+        var timer = setTimeout(function () {{
+          if (pending[id]) {{
+            delete pending[id];
+            reject(new Error("desktop IPC timeout: " + type));
+          }}
+        }}, 10000);
+        pending[id] = {{ resolve: resolve, reject: reject, timer: timer }};
+        try {{
+          window.ipc.postMessage(JSON.stringify(msg));
+        }} catch (err) {{
+          clearTimeout(timer);
+          delete pending[id];
+          reject(err);
+        }}
+      }});
+    }}
+
+    Object.defineProperty(window, "__EMO_DESKTOP_RESOLVE__", {{
+      value: function (id, result, errorMsg) {{
+        var entry = pending[id];
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        delete pending[id];
+        if (errorMsg) {{
+          entry.reject(new Error(String(errorMsg)));
+        }} else {{
+          entry.resolve(result);
+        }}
+      }},
+      writable: false,
+      enumerable: false,
+      configurable: false
+    }});
+
     function flashRect(rect, label, opts) {{
       if (!rect || typeof rect !== "object") return false;
       if (!window.ipc || typeof window.ipc.postMessage !== "function") return false;
@@ -82,12 +146,33 @@ pub fn build_init_script(platform: &str, native_titlebar: bool, version: &str) -
       return true;
     }}
 
+    function checkPermissions() {{
+      return callDesktopIpc("check_permissions");
+    }}
+
+    function requestScreenRecording() {{
+      return callDesktopIpc("request_screen_recording");
+    }}
+
+    function requestAccessibility() {{
+      return callDesktopIpc("request_accessibility");
+    }}
+
+    function relaunchApp() {{
+      return callDesktopIpc("relaunch_app");
+    }}
+
     Object.defineProperty(window, "__EMO_DESKTOP__", {{
       value: Object.freeze({{
         platform: "{platform}",
         nativeTitlebar: {native_titlebar},
         version: "{version}",
-        flashRect: flashRect
+        appBundleId: "io.emo.desktop",
+        flashRect: flashRect,
+        checkPermissions: checkPermissions,
+        requestScreenRecording: requestScreenRecording,
+        requestAccessibility: requestAccessibility,
+        relaunchApp: relaunchApp
       }}),
       writable: false,
       configurable: false
@@ -124,17 +209,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn macos_init_script_exposes_metadata_and_traffic_light_padding() {
+    fn macos_init_script_exposes_metadata_tcc_bridge_and_sleek_50px_rail() {
         let js = build_init_script("macos", true, "0.2.0");
         assert!(js.contains("window, \"__EMO_DESKTOP__\""));
         assert!(js.contains("platform: \"macos\""));
         assert!(js.contains("nativeTitlebar: true"));
+        assert!(js.contains("appBundleId: \"io.emo.desktop\""));
         assert!(js.contains("flashRect: flashRect"));
+        assert!(js.contains("checkPermissions: checkPermissions"));
+        assert!(js.contains("requestScreenRecording: requestScreenRecording"));
+        assert!(js.contains("requestAccessibility: requestAccessibility"));
+        assert!(js.contains("relaunchApp: relaunchApp"));
         assert!(js.contains("type: \"flash_rect\""));
         assert!(js.contains("window.ipc.postMessage"));
         assert!(js.contains("emo-desktop-macos"));
-        assert!(js.contains("padding-top: 38px;"));
-        assert!(js.contains("grid-template-columns: 76px 332px 1fr;"));
+        assert!(js.contains("padding-top: 44px;"));
+        assert!(js.contains("top: 38px;"));
+        assert!(js.contains("grid-template-columns: 50px 312px minmax(0, 1fr);"));
+        assert!(js.contains("grid-template-columns: 50px 252px minmax(0, 1fr);"));
     }
 
     #[test]
@@ -143,6 +235,6 @@ mod tests {
         assert!(js.contains("platform: \"linux\""));
         assert!(js.contains("nativeTitlebar: false"));
         assert!(js.contains("emo-desktop-linux"));
-        assert!(!js.contains("padding-top: 38px;"));
+        assert!(!js.contains("padding-top: 44px;"));
     }
 }
