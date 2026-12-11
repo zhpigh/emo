@@ -84,22 +84,27 @@ impl McpClient {
 }
 
 fn find_or_build_loopback_plugin(emo_bin: &Path) -> PathBuf {
-    let bin_dir = emo_bin.parent().expect("emo bin has parent dir");
-    let candidate = bin_dir.join("emo-plugin-loopback");
-    let status = Command::new("cargo")
-        .args([
-            "build",
-            "-p",
-            "emo-plugin-loopback",
-            "--bin",
-            "emo-plugin-loopback",
-        ])
-        .env("CARGO_BUILD_JOBS", "2")
-        .status()
-        .expect("build emo-plugin-loopback");
-    assert!(status.success(), "building emo-plugin-loopback failed");
-    assert!(candidate.is_file());
-    candidate
+    static BUILT_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT_BIN
+        .get_or_init(|| {
+            let bin_dir = emo_bin.parent().expect("emo bin has parent dir");
+            let candidate = bin_dir.join("emo-plugin-loopback");
+            let status = Command::new("cargo")
+                .args([
+                    "build",
+                    "-p",
+                    "emo-plugin-loopback",
+                    "--bin",
+                    "emo-plugin-loopback",
+                ])
+                .env("CARGO_BUILD_JOBS", "2")
+                .status()
+                .expect("build emo-plugin-loopback");
+            assert!(status.success(), "building emo-plugin-loopback failed");
+            assert!(candidate.is_file());
+            candidate
+        })
+        .clone()
 }
 
 fn run_emo(

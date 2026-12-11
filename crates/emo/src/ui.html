@@ -3464,6 +3464,651 @@
     width: 13px;
     height: 13px;
   }
+
+  /* ---- Product Maturity: 3-Step Readiness, Model Presets, Guardrails & Cross-View Continuity ---- */
+  .readiness-card {
+    width: min(540px, 100%);
+    margin: 0 auto;
+    background: var(--bg-surface);
+    border: 0.5px solid var(--hairline-group);
+    border-radius: 14px;
+    box-shadow: var(--shadow-group);
+    text-align: left;
+    overflow: hidden;
+  }
+  .readiness-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 13px 16px 11px;
+    border-bottom: 0.5px solid var(--hairline);
+  }
+  .readiness-head-title {
+    font-size: 13.5px;
+    font-weight: 640;
+    color: var(--text);
+    letter-spacing: -0.01em;
+  }
+  .readiness-steps {
+    display: flex;
+    flex-direction: column;
+  }
+  .readiness-step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 16px;
+    border-bottom: 0.5px solid var(--hairline);
+    min-width: 0;
+  }
+  .readiness-step:last-child {
+    border-bottom: none;
+  }
+  .readiness-step-left {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .readiness-num {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 660;
+    margin-top: 1px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    border: 0.5px solid var(--warn-border);
+  }
+  .readiness-num.done {
+    background: var(--emerald-soft);
+    color: var(--pill-active-text);
+    border-color: rgba(16, 185, 129, 0.28);
+  }
+  .readiness-step-info {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .readiness-step-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.3;
+  }
+  .readiness-step-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+    line-height: 1.38;
+    word-break: break-word;
+  }
+  .readiness-step-acts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  /* Compact collapsible readiness pill at top of sidebar when Chats is non-empty */
+  .readiness-mini-wrap {
+    margin: 4px 10px 8px;
+    border-radius: 10px;
+    border: 0.5px solid var(--warn-border);
+    background: var(--warn-tint);
+    overflow: hidden;
+  }
+  .readiness-mini-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 7px 9px;
+    min-width: 0;
+  }
+  .readiness-mini-btn {
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 560;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    flex: 1 1 0;
+    min-width: 0;
+    text-align: left;
+    padding: 0;
+  }
+  .readiness-mini-btn span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .readiness-mini-close {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+  .readiness-mini-close:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .readiness-mini-body {
+    border-top: 0.5px solid var(--warn-border);
+    padding: 8px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .readiness-mini-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    min-width: 0;
+  }
+  .readiness-mini-row-l {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 0;
+    color: var(--text);
+  }
+  .readiness-mini-row-l span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Apple Frosted Dropdown section headers & online badges */
+  .apple-menu-group {
+    padding: 6px 10px 3px;
+    font-size: 10.5px;
+    font-weight: 620;
+    color: var(--text-tertiary);
+    letter-spacing: 0.02em;
+    user-select: none;
+  }
+  .apple-menu-badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--emerald-soft);
+    color: var(--pill-active-text);
+    flex-shrink: 0;
+  }
+
+  /* Recommended Model Preset Chips */
+  .model-preset-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 7px;
+    min-width: 0;
+  }
+  .model-chip {
+    border: 0.5px solid var(--border-control);
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.2;
+    padding: 4px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .model-chip:hover {
+    background: var(--bg-pill-hover);
+    color: var(--text);
+    border-color: var(--border-control-hover);
+  }
+  .model-chip.active {
+    background: var(--bg-pill-active);
+    color: var(--pill-active-text);
+    border-color: rgba(0, 168, 132, 0.34);
+    font-weight: 600;
+  }
+
+  /* Inline Prerequisite Guardrail Callout Boxes */
+  .guardrail-box {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 13px;
+    border-radius: 10px;
+    font-size: 12px;
+    line-height: 1.48;
+    border: 0.5px solid var(--warn-border);
+    background: var(--warn-tint);
+    color: var(--text);
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .guardrail-box.ok {
+    border-color: rgba(16, 185, 129, 0.28);
+    background: var(--emerald-soft);
+  }
+  .guardrail-box.err {
+    border-color: rgba(217, 48, 37, 0.28);
+    background: var(--err-soft);
+  }
+  .guardrail-box-body {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+  .guardrail-box-text {
+    flex: 1 1 0;
+    min-width: 0;
+    color: var(--text);
+    word-break: break-word;
+  }
+  .guardrail-box-title {
+    font-weight: 620;
+    color: var(--text);
+  }
+  .guardrail-box-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+  }
+  .guardrail-box-acts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+
+  /* Auto-reply live trust hint */
+  .auto-reply-hint {
+    margin-top: 7px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    background: var(--emerald-soft);
+    color: var(--pill-active-text);
+    border: 0.5px solid rgba(16, 185, 129, 0.24);
+  }
+
+  /* Emerald highlight ring when jumping via 1-click guardrail CTA */
+  @keyframes settingRingPulse {
+    0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55), var(--shadow-group); }
+    45% { box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.32), var(--shadow-group); }
+    100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0), var(--shadow-group); }
+  }
+  .setting-highlight-ring {
+    animation: settingRingPulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) 1;
+    border-color: var(--emerald) !important;
+  }
+
+  /* Subtle Return Back Breadcrumb Pill in Settings Header */
+  .return-pill-btn {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 0.5px solid var(--border-control);
+    background: var(--bg-control);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 560;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .return-pill-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  /* @AI Popover Footer Tip & Missing Guide */
+  .at-ai-missing-guide {
+    margin: 6px 4px 4px;
+    padding: 10px 11px;
+    border-radius: 10px;
+    border: 0.5px solid var(--warn-border);
+    background: var(--warn-tint);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .at-ai-missing-text {
+    font-size: 12px;
+    line-height: 1.48;
+    color: var(--text);
+  }
+  .at-ai-foot-tip {
+    margin-top: 6px;
+    padding: 7px 8px 2px;
+    border-top: 0.5px solid var(--hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    flex-wrap: wrap;
+  }
+
+  /* Composer Offline Channel Status Strip */
+  .channel-offline-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    margin: 0 14px 6px;
+    border-radius: 10px;
+    border: 0.5px solid var(--warn-border);
+    background: var(--warn-tint);
+    font-size: 12px;
+    color: var(--text);
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .channel-offline-strip-l {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+
+  /* Scope Modal Channel Not-Ready Tag + 1-click Action Pill (strictly 0-clipping) */
+  .scope-status-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 560;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    white-space: nowrap;
+    flex-shrink: 0;
+    margin-top: 3px;
+  }
+  .scope-status-tag.off {
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+  }
+  .scope-fix-pill {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 0.5px solid var(--warn-border);
+    background: var(--warn-tint);
+    color: var(--warn);
+    font-size: 12px;
+    font-weight: 580;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .scope-fix-pill:hover {
+    background: var(--warn-soft);
+  }
+  .scope-fix-pill.primary {
+    border-color: rgba(0, 168, 132, 0.35);
+    background: var(--bg-pill-active);
+    color: var(--pill-active-text);
+  }
+  .scope-fix-pill.primary:hover {
+    background: var(--accent-soft);
+  }
+
+  /* Goals Prerequisite Check Bar & Template Chips */
+  .prereq-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 15px;
+    border-radius: 12px;
+    border: 0.5px solid var(--warn-border);
+    background: var(--warn-tint);
+    margin-bottom: 16px;
+  }
+  .prereq-bar.all-ok {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 14px;
+    border-color: rgba(16, 185, 129, 0.26);
+    background: var(--emerald-soft);
+  }
+  .prereq-bar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 620;
+    color: var(--text);
+  }
+  .prereq-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .prereq-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    background: var(--bg-surface);
+    border: 0.5px solid var(--hairline-group);
+    color: var(--text);
+    max-width: 100%;
+  }
+  .prereq-item.ok {
+    border-color: rgba(16, 185, 129, 0.28);
+    color: var(--pill-active-text);
+  }
+  .template-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .template-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 0.5px solid var(--border-control);
+    background: var(--bg-control);
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 540;
+    cursor: pointer;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .template-chip:hover {
+    background: var(--bg-pill-active);
+    border-color: rgba(0, 168, 132, 0.34);
+    color: var(--pill-active-text);
+  }
+
+  /* Approvals 3-Step Flow Explainer */
+  .flow-steps-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+    max-width: 600px;
+    margin: 14px auto 16px;
+    text-align: left;
+  }
+  @media (max-width: 640px) {
+    .flow-steps-strip {
+      grid-template-columns: 1fr;
+    }
+  }
+  .flow-step-box {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 0.5px solid var(--hairline-group);
+    background: var(--bg-workspace);
+    min-width: 0;
+  }
+  .flow-step-num {
+    font-size: 11px;
+    font-weight: 660;
+    color: var(--pill-active-text);
+    margin-bottom: 3px;
+  }
+  .flow-step-txt {
+    font-size: 12px;
+    line-height: 1.42;
+    color: var(--text-secondary);
+  }
+
+  /* Contact Hero Subtle Technical ID Disclosure */
+  .tech-id-wrap {
+    margin-top: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .tech-id-pill {
+    border: 0.5px solid var(--hairline-group);
+    background: var(--bg-pill);
+    color: var(--text-tertiary);
+    font-size: 11px;
+    font-family: var(--font-sans);
+    padding: 2px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tech-id-pill:hover {
+    background: var(--bg-pill-hover);
+    color: var(--text-secondary);
+  }
+  .tech-id-pill.revealed {
+    font-family: var(--font-mono);
+    color: var(--text-secondary);
+  }
+
+  /* Quiet Auto-Save Indicator & Clean Collapsed Advanced Disclosure */
+  .autosave-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 560;
+    color: var(--pill-active-text);
+    background: var(--emerald-soft);
+    padding: 2px 9px;
+    border-radius: 999px;
+    opacity: 0;
+    transform: translateY(1px);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  .autosave-pill.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .adv-disc {
+    width: 100%;
+  }
+  .adv-disc > summary {
+    list-style: none;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 540;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    user-select: none;
+    padding: 2px 0;
+    transition: color 0.12s ease;
+  }
+  .adv-disc > summary::-webkit-details-marker { display: none; }
+  .adv-disc > summary:hover { color: var(--text); }
+  .adv-disc > summary::before {
+    content: "▸";
+    font-size: 11px;
+    display: inline-block;
+    transition: transform 0.14s ease;
+  }
+  .adv-disc[open] > summary::before {
+    transform: rotate(90deg);
+  }
+  .adv-disc-body {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 0.5px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .perm-ready-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 16px;
+  }
+  .perm-ready-l {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13px;
+    font-weight: 560;
+    color: var(--pill-active-text);
+  }
 </style>
 </head>
 <body>
@@ -3637,6 +4282,26 @@ let chatScrollState = { key: null, scrollTop: 0, nearBottom: true, msgCount: 0 }
 let unseenActiveCount = 0;
 let forceScrollBottomNext = false;
 let nextOptimisticSeq = 1;
+let readinessCardDismissed = false;
+let readinessMiniExpanded = false;
+let returnRoute = null;         // { view, section?, label } when jumping from a guardrail CTA to Settings
+let revealedTechIds = new Set(); // Contact hero technical IDs toggled open by user (RAM-only)
+let aiFormErrors = {};          // key -> inline validation message (RAM-only)
+let autoSaveTimers = {};        // key -> timer id for quiet "已保存 ✓" pill
+let autoSaveShown = {};         // key -> boolean (RAM-only)
+let expandedAdvSections = new Set(); // "global" | contactKey | chatKey -> keeps 高级选项 open across refresh
+
+function flashAutoSaved(key) {
+  autoSaveShown[key] = true;
+  clearTimeout(autoSaveTimers[key]);
+  const nodes = document.querySelectorAll('[data-autosave-key="' + CSS.escape(key) + '"]');
+  for (const n of nodes) n.classList.add("show");
+  autoSaveTimers[key] = setTimeout(() => {
+    autoSaveShown[key] = false;
+    const curNodes = document.querySelectorAll('[data-autosave-key="' + CSS.escape(key) + '"]');
+    for (const n of curNodes) n.classList.remove("show");
+  }, 2200);
+}
 
 function effectiveUnreadFor(chId, convId, backendUnread = 0) {
   const ck = chatKey(chId, convId);
@@ -4532,7 +5197,125 @@ function pluginStatusMeta(p) {
   if (p.connected) {
     return { state: "connected", label: "已连接", chipCls: "chip ok", dotCls: "status-dot ok" };
   }
+  const macPerms = getEffectiveMacPermissions();
+  const chLow = String((p.channel_id || p.id || "")).toLowerCase();
+  const rawErr = String(p.last_error || "").trim();
+  const errLow = rawErr.toLowerCase();
+  const isDesktopCap = ["wechat", "dingtalk", "slack"].includes(chLow);
+  const needsPerm = !!(
+    (macPerms && macPerms.screen_recording === false && isDesktopCap) ||
+    rawErr.includes("屏幕录制") ||
+    errLow.includes("screen_recording") ||
+    errLow.includes("permissions_missing")
+  );
+  if (needsPerm) {
+    return { state: "permission", label: "需授权", chipCls: "chip warn", dotCls: "status-dot warn" };
+  }
+  const isActuallyConnecting =
+    !rawErr ||
+    errLow === "connecting" ||
+    errLow === "starting" ||
+    errLow === "initialized" ||
+    errLow.startsWith("reconnecting");
+  if (!isActuallyConnecting || ((p.required_env || []).length > 0 && !p.configured)) {
+    return { state: "unauthenticated", label: "未登录", chipCls: "chip warn", dotCls: "status-dot warn" };
+  }
   return { state: "connecting", label: "连接中", chipCls: "chip warn", dotCls: "status-dot warn" };
+}
+
+function isZeroConfigChannel(p) {
+  const id = String((p && (p.channel_id || p.id)) || "").toLowerCase();
+  return ["mail", "email", "apple-mail", "feishu", "lark", "wechat", "dingtalk", "slack", "harness", "ai-harness"].includes(id);
+}
+
+function openPluginCredentialsModal(p) {
+  if (!p) return;
+  closePopover();
+  const bd = document.getElementById("modalBackdrop");
+  bd.replaceChildren();
+  const sheet = el("div", "modal-sheet");
+  const head = el("div", "row-between");
+  head.style.marginBottom = "12px";
+  head.appendChild(el("h3", "modal-title", "连接 " + (p.display_name || p.id)));
+  const xBtn = el("button", "icon-btn");
+  xBtn.type = "button";
+  xBtn.title = "关闭";
+  xBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  xBtn.onclick = closeModal;
+  head.appendChild(xBtn);
+  sheet.appendChild(head);
+
+  const authCaps = pluginAuthCapabilities(p);
+  if (authCaps.length > 0) {
+    const qrBtn = el("button", "btn primary sm pill", "扫码 / 交互式登录");
+    qrBtn.type = "button";
+    qrBtn.style.marginBottom = "12px";
+    qrBtn.onclick = () => {
+      closeModal();
+      startPluginAuth(p.id, {});
+    };
+    sheet.appendChild(qrBtn);
+  }
+
+  const envKeys = [...(p.required_env || []), ...(p.optional_env || [])];
+  const inputs = {};
+  for (const k of envKeys) {
+    const lbl = el("label", "fld");
+    lbl.appendChild(el("span", "", k + ((p.required_env || []).includes(k) ? " *" : "")));
+    const inp = el("input", "inp");
+    inp.type = "password";
+    inp.placeholder = (p.configured_keys || []).includes(k) ? "已配置（输入新值可更新）" : "输入凭据值";
+    inputs[k] = inp;
+    lbl.appendChild(inp);
+    sheet.appendChild(lbl);
+  }
+
+  const foot = el("div", "row-between");
+  foot.style.marginTop = "14px";
+  if (p.configured) {
+    const clrBtn = el("button", "btn danger ghost sm", "清除凭据");
+    clrBtn.type = "button";
+    clrBtn.onclick = async () => {
+      try {
+        await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets/clear", "POST", {});
+        closeModal();
+        showToast("已清除 " + (p.display_name || p.id) + " 凭据");
+        await refresh(false);
+      } catch (e) { showToast(e.message, true); }
+    };
+    foot.appendChild(clrBtn);
+  } else {
+    foot.appendChild(el("span", "muted", "凭据仅存于本机钥匙串/环境"));
+  }
+  const acts = el("div", "row-inline");
+  const cancelB = el("button", "btn sm pill", "取消");
+  cancelB.type = "button";
+  cancelB.onclick = closeModal;
+  const saveB = el("button", "btn primary sm pill", "连接");
+  saveB.type = "button";
+  saveB.onclick = async () => {
+    const secrets = {};
+    for (const [k, inp] of Object.entries(inputs)) {
+      if (inp.value.trim() !== "") secrets[k] = inp.value.trim();
+    }
+    if (Object.keys(secrets).length === 0) {
+      closeModal();
+      return;
+    }
+    try {
+      await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets", "POST", { secrets, merge: true, enable: true });
+      closeModal();
+      showToast("已保存并连接 " + (p.display_name || p.id));
+      await refresh(false);
+    } catch (e) { showToast(e.message, true); }
+  };
+  acts.appendChild(cancelB);
+  acts.appendChild(saveB);
+  foot.appendChild(acts);
+  sheet.appendChild(foot);
+
+  bd.appendChild(sheet);
+  bd.classList.add("show");
 }
 
 function buildStatusChip(p) {
@@ -4829,8 +5612,8 @@ async function locateInSourceApp({ channel, target_kind = "conversation", target
     const hint = (res.hint ? String(res.hint) : "").trim();
     const msg = (res.message ? String(res.message) : "").trim();
     const openPermAction = {
-      label: "去授权辅助功能",
-      onClick: () => switchView("channels", "general")
+      label: "去授权辅助功能 →",
+      onClick: () => navigateToSetting("general", '[data-permission-row="accessibility"]')
     };
 
     if (res.located && res.rect) {
@@ -4926,9 +5709,12 @@ function listScopeChannels() {
     if (!p || !p.channel_id) continue;
     map.set(p.channel_id, {
       channel_id: p.channel_id,
+      plugin_id: p.id || p.channel_id,
       display_name: p.display_name || p.id || p.channel_id,
       enabled: !!p.enabled,
-      connected: !!p.connected
+      connected: !!p.connected,
+      last_error: p.last_error || "",
+      capabilities: Array.isArray(p.capabilities) ? p.capabilities : []
     });
   }
   for (const c of ((latestState && latestState.channels) || [])) {
@@ -4936,9 +5722,12 @@ function listScopeChannels() {
     if (!map.has(c.channel_id)) {
       map.set(c.channel_id, {
         channel_id: c.channel_id,
+        plugin_id: c.channel_id,
         display_name: c.display_name || c.channel_id,
         enabled: true,
-        connected: c.connected !== false
+        connected: c.connected !== false,
+        last_error: "",
+        capabilities: []
       });
     } else {
       const existing = map.get(c.channel_id);
@@ -4953,17 +5742,42 @@ function listScopeChannels() {
     if (!sc || !sc.channel || map.has(sc.channel)) continue;
     map.set(sc.channel, {
       channel_id: sc.channel,
+      plugin_id: sc.channel,
       display_name: channelDisplayName(sc.channel),
       enabled: true,
-      connected: true
+      connected: true,
+      last_error: "",
+      capabilities: []
     });
   }
   return [...map.values()]
-    .filter(c => c.enabled || c.connected)
     .sort((a, b) => {
       const score = (x) => (x.enabled && x.connected ? 0 : (x.enabled ? 1 : 2));
       return score(a) - score(b) || a.display_name.localeCompare(b.display_name);
     });
+}
+
+function getChannelReadinessStatus(ch) {
+  const macPerms = getEffectiveMacPermissions();
+  const chLow = String((ch && ch.channel_id) || "").toLowerCase();
+  const isDesktopCapture = ["wechat", "dingtalk", "slack"].includes(chLow);
+  const rawErr = String((ch && ch.last_error) || "");
+  const errLow = rawErr.toLowerCase();
+  const needsScreenPerm = !!(
+    macPerms &&
+    macPerms.screen_recording === false &&
+    (isDesktopCapture || rawErr.includes("屏幕录制") || errLow.includes("screen_recording"))
+  );
+  if (ch && !ch.enabled) {
+    return { ready: false, kind: "disabled", tag: "渠道未启用", tagCls: "scope-status-tag off", actionLabel: "一键启用", actionPrimary: true };
+  }
+  if (needsScreenPerm) {
+    return { ready: false, kind: "permission", tag: "需授权", tagCls: "scope-status-tag", actionLabel: "去授权 →", actionPrimary: false };
+  }
+  if (ch && !ch.connected) {
+    return { ready: false, kind: "auth", tag: "未登录", tagCls: "scope-status-tag", actionLabel: "去连接 →", actionPrimary: false };
+  }
+  return { ready: true, kind: "ready", tag: "", tagCls: "", actionLabel: "", actionPrimary: false };
 }
 
 function buildDirectoryItems() {
@@ -5329,12 +6143,406 @@ function pendingApprovalsCountFor(channelId, convId) {
   ).length;
 }
 
-const KNOWN_HARNESSES = ["claude-code", "codex", "gemini", "antigravity"];
+const KNOWN_HARNESSES = ["claude-code", "codex", "gemini", "antigravity", "cursor", "opencode"];
+const HARNESS_MODEL_PRESETS = {
+  "claude-code": ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
+  "codex": ["gpt-5.3-codex", "gpt-5.2-codex", "o4-mini"],
+  "gemini": ["gemini-2.5-pro", "gemini-2.5-flash"],
+  "antigravity": ["gemini-2.5-pro", "gemini-2.5-flash", "claude-sonnet-4-6"],
+  "cursor": ["claude-sonnet-4-6", "gpt-5.3-codex", "gemini-2.5-pro"],
+  "opencode": ["claude-sonnet-4-6", "gpt-5.3-codex", "gemini-2.5-pro"]
+};
+const DEFAULT_MODEL_PRESETS = ["claude-sonnet-4-6", "gpt-5.3-codex", "gemini-2.5-pro"];
 const POLICY_OPTIONS = [
   ["require_approval", "需确认"],
   ["auto_reply", "自动回复"],
   ["manual_only", "仅人工"]
 ];
+
+function getRecommendedModelsForHarness(harness) {
+  const h = String(harness || "").trim().toLowerCase();
+  if (!h) return DEFAULT_MODEL_PRESETS;
+  if (HARNESS_MODEL_PRESETS[h]) return HARNESS_MODEL_PRESETS[h];
+  if (h.includes("claude")) return HARNESS_MODEL_PRESETS["claude-code"];
+  if (h.includes("codex") || h.includes("openai") || h.includes("gpt")) return HARNESS_MODEL_PRESETS["codex"];
+  if (h.includes("gemini")) return HARNESS_MODEL_PRESETS["gemini"];
+  if (h.includes("antigravity")) return HARNESS_MODEL_PRESETS["antigravity"];
+  if (h.includes("cursor")) return HARNESS_MODEL_PRESETS["cursor"];
+  return DEFAULT_MODEL_PRESETS;
+}
+
+// ---- Unified System Readiness & Prerequisite Guardrails ----
+function getReadiness() {
+  const plugins = (latestState && latestState.plugins) || [];
+  const channels = (latestState && latestState.channels) || [];
+  const connectedIds = new Set();
+  for (const p of plugins) {
+    if (p && p.enabled && p.connected && p.channel_id) connectedIds.add(p.channel_id);
+  }
+  for (const c of channels) {
+    if (c && c.channel_id && c.connected !== false) connectedIds.add(c.channel_id);
+  }
+  const macPerms = getEffectiveMacPermissions();
+  const scrMissing = !!(macPerms && macPerms.screen_recording === false);
+  const needsScreenPerm = scrMissing && plugins.some(p => {
+    if (!p) return false;
+    const chLow = String(p.channel_id || p.id || "").toLowerCase();
+    const err = String(p.last_error || "");
+    return ["wechat", "dingtalk", "slack"].includes(chLow) || err.includes("屏幕录制") || err.toLowerCase().includes("screen_recording");
+  });
+
+  const loadedChatsCount = latestState ? buildUnifiedChats().length : 0;
+  const loadedContactsCount = latestState ? buildDirectoryItems().length : 0;
+  const globalRule = findResponderRule("global", null, null) || (latestState && latestState.responder_global) || {};
+  const globalHarness = String(globalRule.harness || "").trim();
+  const globalModel = String(globalRule.model || "").trim();
+  const globalPolicy = globalRule.policy || "require_approval";
+  const liveHarnesses = getConnectedAiHarnesses().filter(h => h.live);
+  // Picking a local AI Harness alone makes AI ready; model automatically follows that Harness's own default unless overridden.
+  const aiConfigured = !!globalHarness;
+
+  const step1Ready = connectedIds.size > 0;
+  const step2Ready = loadedChatsCount > 0 || loadedContactsCount > 0;
+  const step3Ready = aiConfigured;
+  const completedSteps = (step1Ready ? 1 : 0) + (step2Ready ? 1 : 0) + (step3Ready ? 1 : 0);
+  const allReady = step1Ready && step2Ready && step3Ready;
+
+  return {
+    connectedCount: connectedIds.size,
+    totalPlugins: plugins.length,
+    needsScreenPerm,
+    step1Ready,
+    loadedChatsCount,
+    loadedContactsCount,
+    step2Ready,
+    globalHarness,
+    globalModel,
+    globalPolicy,
+    liveHarnesses,
+    aiConfigured,
+    step3Ready,
+    completedSteps,
+    totalSteps: 3,
+    allReady,
+    missingMacPerms: hasMissingMacPermissions()
+  };
+}
+
+function requireAiConfigured(localHarness = "", localModel = "") {
+  const r = getReadiness();
+  const effHarness = String(localHarness || "").trim() || r.globalHarness;
+  const effModel = String(localModel || "").trim() || r.globalModel;
+  const missingHarness = !effHarness;
+  const ok = !missingHarness;
+  const reason = missingHarness
+    ? "尚未选择默认 AI（或为此对象单独指定 AI），启用后无法生成回复。"
+    : "";
+  return {
+    ok,
+    effectiveHarness: effHarness,
+    effectiveModel: effModel,
+    missingHarness,
+    missingModel: false,
+    reason
+  };
+}
+
+async function quickSelectLiveAi(harnessOverride = null) {
+  const r = getReadiness();
+  const target = harnessOverride || r.liveHarnesses[0];
+  if (!target) {
+    navigateToSetting("ai", "[data-ai-config-card]");
+    return;
+  }
+  const hId = target.id || target.name || "claude-code";
+  try {
+    await api("/api/responder/global", "POST", {
+      harness: hId,
+      model: "",
+      policy: r.globalPolicy || "require_approval",
+      max_auto_turns_per_min: 6
+    });
+    delete responderDrafts["global"];
+    showToast("已一键选用在线 AI · " + hId + "（使用其默认模型）");
+    await refresh(false);
+  } catch (e) {
+    showToast("设置默认 AI 失败: " + e.message, true);
+  }
+}
+
+const VIEW_LABELS = {
+  chats: "Chats",
+  directory: "Contacts",
+  approvals: "待确认发送",
+  goals: "AI 任务",
+  channels: "设置"
+};
+
+function navigateToSetting(section = "ai", highlightSelector = null) {
+  if (currentView !== "channels") {
+    returnRoute = {
+      view: currentView,
+      label: VIEW_LABELS[currentView] || "返回"
+    };
+  }
+  closeModal();
+  closePopover();
+  atAiState.open = false;
+  switchView("channels", section);
+  if (highlightSelector) {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const target = document.querySelector(highlightSelector);
+        if (!target) return;
+        try { target.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) {}
+        target.classList.remove("setting-highlight-ring");
+        void target.offsetWidth;
+        target.classList.add("setting-highlight-ring");
+        setTimeout(() => target.classList.remove("setting-highlight-ring"), 1900);
+      });
+    });
+  }
+}
+
+function isOpaqueTechnicalId(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  if (/^(user:|chat:|conv:|group:|dm:)?(ou_|oc_|on_|om_|cli_|wxid_|chat_|room_|u_|c_|g_)[a-zA-Z0-9_-]{4,}$/i.test(s)) return true;
+  if (/^[0-9a-f]{16,}$/i.test(s)) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return true;
+  if (s.length >= 24 && !/\s/.test(s) && !s.includes("@")) return true;
+  return false;
+}
+
+function resolveTargetDisplayName(channelId, targetId) {
+  if (!targetId) return "—";
+  const r = rosterEntryFor(channelId, targetId);
+  if (r && r.title && r.title !== targetId) return r.title;
+  const cv = ((latestState && latestState.conversations) || []).find(c => c && c.channel === channelId && c.conversation_id === targetId);
+  if (cv && cv.title && cv.title !== targetId) return cv.title;
+  const ct = ((latestState && latestState.contacts) || []).find(c => c && c.channel === channelId && c.contact_id === targetId);
+  if (ct && ct.display_name && ct.display_name !== targetId) return ct.display_name;
+  return targetId;
+}
+
+async function ensureConversationInChats(channelId, convId, title, kind) {
+  try {
+    await api("/api/conversation-scope", "PUT", {
+      channel: channelId,
+      add_id: convId
+    });
+  } catch (_) {}
+  try {
+    await api("/api/roster/pin", "POST", {
+      channel: channelId,
+      conversation_id: convId,
+      title: title || convId,
+      kind: kind || "direct"
+    });
+  } catch (_) {}
+}
+
+async function removeConversationFromChats(channelId, convId) {
+  const scope = getChannelScope("conversations", channelId);
+  const res = await api("/api/roster/unpin", "POST", {
+    channel: channelId,
+    conversation_id: convId
+  });
+  if (scope.mode !== "all") {
+    try {
+      await api("/api/conversation-scope", "PUT", {
+        channel: channelId,
+        remove_id: convId
+      });
+    } catch (_) {}
+  }
+  return { stillSurfaced: !!(res && res.still_surfaced), channelAllMode: scope.mode === "all" };
+}
+
+function buildReadinessCard() {
+  const r = getReadiness();
+  if (r.allReady) return null;
+
+  const card = el("div", "readiness-card");
+  card.setAttribute("data-readiness-card", "true");
+
+  const head = el("div", "readiness-head");
+  head.appendChild(el("span", "readiness-head-title", "3 步快速开始"));
+  head.appendChild(el("span", "chip " + (r.completedSteps >= 2 ? "ok" : "warn"), "已完成 " + r.completedSteps + " / 3"));
+  card.appendChild(head);
+
+  const stepsWrap = el("div", "readiness-steps");
+
+  // Step 1: Channels
+  const s1 = el("div", "readiness-step");
+  const s1L = el("div", "readiness-step-left");
+  s1L.appendChild(el("span", "readiness-num" + (r.step1Ready ? " done" : ""), r.step1Ready ? "✓" : "1"));
+  const s1Info = el("div", "readiness-step-info");
+  s1Info.appendChild(el("div", "readiness-step-title", "渠道连接"));
+  const s1Desc = r.step1Ready
+    ? ("已连 " + r.connectedCount + " 个渠道" + (r.needsScreenPerm ? " · 桌面渠道待授屏幕录制权限" : ""))
+    : (r.needsScreenPerm ? "微信 / 钉钉 / Slack 需先授予 macOS 屏幕录制权限" : "启用并连接至少 1 个聊天渠道即可开始同步");
+  s1Info.appendChild(el("div", "readiness-step-sub", s1Desc));
+  s1L.appendChild(s1Info);
+  s1.appendChild(s1L);
+
+  const s1Acts = el("div", "readiness-step-acts");
+  if (r.needsScreenPerm) {
+    const pBtn = el("button", "btn sm pill" + (r.step1Ready ? "" : " primary"), "授权桌面渠道");
+    pBtn.type = "button";
+    pBtn.onclick = () => navigateToSetting("general", "[data-permissions-card]");
+    s1Acts.appendChild(pBtn);
+  }
+  if (!r.step1Ready) {
+    const cBtn = el("button", "btn primary sm pill", "去连接渠道");
+    cBtn.type = "button";
+    cBtn.onclick = () => navigateToSetting("channels", "[data-plugins-section]");
+    s1Acts.appendChild(cBtn);
+  } else if (!r.needsScreenPerm) {
+    s1Acts.appendChild(el("span", "chip ok", "已就绪"));
+  }
+  s1.appendChild(s1Acts);
+  stepsWrap.appendChild(s1);
+
+  // Step 2: Scope
+  const s2 = el("div", "readiness-step");
+  const s2L = el("div", "readiness-step-left");
+  s2L.appendChild(el("span", "readiness-num" + (r.step2Ready ? " done" : ""), r.step2Ready ? "✓" : "2"));
+  const s2Info = el("div", "readiness-step-info");
+  s2Info.appendChild(el("div", "readiness-step-title", "选择要管理的会话与联系人"));
+  s2Info.appendChild(el(
+    "div",
+    "readiness-step-sub",
+    r.step2Ready
+      ? ("已加载 " + r.loadedChatsCount + " 个会话 · " + r.loadedContactsCount + " 位联系人")
+      : "按需挑选关注的会话或群聊，正文与头像 0 落盘"
+  ));
+  s2L.appendChild(s2Info);
+  s2.appendChild(s2L);
+
+  const s2Acts = el("div", "readiness-step-acts");
+  if (!r.step2Ready) {
+    const scBtn = el("button", "btn primary sm pill", "选择加载范围");
+    scBtn.type = "button";
+    scBtn.onclick = () => openSyncScopeSheet("conversations");
+    s2Acts.appendChild(scBtn);
+  } else {
+    s2Acts.appendChild(el("span", "chip ok", "已就绪"));
+  }
+  s2.appendChild(s2Acts);
+  stepsWrap.appendChild(s2);
+
+  // Step 3: Default AI
+  const s3 = el("div", "readiness-step");
+  const s3L = el("div", "readiness-step-left");
+  s3L.appendChild(el("span", "readiness-num" + (r.step3Ready ? " done" : ""), r.step3Ready ? "✓" : "3"));
+  const s3Info = el("div", "readiness-step-info");
+  s3Info.appendChild(el("div", "readiness-step-title", "选择默认 AI 助手"));
+  s3Info.appendChild(el(
+    "div",
+    "readiness-step-sub",
+    r.step3Ready
+      ? ("已就绪 · " + r.globalHarness + " · " + (r.globalModel || "默认模型"))
+      : "选择本机在线或常用 AI 后，即可随时 @AI 起草、开启接管与运行目标"
+  ));
+  s3L.appendChild(s3Info);
+  s3.appendChild(s3L);
+
+  const s3Acts = el("div", "readiness-step-acts");
+  if (!r.step3Ready) {
+    if (r.liveHarnesses.length > 0) {
+      const oneClick = el("button", "btn primary sm pill", "一键选用当前在线 AI");
+      oneClick.type = "button";
+      oneClick.onclick = () => quickSelectLiveAi();
+      s3Acts.appendChild(oneClick);
+    }
+    const aiBtn = el("button", r.liveHarnesses.length > 0 ? "btn sm pill" : "btn primary sm pill", "去配置 AI");
+    aiBtn.type = "button";
+    aiBtn.onclick = () => navigateToSetting("ai", "[data-ai-config-card]");
+    s3Acts.appendChild(aiBtn);
+  } else {
+    s3Acts.appendChild(el("span", "chip ok", "已就绪"));
+  }
+  s3.appendChild(s3Acts);
+  stepsWrap.appendChild(s3);
+
+  card.appendChild(stepsWrap);
+  return card;
+}
+
+function buildMiniReadinessPill() {
+  const r = getReadiness();
+  if (r.allReady || readinessCardDismissed) return null;
+
+  const missingText = !r.step1Ready
+    ? "待连接渠道"
+    : (!r.step3Ready ? "未选择默认 AI" : (r.needsScreenPerm ? "桌面渠道待授权" : "待完成初始化"));
+
+  const wrap = el("div", "readiness-mini-wrap");
+  wrap.setAttribute("data-readiness-pill", "true");
+
+  const bar = el("div", "readiness-mini-bar");
+  const toggleBtn = el("button", "readiness-mini-btn");
+  toggleBtn.type = "button";
+  toggleBtn.appendChild(el("span", "status-dot warn"));
+  toggleBtn.appendChild(el("span", "", "准备进度 " + r.completedSteps + "/3 · " + missingText));
+  toggleBtn.onclick = () => {
+    readinessMiniExpanded = !readinessMiniExpanded;
+    renderSidebar();
+  };
+  bar.appendChild(toggleBtn);
+
+  const closeBtn = el("button", "readiness-mini-close", "✕");
+  closeBtn.type = "button";
+  closeBtn.title = "暂不提示";
+  closeBtn.onclick = () => {
+    readinessCardDismissed = true;
+    renderSidebar();
+  };
+  bar.appendChild(closeBtn);
+  wrap.appendChild(bar);
+
+  if (readinessMiniExpanded) {
+    const body = el("div", "readiness-mini-body");
+    const items = [
+      {
+        done: r.step1Ready && !r.needsScreenPerm,
+        label: r.step1Ready ? ("已连 " + r.connectedCount + " 渠道") : "连接渠道",
+        actLabel: r.needsScreenPerm ? "授权桌面渠道" : (r.step1Ready ? "" : "去连接"),
+        onClick: () => navigateToSetting(r.needsScreenPerm ? "general" : "channels", r.needsScreenPerm ? "[data-permissions-card]" : "[data-plugins-section]")
+      },
+      {
+        done: r.step2Ready,
+        label: r.step2Ready ? ("已加载 " + r.loadedChatsCount + " 会话") : "选择加载范围",
+        actLabel: r.step2Ready ? "" : "去选择",
+        onClick: () => openSyncScopeSheet("conversations")
+      },
+      {
+        done: r.step3Ready,
+        label: r.step3Ready ? (r.globalHarness + (r.globalModel ? (" · " + r.globalModel) : " · 默认模型")) : "未选择默认 AI",
+        actLabel: r.step3Ready ? "" : (r.liveHarnesses.length > 0 ? "一键选用" : "去选择"),
+        onClick: () => r.liveHarnesses.length > 0 ? quickSelectLiveAi() : navigateToSetting("ai", "[data-ai-config-card]")
+      }
+    ];
+    for (const it of items) {
+      const row = el("div", "readiness-mini-row");
+      const lhs = el("div", "readiness-mini-row-l");
+      lhs.appendChild(el("span", "status-dot " + (it.done ? "ok" : "warn")));
+      lhs.appendChild(el("span", "", it.label));
+      row.appendChild(lhs);
+      if (it.actLabel) {
+        const b = el("button", "btn link sm", it.actLabel);
+        b.type = "button";
+        b.style.fontSize = "11px";
+        b.onclick = it.onClick;
+        row.appendChild(b);
+      }
+      body.appendChild(row);
+    }
+    wrap.appendChild(body);
+  }
+  return wrap;
+}
 
 function policyLabel(policy) {
   const found = POLICY_OPTIONS.find(p => p[0] === policy);
@@ -5433,7 +6641,12 @@ function openAppleDropdown(trigger, options, currentValue, onSelect) {
 
   const renderMenuItems = () => {
     portal.replaceChildren();
+    let lastGroup = null;
     options.forEach((opt, idx) => {
+      if (opt.groupHeader && opt.groupHeader !== lastGroup) {
+        lastGroup = opt.groupHeader;
+        portal.appendChild(el("div", "apple-menu-group", opt.groupHeader));
+      }
       const isSel = opt.value === currentValue;
       const isFoc = activeAppleMenu && idx === activeAppleMenu.focusIdx;
       const item = el("button", "apple-menu-item" + (isSel ? " selected" : "") + (isFoc ? " focused" : ""));
@@ -5448,6 +6661,9 @@ function openAppleDropdown(trigger, options, currentValue, onSelect) {
         item.appendChild(dot);
       }
       item.appendChild(el("span", "apple-menu-item-label", opt.label));
+      if (opt.badge) {
+        item.appendChild(el("span", "apple-menu-badge", opt.badge));
+      }
       if (typeof opt.count === "number") {
         item.appendChild(el("span", "apple-menu-item-count", String(opt.count)));
       }
@@ -5571,16 +6787,41 @@ function buildAppleDropdown({ options = [], value = "", variant = "field", title
 
 window.addEventListener("resize", () => closeAppleDropdown(false));
 
-function buildHarnessField(initialHarness, onChange) {
+function buildHarnessField(initialHarness, onChange, opts = {}) {
   const wrap = el("div", "");
   wrap.style.minWidth = "0";
   wrap.style.width = "100%";
-  const isCustom = !!initialHarness && !KNOWN_HARNESSES.includes(initialHarness);
-  const options = [{ value: "", label: "未指定" }];
-  for (const h of KNOWN_HARNESSES) {
-    options.push({ value: h, label: h });
+
+  const liveList = getConnectedAiHarnesses().filter(h => h.live);
+  const liveIds = new Set(liveList.map(h => h.id));
+  const allOptionIds = new Set([...liveIds, ...KNOWN_HARNESSES]);
+  const isCustom = !!initialHarness && !allOptionIds.has(initialHarness);
+
+  const emptyLabel = opts.allowInherit
+    ? (opts.globalHarness ? ("继承全局（" + opts.globalHarness + "）") : "未指定（全局未配置）")
+    : "未指定";
+  const options = [{ value: "", label: emptyLabel }];
+
+  if (liveList.length > 0) {
+    for (const lh of liveList) {
+      options.push({
+        value: lh.id,
+        label: lh.name || lh.id,
+        dotColor: "#10b981",
+        badge: "在线",
+        groupHeader: "本机实时在线"
+      });
+    }
   }
-  options.push({ value: "__custom__", label: "自定义..." });
+  for (const h of KNOWN_HARNESSES) {
+    if (liveIds.has(h)) continue;
+    options.push({
+      value: h,
+      label: h,
+      groupHeader: liveList.length > 0 ? "常用 AI Harness" : "支持的标准 Harness"
+    });
+  }
+  options.push({ value: "__custom__", label: "自定义...", groupHeader: "其他" });
 
   const customInp = el("input", "inp");
   customInp.placeholder = "输入自定义 Harness 名称";
@@ -5610,7 +6851,68 @@ function buildHarnessField(initialHarness, onChange) {
   wrap.appendChild(customInp);
   return {
     node: wrap,
-    getValue: () => (sel.value === "__custom__" ? customInp.value.trim() : sel.value)
+    getValue: () => (sel.value === "__custom__" ? customInp.value.trim() : sel.value),
+    setValue: (val) => {
+      if (val && !allOptionIds.has(val)) {
+        sel.value = "__custom__";
+        customInp.value = val;
+        customInp.style.display = "block";
+      } else {
+        sel.value = val || "";
+        customInp.style.display = "none";
+      }
+    }
+  };
+}
+
+function buildModelPickerField(initialModel, getHarnessFn, onChange, placeholderText = "选择下方推荐模型或输入自定义模型 ID") {
+  const wrap = el("div", "");
+  wrap.style.minWidth = "0";
+  wrap.style.width = "100%";
+
+  const inp = el("input", "inp");
+  inp.placeholder = placeholderText;
+  inp.value = initialModel || "";
+
+  const chipsWrap = el("div", "model-preset-chips");
+  chipsWrap.setAttribute("data-model-presets", "true");
+
+  const renderChips = () => {
+    chipsWrap.replaceChildren();
+    const curHarness = typeof getHarnessFn === "function" ? getHarnessFn() : "";
+    const presets = getRecommendedModelsForHarness(curHarness);
+    const curVal = inp.value.trim();
+    for (const modelId of presets) {
+      const chip = el("button", "model-chip" + (curVal === modelId ? " active" : ""), modelId);
+      chip.type = "button";
+      chip.setAttribute("data-model-preset", modelId);
+      chip.title = "点击填入推荐模型 " + modelId;
+      chip.onclick = () => {
+        inp.value = modelId;
+        renderChips();
+        if (typeof onChange === "function") onChange(modelId);
+      };
+      chipsWrap.appendChild(chip);
+    }
+  };
+
+  inp.oninput = () => {
+    renderChips();
+    if (typeof onChange === "function") onChange(inp.value);
+  };
+
+  renderChips();
+  wrap.appendChild(inp);
+  wrap.appendChild(chipsWrap);
+  return {
+    node: wrap,
+    input: inp,
+    getValue: () => inp.value.trim(),
+    setValue: (v) => {
+      inp.value = v || "";
+      renderChips();
+    },
+    refreshPresets: renderChips
   };
 }
 
@@ -6094,16 +7396,22 @@ async function openSyncScopeSheet(initialResource = "contacts", focusChannel = n
       emp.style.padding = "28px 16px";
       emp.appendChild(el("h3", "", "暂无已配置渠道"));
       emp.appendChild(el("p", "", "请先前往「设置 → 渠道连接」启用并连接渠道插件。"));
+      const goChBtn = el("button", "btn primary sm pill", "前往渠道连接 →");
+      goChBtn.type = "button";
+      goChBtn.onclick = () => navigateToSetting("channels", "[data-plugins-section]");
+      emp.appendChild(goChBtn);
       card.appendChild(emp);
     } else {
       for (const ch of channels) {
         const draft = getDraft(activeResource, ch.channel_id);
+        const chStatus = getChannelReadinessStatus(ch);
         const isAll = draft.mode === "all";
-        const isExpanded = expandedChannel === ch.channel_id && !isAll;
+        const isExpanded = chStatus.ready && expandedChannel === ch.channel_id && !isAll;
         const wrap = el("div", "");
         wrap.setAttribute("data-scope-channel", ch.channel_id);
 
         const togglePicker = () => {
+          if (!chStatus.ready) return;
           if (isExpanded) {
             expandedChannel = null;
           } else {
@@ -6115,8 +7423,8 @@ async function openSyncScopeSheet(initialResource = "contacts", focusChannel = n
           renderSheet();
         };
 
-        const row = el("div", "scope-channel-row" + (!isAll ? " pickable" : ""));
-        if (!isAll) {
+        const row = el("div", chStatus.ready ? ("scope-channel-row" + (!isAll ? " pickable" : "")) : "scope-channel-row");
+        if (chStatus.ready && !isAll) {
           row.onclick = (ev) => {
             if (ev.target && typeof ev.target.closest === "function" && ev.target.closest(".seg-ctrl, .scope-pick-btn")) return;
             togglePicker();
@@ -6126,56 +7434,94 @@ async function openSyncScopeSheet(initialResource = "contacts", focusChannel = n
         left.appendChild(makeAvatar(ch.display_name, ch.channel_id, ch.channel_id, ch.display_name, "sm"));
         const meta = el("div", "scope-channel-meta");
         meta.appendChild(el("div", "scope-channel-name", ch.display_name));
-        const stText = isAll
-          ? ("全部" + nounShort + "已加载")
-          : (draft.selectedIds.size > 0
-            ? ("仅指定 · 已选 " + draft.selectedIds.size + " 项")
-            : "仅指定 · 暂未选择");
-        meta.appendChild(el("div", "scope-channel-status" + (isAll ? " all-mode" : ""), stText));
+        if (!chStatus.ready) {
+          const stTag = el("span", chStatus.tagCls, chStatus.tag);
+          stTag.setAttribute("data-scope-channel-unready", chStatus.kind);
+          meta.appendChild(stTag);
+        } else {
+          const stText = isAll
+            ? ("全部" + nounShort + "已加载")
+            : (draft.selectedIds.size > 0
+              ? ("仅指定 · 已选 " + draft.selectedIds.size + " 项")
+              : "仅指定 · 暂未选择");
+          meta.appendChild(el("div", "scope-channel-status" + (isAll ? " all-mode" : ""), stText));
+        }
         left.appendChild(meta);
         row.appendChild(left);
 
         const ctrls = el("div", "scope-channel-controls scope-channel-actions");
-        const modeSeg = el("div", "seg-ctrl sm");
-        for (const [mv, ml] of [["selected", "仅指定"], ["all", "加载全部"]]) {
-          const mb = el("button", "seg-btn" + (draft.mode === mv ? " active" : ""), ml);
-          mb.type = "button";
-          mb.setAttribute("data-scope-mode", ch.channel_id + ":" + mv);
-          mb.onclick = (ev) => {
-            ev.stopPropagation();
-            if (draft.mode !== mv) {
-              draft.mode = mv;
-              draft.dirty = true;
-            }
-            if (mv === "selected") {
-              expandedChannel = ch.channel_id;
-              pickerSearch = "";
-              pickerKind = "all";
-              ensurePickerLoaded(activeResource, ch.channel_id);
-            } else if (expandedChannel === ch.channel_id) {
-              expandedChannel = null;
-            }
-            renderSheet();
-          };
-          modeSeg.appendChild(mb);
-        }
-        ctrls.appendChild(modeSeg);
-
-        if (!isAll) {
-          const pickBtn = el(
+        if (!chStatus.ready) {
+          const fixBtn = el(
             "button",
-            "scope-pick-btn" + (isExpanded ? " open" : ""),
-            isExpanded ? "收起" : "挑选"
+            "scope-fix-pill" + (chStatus.actionPrimary ? " primary" : ""),
+            chStatus.actionLabel
           );
-          pickBtn.type = "button";
-          pickBtn.title = isExpanded ? "收起列表" : ("挑选" + noun);
-          pickBtn.setAttribute("aria-label", isExpanded ? "收起列表" : ("挑选" + noun));
-          pickBtn.setAttribute("data-scope-pick", ch.channel_id);
-          pickBtn.onclick = (ev) => {
+          fixBtn.type = "button";
+          fixBtn.setAttribute("data-scope-fix", ch.channel_id + ":" + chStatus.kind);
+          fixBtn.onclick = async (ev) => {
             ev.stopPropagation();
-            togglePicker();
+            if (chStatus.kind === "permission") {
+              navigateToSetting("general", "[data-permissions-card]");
+            } else if (chStatus.kind === "disabled") {
+              fixBtn.disabled = true;
+              fixBtn.textContent = "启用中…";
+              try {
+                await api("/api/plugins/" + encodeURIComponent(ch.plugin_id || ch.channel_id) + "/enable", "POST", {});
+                showToast("已启用 " + ch.display_name);
+                await refresh(false);
+                if (bd.classList.contains("show")) renderSheet();
+              } catch (err) {
+                fixBtn.disabled = false;
+                fixBtn.textContent = chStatus.actionLabel;
+                showToast("启用失败: " + err.message, true);
+              }
+            } else {
+              navigateToSetting("channels", '[data-plugin-card="' + (ch.plugin_id || ch.channel_id) + '"]');
+            }
           };
-          ctrls.appendChild(pickBtn);
+          ctrls.appendChild(fixBtn);
+        } else {
+          const modeSeg = el("div", "seg-ctrl sm");
+          for (const [mv, ml] of [["selected", "仅指定"], ["all", "加载全部"]]) {
+            const mb = el("button", "seg-btn" + (draft.mode === mv ? " active" : ""), ml);
+            mb.type = "button";
+            mb.setAttribute("data-scope-mode", ch.channel_id + ":" + mv);
+            mb.onclick = (ev) => {
+              ev.stopPropagation();
+              if (draft.mode !== mv) {
+                draft.mode = mv;
+                draft.dirty = true;
+              }
+              if (mv === "selected") {
+                expandedChannel = ch.channel_id;
+                pickerSearch = "";
+                pickerKind = "all";
+                ensurePickerLoaded(activeResource, ch.channel_id);
+              } else if (expandedChannel === ch.channel_id) {
+                expandedChannel = null;
+              }
+              renderSheet();
+            };
+            modeSeg.appendChild(mb);
+          }
+          ctrls.appendChild(modeSeg);
+
+          if (!isAll) {
+            const pickBtn = el(
+              "button",
+              "scope-pick-btn" + (isExpanded ? " open" : ""),
+              isExpanded ? "收起" : "挑选"
+            );
+            pickBtn.type = "button";
+            pickBtn.title = isExpanded ? "收起列表" : ("挑选" + noun);
+            pickBtn.setAttribute("aria-label", isExpanded ? "收起列表" : ("挑选" + noun));
+            pickBtn.setAttribute("data-scope-pick", ch.channel_id);
+            pickBtn.onclick = (ev) => {
+              ev.stopPropagation();
+              togglePicker();
+            };
+            ctrls.appendChild(pickBtn);
+          }
         }
 
         row.appendChild(ctrls);
@@ -6317,7 +7663,18 @@ async function openSyncScopeSheet(initialResource = "contacts", focusChannel = n
 
     // Footer
     const foot = el("div", "scope-sheet-foot");
-    foot.appendChild(el("span", "scope-foot-note", "仅存渠道范围与 ID 元数据 · 正文与头像 0 落盘"));
+    const footLeft = el("div", "scope-foot-note");
+    footLeft.appendChild(el("span", "", "仅存范围与 ID 元数据 · 正文与头像 0 落盘 · "));
+    const manualSubLink = el("button", "btn link sm", "按 ID 添加");
+    manualSubLink.type = "button";
+    manualSubLink.style.fontSize = "11.5px";
+    manualSubLink.style.padding = "0";
+    manualSubLink.onclick = () => {
+      closeModal();
+      openManualAddModal();
+    };
+    footLeft.appendChild(manualSubLink);
+    foot.appendChild(footLeft);
     const footActs = el("div", "row-inline");
     footActs.style.gap = "8px";
     footActs.style.flexShrink = "0";
@@ -6709,7 +8066,18 @@ function renderChromeMeta() {
   }
   const permDot = document.getElementById("dotSettingsPerm");
   if (permDot) {
-    permDot.classList.toggle("show", hasMissingMacPermissions());
+    const r = getReadiness();
+    const pendingReasons = [];
+    if (r.missingMacPerms) pendingReasons.push("授予 macOS 系统权限");
+    if (!r.aiConfigured) pendingReasons.push("配置默认 AI 引擎与模型");
+    const showDot = pendingReasons.length > 0;
+    permDot.classList.toggle("show", showDot);
+    const tipText = showDot ? ("待完成：" + pendingReasons.join("、")) : "所有基础设置已就绪";
+    permDot.title = tipText;
+    const settingsBtn = permDot.closest(".rail-btn");
+    if (settingsBtn) {
+      settingsBtn.title = showDot ? ("Settings · " + tipText + " (⌘,)") : "Settings · 设置 (⌘,)";
+    }
   }
 }
 
@@ -6840,6 +8208,9 @@ function renderSidebar() {
       }
       return true;
     });
+
+    const miniReady = unifiedChats.length > 0 ? buildMiniReadinessPill() : null;
+    if (miniReady) list.appendChild(miniReady);
 
     if (filtered.length === 0) {
       const emp = el("div", "empty-state");
@@ -7044,7 +8415,7 @@ function renderSidebar() {
 
       if (isPinned) {
         const mark = el("span", "row-pinned-mark");
-        mark.title = "已纳入会话列表";
+        mark.title = "已加入 Chats";
         mark.innerHTML = CHECK_ICON_SVG;
         row.appendChild(mark);
       }
@@ -7061,22 +8432,17 @@ function renderSidebar() {
 
       const pinGhost = el("button", "row-ghost-btn" + (isPinned ? " pinned" : ""));
       pinGhost.type = "button";
-      pinGhost.title = isPinned ? "已纳入会话列表" : "纳入会话列表";
+      pinGhost.title = isPinned ? "已加入 Chats" : "加入 Chats";
       pinGhost.innerHTML = isPinned ? CHECK_ICON_SVG : PLUS_ICON_SVG;
       pinGhost.onclick = async (ev) => {
         ev.stopPropagation();
         if (isPinned) {
-          showToast(item.title + " 已在会话列表中");
+          showToast(item.title + " 已在 Chats 中");
           return;
         }
         try {
-          await api("/api/roster/pin", "POST", {
-            channel: item.channel_id,
-            conversation_id: item.conversation_id,
-            title: item.title,
-            kind: item.kind
-          });
-          showToast("已纳入 " + item.title);
+          await ensureConversationInChats(item.channel_id, item.conversation_id, item.title, item.kind);
+          showToast("已将 " + item.title + " 加入 Chats");
           await refresh();
         } catch (e) { showToast(e.message, true); }
       };
@@ -7211,7 +8577,12 @@ function renderSidebar() {
         label: "默认 AI 接管",
         svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></svg>',
         renderMeta: (box) => {
-          if (gRule && gRule.policy) {
+          const r = getReadiness();
+          if (!r.aiConfigured) {
+            const dot = el("span", "status-dot warn");
+            dot.title = "尚未配置默认 AI Harness 与模型";
+            box.appendChild(dot);
+          } else if (gRule && gRule.policy) {
             box.appendChild(el("span", "settings-count-pill", policyLabel(gRule.policy)));
           }
         }
@@ -7358,13 +8729,33 @@ function renderAtAiPopoverInto(pop, chId, convId, ta) {
   pop.appendChild(intents);
 
   const list = el("div", "at-ai-list");
+  const readiness = getReadiness();
   if (matched.length === 0) {
-    const empty = el("div", "muted", harnesses.length === 0
-      ? "暂无在线本地 AI Harness（启用 AI Harness 插件后自动发现）"
-      : "未找到匹配的本地 AI Harness");
-    empty.style.padding = "10px 6px";
-    empty.style.fontSize = "12px";
-    list.appendChild(empty);
+    if (!readiness.aiConfigured && harnesses.length === 0) {
+      const guide = el("div", "at-ai-missing-guide");
+      guide.setAttribute("data-ai-missing-guide", "true");
+      guide.appendChild(el(
+        "div",
+        "at-ai-missing-text",
+        "尚未选择默认 AI：选择后即可随时在任意会话中 @AI 起草回复、总结对话或开启自动接管。"
+      ));
+      const gActs = el("div", "row-inline");
+      const goAiBtn = el("button", "btn primary sm pill", "去设置默认 AI →");
+      goAiBtn.type = "button";
+      goAiBtn.setAttribute("data-goto-ai-setup", "true");
+      goAiBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        navigateToSetting("ai", "[data-ai-config-card]");
+      };
+      gActs.appendChild(goAiBtn);
+      guide.appendChild(gActs);
+      list.appendChild(guide);
+    } else {
+      const empty = el("div", "muted", "未找到匹配的本地 AI Harness");
+      empty.style.padding = "10px 6px";
+      empty.style.fontSize = "12px";
+      list.appendChild(empty);
+    }
   } else {
     matched.forEach((h, idx) => {
       const item = el("button", "at-ai-item" + (idx === atAiState.selectedIdx ? " active" : ""));
@@ -7412,6 +8803,21 @@ function renderAtAiPopoverInto(pop, chId, convId, ta) {
     });
   }
   pop.appendChild(list);
+
+  if (matched.length > 0 && !readiness.aiConfigured) {
+    const tip = el("div", "at-ai-foot-tip");
+    tip.setAttribute("data-ai-default-tip", "true");
+    tip.appendChild(el("span", "", "提示：尚未选择全局默认 AI"));
+    const oneBtn = el("button", "btn link sm", "一键设为默认");
+    oneBtn.type = "button";
+    oneBtn.style.fontSize = "11.5px";
+    oneBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      quickSelectLiveAi(matched[0]);
+    };
+    tip.appendChild(oneBtn);
+    pop.appendChild(tip);
+  }
 }
 
 function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = null) {
@@ -7429,6 +8835,8 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
 
     const stage = el("div", "chat-stage");
     const emp = el("div", "empty-state");
+    emp.style.maxWidth = "600px";
+    emp.style.width = "100%";
     const ico = el("div", "empty-icon");
     ico.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>';
     emp.appendChild(ico);
@@ -7441,7 +8849,11 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
         ? "从左侧选择任意会话开始交流，或按 ⌘K 瞬间跳转。消息仅驻留内存，所有 AI 起草回复均需你确认后才会发送。"
         : "选择为每个已连接渠道加载全部会话，或仅挑选指定会话（仅存元数据，正文与头像 0 落盘）。"
     ));
-    if (!hasAnyChats) {
+    const readyCard = !hasAnyChats ? buildReadinessCard() : null;
+    if (readyCard) {
+      readyCard.style.marginTop = "14px";
+      emp.appendChild(readyCard);
+    } else if (!hasAnyChats) {
       const btnRow = el("div", "row-inline");
       btnRow.style.marginTop = "6px";
       const pickBtn = el("button", "btn primary sm pill", "选择加载范围");
@@ -7449,7 +8861,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
       pickBtn.onclick = () => openSyncScopeSheet("conversations");
       const setBtn = el("button", "btn sm pill", "渠道设置");
       setBtn.type = "button";
-      setBtn.onclick = () => switchView("channels", "channels");
+      setBtn.onclick = () => navigateToSetting("channels", "[data-plugins-section]");
       btnRow.appendChild(pickBtn);
       btnRow.appendChild(setBtn);
       emp.appendChild(btnRow);
@@ -7731,8 +9143,24 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
       aiDraftBtn.type = "button";
       aiDraftBtn.onclick = (ev) => {
         ev.stopPropagation();
+        const r = getReadiness();
         const harnesses = getConnectedAiHarnesses();
         const chosen = harnesses[0] || null;
+        if (!r.aiConfigured && !chosen) {
+          aiDraftByChat[ck] = {
+            loading: false,
+            harness_id: "",
+            harness_name: "默认 AI 尚未配置",
+            harness_channel: "",
+            mode: "draft",
+            instruction: "起草回复",
+            draft: "",
+            status: "unconfigured",
+            note: "尚未选择默认 AI：选择后即可随时在任意会话中 @AI 起草回复、总结对话或开启自动接管。"
+          };
+          renderMain();
+          return;
+        }
         triggerInChatAiDraft(chId, convId, chosen, "draft", "针对这条消息起草回复", {
           sender: isOut ? "我" : (sender || title),
           text: msg.text || "",
@@ -7940,6 +9368,23 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
       card.appendChild(sh1);
       card.appendChild(sh2);
       if (aiDraft.note) card.appendChild(el("div", "ai-draft-note", aiDraft.note));
+    } else if (aiDraft.status === "unconfigured") {
+      const box = el("div", "guardrail-box");
+      box.setAttribute("data-ai-missing-guide", "true");
+      const bBody = el("div", "guardrail-box-body");
+      bBody.appendChild(el("span", "status-dot warn"));
+      bBody.appendChild(el("div", "guardrail-box-text", aiDraft.note || "尚未选择默认 AI。"));
+      box.appendChild(bBody);
+      const bActs = el("div", "guardrail-box-acts");
+      const setupBtn = el("button", "btn primary sm pill", "去设置默认 AI →");
+      setupBtn.type = "button";
+      setupBtn.onclick = () => {
+        delete aiDraftByChat[ck];
+        navigateToSetting("ai", "[data-ai-config-card]");
+      };
+      bActs.appendChild(setupBtn);
+      box.appendChild(bActs);
+      card.appendChild(box);
     } else {
       if (aiDraft.draft) {
         card.appendChild(el("div", "ai-draft-body", aiDraft.draft));
@@ -7992,6 +9437,37 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
       card.appendChild(actsRow);
     }
     stack.appendChild(card);
+  }
+
+  // 3a2. Gentle inline channel-offline strip above composer when current channel is disconnected/unready
+  const curPlugin = (latestState.plugins || []).find(p => p && (p.channel_id === chId || p.id === chId));
+  if (curPlugin) {
+    const chSt = getChannelReadinessStatus({
+      channel_id: curPlugin.channel_id || chId,
+      plugin_id: curPlugin.id || chId,
+      enabled: !!curPlugin.enabled,
+      connected: !!curPlugin.connected,
+      last_error: curPlugin.last_error || ""
+    });
+    if (!chSt.ready) {
+      const strip = el("div", "channel-offline-strip");
+      strip.setAttribute("data-channel-offline-strip", chSt.kind);
+      const sL = el("div", "channel-offline-strip-l");
+      sL.appendChild(el("span", "status-dot warn"));
+      const msgTxt = chSt.kind === "permission"
+        ? ("当前渠道（" + chName + "）需要 macOS 屏幕录制权限，授权后才能读取与回复")
+        : ("当前渠道（" + chName + "）暂未连接，消息将无法发出");
+      sL.appendChild(el("span", "", msgTxt));
+      strip.appendChild(sL);
+      const fixB = el("button", "btn sm pill", chSt.kind === "permission" ? "去授权 →" : "去重新连接 →");
+      fixB.type = "button";
+      fixB.onclick = () => {
+        if (chSt.kind === "permission") navigateToSetting("general", "[data-permissions-card]");
+        else navigateToSetting("channels", '[data-plugin-card="' + (curPlugin.id || chId) + '"]');
+      };
+      strip.appendChild(fixB);
+      stack.appendChild(strip);
+    }
   }
 
   // 3b. Inline Quote Preview Bar
@@ -8248,18 +9724,13 @@ function renderInspector() {
   identMeta.appendChild(el("div", "muted", chName + " · " + statusDesc));
   ident.appendChild(identMeta);
   if (!rEntry) {
-    const quickPinBtn = el("button", "btn sm primary pill", "纳入");
+    const quickPinBtn = el("button", "btn sm primary pill", "加入 Chats");
     quickPinBtn.setAttribute("data-quick-pin", "true");
-    quickPinBtn.title = "一键纳入管理列表";
+    quickPinBtn.title = "一键加入 Chats 并固定";
     quickPinBtn.onclick = async () => {
       try {
-        await api("/api/roster/pin", "POST", {
-          channel: chId,
-          conversation_id: convId,
-          title: inspTitle,
-          kind: (entry && entry.kind) || "direct"
-        });
-        showToast("已纳入 " + inspTitle);
+        await ensureConversationInChats(chId, convId, inspTitle, (entry && entry.kind) || "direct");
+        showToast("已将 " + inspTitle + " 加入 Chats");
         await refresh();
       } catch (e) { showToast(e.message, true); }
     };
@@ -8290,9 +9761,10 @@ function renderInspector() {
 
   const s1Acts = el("div", "row-inline");
   s1Acts.style.marginTop = "4px";
-  const savePinBtn = el("button", "btn primary sm", rEntry && rEntry.pinned ? "保存" : "纳入");
+  const savePinBtn = el("button", "btn primary sm", rEntry && rEntry.pinned ? "保存" : "加入 Chats");
   savePinBtn.onclick = async () => {
     try {
+      await api("/api/conversation-scope", "PUT", { channel: chId, add_id: convId }).catch(() => {});
       await api("/api/roster/pin", "POST", {
         channel: chId,
         conversation_id: convId,
@@ -8301,18 +9773,20 @@ function renderInspector() {
         owner_name: ownerInp.value.trim() || undefined,
         group_tag: tagInp.value.trim() || undefined
       });
-      showToast(rEntry && rEntry.pinned ? "已保存会话设置" : "已纳入管理列表");
+      showToast(rEntry && rEntry.pinned ? "已保存会话设置" : "已加入 Chats");
       await refresh();
     } catch (e) { showToast(e.message, true); }
   };
   s1Acts.appendChild(savePinBtn);
 
   if (rEntry) {
-    const unpinBtn = el("button", "btn danger sm", "移出列表");
+    const unpinBtn = el("button", "btn danger sm", "移出 Chats");
     unpinBtn.onclick = async () => {
       try {
-        const res = await api("/api/roster/unpin", "POST", { channel: chId, conversation_id: convId });
-        showToast(res.still_surfaced ? "已取消固定（AI 接管期间保持可见）" : "已从列表移除");
+        const res = await removeConversationFromChats(chId, convId);
+        showToast(res.stillSurfaced
+          ? "已取消固定（AI 接管期间保持可见）"
+          : (res.channelAllMode ? "已取消固定（该渠道当前为加载全部模式）" : "已移出 Chats"));
         await refresh();
       } catch (e) { showToast(e.message, true); }
     };
@@ -8347,79 +9821,189 @@ function renderInspector() {
   effSummary.textContent = "当前生效：" + effH + effM + " · " + policyLabel(resolved.effective.policy);
   sResp.appendChild(effSummary);
 
+  const readiness = getReadiness();
   const draftKey = chatKey(chId, convId);
+  const autoKey = "insp:" + draftKey;
   const defaultScope = isOverride ? resolved.direct.scope : "conversation";
   const draft = responderDrafts[draftKey] || {
     scope: defaultScope,
-    harness: resolved.effective.harness || "",
-    model: resolved.effective.model || "",
+    harness: isOverride ? (resolved.direct.harness || "") : "",
+    model: isOverride ? (resolved.direct.model || "") : "",
     policy: resolved.effective.policy || "require_approval",
     max_auto_turns_per_min: resolved.effective.max_auto_turns_per_min || 6
   };
   const updateDraft = (patch) => {
-    responderDrafts[draftKey] = Object.assign({}, draft, patch);
+    Object.assign(draft, patch);
+    responderDrafts[draftKey] = Object.assign({}, draft);
+    delete aiFormErrors[draftKey];
+  };
+
+  if (!readiness.aiConfigured && !draft.harness) {
+    const gBox = el("div", "guardrail-box");
+    gBox.setAttribute("data-ai-guardrail", "true");
+    gBox.style.marginBottom = "10px";
+    const gBody = el("div", "guardrail-box-body");
+    gBody.appendChild(el("span", "status-dot warn"));
+    gBody.appendChild(el(
+      "div",
+      "guardrail-box-text",
+      "尚未选择全局默认 AI，此处选择「继承全局」暂不会触发回复。请直接在此指定 AI，或先去设置全局默认 AI。"
+    ));
+    gBox.appendChild(gBody);
+    const gActs = el("div", "guardrail-box-acts");
+    const goGlobal = el("button", "btn sm pill", "去设置全局默认 AI →");
+    goGlobal.type = "button";
+    goGlobal.onclick = () => navigateToSetting("ai", "[data-ai-config-card]");
+    gActs.appendChild(goGlobal);
+    gBox.appendChild(gActs);
+    sResp.appendChild(gBox);
+  }
+
+  let mField = null;
+  let selectedPolicy = draft.policy || "require_approval";
+  const autoHintEl = el("div", "auto-reply-hint");
+  autoHintEl.setAttribute("data-auto-reply-hint", "true");
+  const errBoxSlot = el("div", "");
+
+  const renderInspectorDynamicHints = () => {
+    const curH = hField.getValue() || readiness.globalHarness;
+    if (selectedPolicy === "auto_reply") {
+      autoHintEl.style.display = "block";
+      autoHintEl.textContent = "收到该对象新消息时将由 " + (curH || "指定 AI") + " 自动生成并发送（受防循环上限保护，随时可人工插话暂停）";
+    } else {
+      autoHintEl.style.display = "none";
+    }
+    errBoxSlot.replaceChildren();
+    if (aiFormErrors[draftKey]) {
+      const eb = el("div", "guardrail-box err");
+      eb.setAttribute("data-ai-validation-err", "true");
+      eb.style.marginTop = "8px";
+      const eBody = el("div", "guardrail-box-body");
+      eBody.appendChild(el("span", "status-dot warn"));
+      eBody.appendChild(el("div", "guardrail-box-text", aiFormErrors[draftKey]));
+      eb.appendChild(eBody);
+      const eActs = el("div", "guardrail-box-acts");
+      const fixGlobal = el("button", "btn sm pill", "去设置全局默认 AI →");
+      fixGlobal.type = "button";
+      fixGlobal.onclick = () => navigateToSetting("ai", "[data-ai-config-card]");
+      eActs.appendChild(fixGlobal);
+      eb.appendChild(eActs);
+      errBoxSlot.appendChild(eb);
+    }
   };
 
   const secondaryScope = (entry && (entry.kind === "group" || entry.kind === "channel")) ? "group" : "contact";
-  const scopeSel = buildAppleDropdown({
-    options: [
-      { value: "conversation", label: "仅此会话" },
-      { value: secondaryScope, label: secondaryScope === "group" ? "此群组" : "此联系人" }
-    ],
-    value: draft.scope,
-    variant: "field",
-    title: "覆盖层级",
-    onChange: (val) => updateDraft({ scope: val })
-  });
-  const lfScope = el("label", "fld");
-  lfScope.appendChild(el("span", "", "覆盖层级"));
-  lfScope.appendChild(scopeSel);
-  sResp.appendChild(lfScope);
+  const targetScopeVal = isOverride ? resolved.direct.scope : "conversation";
 
-  const hField = buildHarnessField(draft.harness, (v) => updateDraft({ harness: v }));
-  const lfHarness = el("label", "fld");
-  lfHarness.appendChild(el("span", "", "AI Harness"));
-  lfHarness.appendChild(hField.node);
-  sResp.appendChild(lfHarness);
-
-  const mInp = el("input", "inp");
-  mInp.placeholder = "如 gemini-2.5-pro / claude-sonnet-4-6";
-  mInp.value = draft.model || "";
-  mInp.oninput = () => updateDraft({ model: mInp.value });
-  const lfModel = el("label", "fld");
-  lfModel.appendChild(el("span", "", "模型"));
-  lfModel.appendChild(mInp);
-  sResp.appendChild(lfModel);
-
-  let selectedPolicy = draft.policy || "require_approval";
-  const lfPolicy = el("label", "fld");
-  lfPolicy.appendChild(el("span", "", "回复策略"));
-  lfPolicy.appendChild(buildPolicySegmented(selectedPolicy, (p) => {
-    selectedPolicy = p;
-    updateDraft({ policy: p });
-  }));
-  sResp.appendChild(lfPolicy);
-
-  const respActs = el("div", "row-inline");
-  respActs.style.marginTop = "4px";
-  const saveOverrideBtn = el("button", "btn primary sm", "保存覆盖");
-  saveOverrideBtn.onclick = async () => {
+  const autoSaveInspectorOverride = async (nextHarness, nextModel, nextPolicy) => {
+    if (nextPolicy !== "manual_only") {
+      const chk = requireAiConfigured(nextHarness, nextModel);
+      if (!chk.ok) {
+        aiFormErrors[draftKey] = "无法启用「" + policyLabel(nextPolicy) + "」：" + chk.reason;
+        renderInspectorDynamicHints();
+        return false;
+      }
+    }
     try {
       await api("/api/responder/target", "POST", {
-        scope: scopeSel.value,
+        scope: targetScopeVal,
         channel: chId,
         target_id: convId,
-        harness: hField.getValue(),
-        model: mInp.value.trim(),
-        policy: selectedPolicy,
+        harness: nextHarness,
+        model: nextModel,
+        policy: nextPolicy,
         max_auto_turns_per_min: Number(draft.max_auto_turns_per_min || 6)
       });
       delete responderDrafts[draftKey];
-      showToast("已保存 AI 接管覆盖");
-      await refresh();
-    } catch (e) { showToast(e.message, true); }
+      delete aiFormErrors[draftKey];
+      flashAutoSaved(autoKey);
+      await refresh(false);
+      return true;
+    } catch (e) {
+      showToast(e.message, true);
+      return false;
+    }
   };
-  respActs.appendChild(saveOverrideBtn);
+
+  const hField = buildHarnessField(draft.harness, (v) => {
+    updateDraft({ harness: v });
+    if (mField) mField.refreshPresets();
+    renderInspectorDynamicHints();
+    autoSaveInspectorOverride(v, mField ? mField.getValue() : (draft.model || ""), selectedPolicy);
+  }, { allowInherit: true, globalHarness: readiness.globalHarness });
+  const lfHarness = el("label", "fld");
+  lfHarness.appendChild(el("span", "", "AI 助手"));
+  lfHarness.appendChild(hField.node);
+  sResp.appendChild(lfHarness);
+
+  const lfPolicy = el("label", "fld");
+  lfPolicy.appendChild(el("span", "", "回复策略"));
+  lfPolicy.appendChild(buildPolicySegmented(selectedPolicy, async (p) => {
+    const prevP = selectedPolicy;
+    selectedPolicy = p;
+    updateDraft({ policy: p });
+    renderInspectorDynamicHints();
+    const saved = await autoSaveInspectorOverride(hField.getValue(), mField ? mField.getValue() : (draft.model || ""), p);
+    if (!saved) {
+      selectedPolicy = prevP;
+      updateDraft({ policy: prevP });
+    }
+  }));
+  lfPolicy.appendChild(autoHintEl);
+  sResp.appendChild(lfPolicy);
+
+  // Collapsed Advanced Disclosure for optional model override & scope
+  const advDet = document.createElement("details");
+  advDet.className = "adv-disc";
+  if (expandedAdvSections.has(autoKey) || !!draft.model) advDet.open = true;
+  advDet.ontoggle = () => {
+    if (advDet.open) expandedAdvSections.add(autoKey);
+    else expandedAdvSections.delete(autoKey);
+  };
+  advDet.appendChild(el("summary", "", "高级选项（自定义覆盖模型）"));
+  const advBody = el("div", "adv-disc-body");
+  mField = buildModelPickerField(
+    draft.model || "",
+    () => hField.getValue() || readiness.globalHarness,
+    (v) => {
+      updateDraft({ model: v });
+    },
+    "跟随该 AI 当前默认模型（自动）"
+  );
+  // Instant auto-save on chip click, blur, or Enter
+  mField.input.addEventListener("blur", () => {
+    const curM = mField.getValue();
+    if (curM !== (isOverride ? (resolved.direct.model || "") : "")) {
+      autoSaveInspectorOverride(hField.getValue(), curM, selectedPolicy);
+    }
+  });
+  mField.input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      autoSaveInspectorOverride(hField.getValue(), mField.getValue(), selectedPolicy);
+    }
+  });
+  mField.node.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.classList && ev.target.classList.contains("model-chip")) {
+      autoSaveInspectorOverride(hField.getValue(), mField.getValue(), selectedPolicy);
+    }
+  });
+  const lfModel = el("label", "fld");
+  lfModel.style.marginBottom = "0";
+  lfModel.appendChild(el("span", "", "覆盖模型（可选）"));
+  lfModel.appendChild(mField.node);
+  advBody.appendChild(lfModel);
+  advDet.appendChild(advBody);
+  sResp.appendChild(advDet);
+
+  sResp.appendChild(errBoxSlot);
+  renderInspectorDynamicHints();
+
+  const respActs = el("div", "row-between");
+  respActs.style.marginTop = "10px";
+  const savedBadge = el("span", "autosave-pill" + (autoSaveShown[autoKey] ? " show" : ""), "已保存 ✓");
+  savedBadge.setAttribute("data-autosave-key", autoKey);
+  respActs.appendChild(savedBadge);
 
   if (isOverride) {
     const resetBtn = el("button", "btn sm ghost", "恢复继承全局");
@@ -8431,6 +10015,8 @@ function renderInspector() {
           target_id: convId
         });
         delete responderDrafts[draftKey];
+        delete aiFormErrors[draftKey];
+        flashAutoSaved(autoKey);
         showToast("已恢复继承全局默认配置");
         await refresh();
       } catch (e) { showToast(e.message, true); }
@@ -8555,7 +10141,29 @@ function openTakeoverPopover(chId, convId, title, entry) {
     const x = el("button", "btn ghost sm", "✕"); x.onclick = closePopover; h.appendChild(x);
     pop.appendChild(h);
 
-    const aInp = el("input", "inp"); aInp.placeholder = "AI 成员 ID（如 ai-support）";
+    const r = getReadiness();
+    const candidates = getConnectedAiHarnesses();
+    const defaultActor = (candidates[0] && candidates[0].id) || r.globalHarness || "";
+    const aInp = el("input", "inp");
+    aInp.placeholder = "选择或输入 AI 成员 ID";
+    aInp.value = defaultActor;
+
+    if (!r.aiConfigured && candidates.length === 0) {
+      const warn = el("div", "guardrail-box");
+      warn.style.marginTop = "8px";
+      const wb = el("div", "guardrail-box-body");
+      wb.appendChild(el("span", "status-dot warn"));
+      wb.appendChild(el("div", "guardrail-box-text", "尚未配置默认 AI 引擎与模型，配置后 AI 接管即可立即响应。"));
+      warn.appendChild(wb);
+      const wa = el("div", "guardrail-box-acts");
+      const gb = el("button", "btn primary sm pill", "去配置 AI →");
+      gb.type = "button";
+      gb.onclick = () => navigateToSetting("ai", "[data-ai-config-card]");
+      wa.appendChild(gb);
+      warn.appendChild(wa);
+      pop.appendChild(warn);
+    }
+
     const vSel = buildAppleDropdown({
       options: [
         { value: "source_body", label: "source_body（源消息正文）" },
@@ -8566,12 +10174,31 @@ function openTakeoverPopover(chId, convId, title, entry) {
       variant: "field",
       title: "可见范围"
     });
-    const f1 = el("label", "fld"); f1.style.marginTop = "10px"; f1.appendChild(el("span", "", "AI 成员")); f1.appendChild(aInp); pop.appendChild(f1);
+    const f1 = el("label", "fld"); f1.style.marginTop = "10px"; f1.appendChild(el("span", "", "AI 成员")); f1.appendChild(aInp);
+    if (candidates.length > 0) {
+      const chips = el("div", "model-preset-chips");
+      for (const c of candidates.slice(0, 4)) {
+        const ch = el("button", "model-chip" + (aInp.value === c.id ? " active" : ""), c.name || c.id);
+        ch.type = "button";
+        ch.onclick = () => { aInp.value = c.id; };
+        chips.appendChild(ch);
+      }
+      f1.appendChild(chips);
+    }
+    pop.appendChild(f1);
     const f2 = el("label", "fld"); f2.appendChild(el("span", "", "可见范围")); f2.appendChild(vSel); pop.appendChild(f2);
 
     const btn = el("button", "btn primary sm", "开始接管");
     btn.style.marginTop = "4px";
     btn.onclick = async () => {
+      const actorVal = aInp.value.trim();
+      if (!actorVal) {
+        showToast("请先选择或填写 AI 成员，或先前往设置配置默认 AI", true, {
+          label: "去配置 AI →",
+          onClick: () => navigateToSetting("ai", "[data-ai-config-card]")
+        });
+        return;
+      }
       try {
         await api("/api/roster/takeover", "POST", {
           channel: chId,
@@ -8579,11 +10206,11 @@ function openTakeoverPopover(chId, convId, title, entry) {
           title,
           kind: (entry && entry.kind) || "direct",
           owner_name: (entry && entry.owner_name) || undefined,
-          actor_id: aInp.value.trim(),
+          actor_id: actorVal,
           visibility: vSel.value
         });
         closePopover();
-        showToast(aInp.value.trim() + " 已接管 " + title);
+        showToast(actorVal + " 已接管 " + title);
         await refresh();
       } catch (e) { showToast(e.message, true); }
     };
@@ -8656,9 +10283,6 @@ function renderDirectoryWorkspace(root) {
   scopeHdrBtn.type = "button";
   scopeHdrBtn.onclick = () => openSyncScopeSheet("contacts");
   hdrActs.appendChild(scopeHdrBtn);
-  const manualBtn = el("button", "btn ghost sm pill", "+ 手动添加会话");
-  manualBtn.onclick = () => openManualAddModal();
-  hdrActs.appendChild(manualBtn);
   hdr.appendChild(hdrActs);
   root.appendChild(hdr);
 
@@ -8690,11 +10314,7 @@ function renderDirectoryWorkspace(root) {
     const scopeB = el("button", "btn primary sm pill", "选择加载范围");
     scopeB.type = "button";
     scopeB.onclick = () => openSyncScopeSheet("contacts");
-    const addB = el("button", "btn sm pill", "手动添加会话");
-    addB.type = "button";
-    addB.onclick = () => openManualAddModal();
     btnRow.appendChild(scopeB);
-    btnRow.appendChild(addB);
     emp.appendChild(btnRow);
     empCard.appendChild(emp);
     inner.appendChild(empCard);
@@ -8730,20 +10350,23 @@ function renderDirectoryWorkspace(root) {
     ownerPill.appendChild(makeOwnerInline(active.owner_name, active.owner_avatar, "群主 · "));
     sub.appendChild(ownerPill);
   }
-  if (active.handle || convId) {
-    sub.appendChild(el("span", "mono", active.handle || convId));
+  const humanHandle = active.handle && !isOpaqueTechnicalId(active.handle) ? active.handle : "";
+  if (humanHandle) {
+    sub.appendChild(el("span", "muted", humanHandle));
   }
   if (sess && sess.assigned_actor_id) {
     sub.appendChild(el("span", "chip ok", "AI 接管中 · " + sess.assigned_actor_id));
   } else if (isPinned) {
-    sub.appendChild(el("span", "chip ok", "已纳入"));
+    sub.appendChild(el("span", "chip ok", "在 Chats 中显示"));
   }
   hero.appendChild(sub);
 
   const pActs = el("div", "profile-actions");
   const msgBtn = el("button", "btn primary pill", "发消息");
   msgBtn.setAttribute("data-contact-message-btn", "1");
-  msgBtn.onclick = () => {
+  msgBtn.onclick = async () => {
+    msgBtn.disabled = true;
+    await ensureConversationInChats(chId, convId, active.title, active.kind);
     selectedChat = {
       channel_id: chId,
       conversation_id: convId,
@@ -8756,6 +10379,7 @@ function renderDirectoryWorkspace(root) {
     if (sbSearch) sbSearch.value = "";
     focusComposerNext = true;
     switchView("chats");
+    await refresh(false);
     loadConversationMessages(chId, convId, true);
     requestAnimationFrame(() => {
       const ta = document.getElementById("chatComposerInput");
@@ -8764,20 +10388,19 @@ function renderDirectoryWorkspace(root) {
   };
   pActs.appendChild(msgBtn);
 
-  const rosterBtn = el("button", "btn pill", isPinned ? "移出会话列表" : "纳入会话列表");
+  const inChatsNow = isPinned || buildUnifiedChats().some(c => c.channel_id === chId && c.conversation_id === convId);
+  const rosterBtn = el("button", "btn pill", inChatsNow ? "从 Chats 移出" : "在 Chats 中显示");
+  rosterBtn.setAttribute("data-contact-chats-toggle", inChatsNow ? "remove" : "add");
   rosterBtn.onclick = async () => {
     try {
-      if (isPinned) {
-        const res = await api("/api/roster/unpin", "POST", { channel: chId, conversation_id: convId });
-        showToast(res.still_surfaced ? "已取消固定（AI 接管期间保持可见）" : "已移出会话列表");
+      if (inChatsNow) {
+        const res = await removeConversationFromChats(chId, convId);
+        showToast(res.stillSurfaced
+          ? "已取消固定（AI 接管期间保持可见）"
+          : (res.channelAllMode ? "已取消固定（该渠道当前为加载全部模式）" : "已从 Chats 移出"));
       } else {
-        await api("/api/roster/pin", "POST", {
-          channel: chId,
-          conversation_id: convId,
-          title: active.title,
-          kind: active.kind
-        });
-        showToast("已纳入会话列表");
+        await ensureConversationInChats(chId, convId, active.title, active.kind);
+        showToast("已设为在 Chats 中显示");
       }
       await refresh();
     } catch (e) { showToast(e.message, true); }
@@ -8799,74 +10422,243 @@ function renderDirectoryWorkspace(root) {
   heroSec.appendChild(heroCard);
   inner.appendChild(heroSec);
 
-  // 2. Apple Inset Grouped "此联系人 AI 接管设置" Card
+  // 2. Apple Inset Grouped "此联系人 AI 接管设置" Card (Instant Auto-Save, Zero Manual Submit!)
   const aiSec = el("div", "ig-section");
   const aiHead = el("div", "ig-header");
   aiHead.appendChild(el("h3", "ig-title", isGroup ? "此群组 AI 接管设置" : "此联系人 AI 接管设置"));
   const resolved = resolveEffectiveResponderLocal(chId, convId, active.kind);
   const isOverride = resolved.direct !== null;
-  aiHead.appendChild(el("span", "chip" + (isOverride ? " ok" : ""), isOverride ? "单独指定" : "继承全局"));
+  const headRight = el("div", "row-inline");
+  headRight.style.gap = "6px";
+  const autoKey = "contact:" + chatKey(chId, convId);
+  const savedPill = el("span", "autosave-pill" + (autoSaveShown[autoKey] ? " show" : ""), "已保存 ✓");
+  savedPill.setAttribute("data-autosave-key", autoKey);
+  headRight.appendChild(savedPill);
+  headRight.appendChild(el("span", "chip" + (isOverride ? " ok" : ""), isOverride ? "单独指定" : "继承全局"));
+  aiHead.appendChild(headRight);
   aiSec.appendChild(aiHead);
 
+  const readiness = getReadiness();
   const targetScope = isOverride ? resolved.direct.scope : (isGroup ? "group" : "contact");
-  const draftKey = "contact:" + chatKey(chId, convId);
+  const draftKey = autoKey;
   const draft = responderDrafts[draftKey] || {
-    harness: resolved.effective.harness || "",
-    model: resolved.effective.model || "",
+    harness: isOverride ? (resolved.direct.harness || "") : "",
+    model: isOverride ? (resolved.direct.model || "") : "",
     policy: resolved.effective.policy || "require_approval",
     max_auto_turns_per_min: resolved.effective.max_auto_turns_per_min || 6
   };
   const updateContactDraft = (patch) => {
-    responderDrafts[draftKey] = Object.assign({}, draft, patch);
+    Object.assign(draft, patch);
+    responderDrafts[draftKey] = Object.assign({}, draft);
+    delete aiFormErrors[draftKey];
   };
 
   const aiCard = el("div", "ig-card");
+  aiCard.setAttribute("data-contact-ai-card", "true");
+
+  if (!readiness.aiConfigured && !draft.harness) {
+    const warnRow = el("div", "ig-row");
+    const gBox = el("div", "guardrail-box");
+    gBox.setAttribute("data-ai-guardrail", "true");
+    gBox.style.width = "100%";
+    const gBody = el("div", "guardrail-box-body");
+    gBody.appendChild(el("span", "status-dot warn"));
+    gBody.appendChild(el(
+      "div",
+      "guardrail-box-text",
+      "尚未选择全局默认 AI，此处选择「继承全局」暂不会触发回复。请直接在此指定 AI，或先去设置全局默认 AI。"
+    ));
+    gBox.appendChild(gBody);
+    const gActs = el("div", "guardrail-box-acts");
+    const goGlobal = el("button", "btn primary sm pill", "去设置全局默认 AI →");
+    goGlobal.type = "button";
+    goGlobal.onclick = () => navigateToSetting("ai", "[data-ai-config-card]");
+    gActs.appendChild(goGlobal);
+    gBox.appendChild(gActs);
+    warnRow.appendChild(gBox);
+    aiCard.appendChild(warnRow);
+  }
+
+  let mField = null;
+  let cPolicy = draft.policy || "require_approval";
+  const autoHintEl = el("div", "auto-reply-hint");
+  autoHintEl.setAttribute("data-auto-reply-hint", "true");
+  const errRow = el("div", "ig-row");
+  errRow.style.display = "none";
+
+  const renderContactDynamicHints = () => {
+    const curH = hField.getValue() || readiness.globalHarness;
+    if (cPolicy === "auto_reply") {
+      autoHintEl.style.display = "block";
+      autoHintEl.textContent = "收到该对象新消息时将由 " + (curH || "指定 AI") + " 自动生成并发送（受防循环上限保护，随时可人工插话暂停）";
+    } else {
+      autoHintEl.style.display = "none";
+    }
+    errRow.replaceChildren();
+    if (aiFormErrors[draftKey]) {
+      errRow.style.display = "flex";
+      const eb = el("div", "guardrail-box err");
+      eb.setAttribute("data-ai-validation-err", "true");
+      eb.style.width = "100%";
+      const eBody = el("div", "guardrail-box-body");
+      eBody.appendChild(el("span", "status-dot warn"));
+      eBody.appendChild(el("div", "guardrail-box-text", aiFormErrors[draftKey]));
+      eb.appendChild(eBody);
+      const eActs = el("div", "guardrail-box-acts");
+      if (readiness.liveHarnesses.length > 0) {
+        const fillLive = el("button", "btn sm pill", "一键选用在线 AI");
+        fillLive.type = "button";
+        fillLive.onclick = async () => {
+          const lh = readiness.liveHarnesses[0];
+          hField.setValue(lh.id);
+          updateContactDraft({ harness: lh.id });
+          if (mField) mField.refreshPresets();
+          await autoSaveContactOverride(lh.id, mField ? mField.getValue() : "", cPolicy);
+        };
+        eActs.appendChild(fillLive);
+      }
+      const fixGlobal = el("button", "btn primary sm pill", "去设置全局默认 AI →");
+      fixGlobal.type = "button";
+      fixGlobal.onclick = () => navigateToSetting("ai", "[data-ai-config-card]");
+      eActs.appendChild(fixGlobal);
+      eb.appendChild(eActs);
+      errRow.appendChild(eb);
+    } else {
+      errRow.style.display = "none";
+    }
+  };
+
+  const autoSaveContactOverride = async (nextHarness, nextModel, nextPolicy) => {
+    if (nextPolicy !== "manual_only") {
+      const chk = requireAiConfigured(nextHarness, nextModel);
+      if (!chk.ok) {
+        aiFormErrors[draftKey] = "无法启用「" + policyLabel(nextPolicy) + "」：" + chk.reason;
+        renderContactDynamicHints();
+        return false;
+      }
+    }
+    try {
+      await api("/api/responder/target", "POST", {
+        scope: targetScope,
+        channel: chId,
+        target_id: convId,
+        harness: nextHarness,
+        model: nextModel,
+        policy: nextPolicy,
+        max_auto_turns_per_min: Number(draft.max_auto_turns_per_min || 6)
+      });
+      delete responderDrafts[draftKey];
+      delete aiFormErrors[draftKey];
+      flashAutoSaved(autoKey);
+      await refresh(false);
+      return true;
+    } catch (e) {
+      showToast(e.message, true);
+      return false;
+    }
+  };
 
   const rHarness = el("div", "ig-row responsive-field");
   const lH = el("div", "ig-label-col");
-  lH.appendChild(el("div", "ig-label", "AI Harness"));
-  lH.appendChild(el("div", "ig-desc", "为此联系人指定独立响应 Agent"));
+  lH.appendChild(el("div", "ig-label", "AI 助手"));
+  lH.appendChild(el("div", "ig-desc", isGroup ? "为此群组指定响应 AI（默认跟随全局）" : "为此联系人指定响应 AI（默认跟随全局）"));
   const cH = el("div", "ig-ctrl-col wide");
-  const hField = buildHarnessField(draft.harness, (v) => updateContactDraft({ harness: v }));
+  const hField = buildHarnessField(draft.harness, (v) => {
+    updateContactDraft({ harness: v });
+    if (mField) mField.refreshPresets();
+    renderContactDynamicHints();
+    autoSaveContactOverride(v, mField ? mField.getValue() : (draft.model || ""), cPolicy);
+  }, { allowInherit: true, globalHarness: readiness.globalHarness });
   cH.appendChild(hField.node);
   rHarness.appendChild(lH);
   rHarness.appendChild(cH);
   aiCard.appendChild(rHarness);
 
-  const rModel = el("div", "ig-row responsive-field");
-  const lM = el("div", "ig-label-col");
-  lM.appendChild(el("div", "ig-label", "模型"));
-  lM.appendChild(el("div", "ig-desc", "留空则继承全局默认模型"));
-  const cM = el("div", "ig-ctrl-col wide");
-  const mInp = el("input", "inp");
-  mInp.placeholder = "例如 claude-sonnet-4-6 / gemini-2.5-pro";
-  mInp.value = draft.model || "";
-  mInp.oninput = () => updateContactDraft({ model: mInp.value });
-  cM.appendChild(mInp);
-  rModel.appendChild(lM);
-  rModel.appendChild(cM);
-  aiCard.appendChild(rModel);
-
-  let cPolicy = draft.policy || "require_approval";
   const rPolicy = el("div", "ig-row responsive-field");
   const lP = el("div", "ig-label-col");
   lP.appendChild(el("div", "ig-label", "回复策略"));
-  lP.appendChild(el("div", "ig-desc", "控制 AI 起草回复的确认方式"));
+  lP.appendChild(el("div", "ig-desc", "选择 AI 起草回复后的确认方式，点选即刻生效"));
   const cP = el("div", "ig-ctrl-col wide");
-  cP.appendChild(buildPolicySegmented(cPolicy, (p) => {
+  cP.appendChild(buildPolicySegmented(cPolicy, async (p) => {
+    const prevP = cPolicy;
     cPolicy = p;
     updateContactDraft({ policy: p });
+    renderContactDynamicHints();
+    const saved = await autoSaveContactOverride(hField.getValue(), mField ? mField.getValue() : (draft.model || ""), p);
+    if (!saved) {
+      cPolicy = prevP;
+      updateContactDraft({ policy: prevP });
+    }
   }));
+  cP.appendChild(autoHintEl);
   rPolicy.appendChild(lP);
   rPolicy.appendChild(cP);
   aiCard.appendChild(rPolicy);
 
-  const aiFoot = el("div", "ig-footer-row");
-  const effH = resolved.effective.harness || "未指定";
-  const effM = resolved.effective.model ? (" / " + resolved.effective.model) : "";
-  aiFoot.appendChild(el("span", "muted", "当前生效：" + effH + effM + " · " + policyLabel(resolved.effective.policy)));
+  // Collapsed Advanced Disclosure (Optional model override)
+  const rAdv = el("div", "ig-row");
+  const advDet = document.createElement("details");
+  advDet.className = "adv-disc";
+  if (expandedAdvSections.has(autoKey) || !!draft.model) advDet.open = true;
+  advDet.ontoggle = () => {
+    if (advDet.open) expandedAdvSections.add(autoKey);
+    else expandedAdvSections.delete(autoKey);
+  };
+  advDet.appendChild(el("summary", "", "高级选项"));
+  const advBody = el("div", "adv-disc-body");
+  const advModelRow = el("div", "ig-row responsive-field");
+  advModelRow.style.padding = "0";
+  advModelRow.style.borderBottom = "none";
+  const lM = el("div", "ig-label-col");
+  lM.appendChild(el("div", "ig-label", "自定义覆盖模型"));
+  lM.appendChild(el("div", "ig-desc", "留空即跟随该 AI 当前默认模型（自动）"));
+  const cM = el("div", "ig-ctrl-col wide");
+  mField = buildModelPickerField(
+    draft.model || "",
+    () => hField.getValue() || readiness.globalHarness,
+    (v) => { updateContactDraft({ model: v }); },
+    "跟随该 AI 当前默认模型（自动）"
+  );
+  mField.input.addEventListener("blur", () => {
+    const curM = mField.getValue();
+    if (curM !== (isOverride ? (resolved.direct.model || "") : "")) {
+      autoSaveContactOverride(hField.getValue(), curM, cPolicy);
+    }
+  });
+  mField.input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      autoSaveContactOverride(hField.getValue(), mField.getValue(), cPolicy);
+    }
+  });
+  mField.node.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.classList && ev.target.classList.contains("model-chip")) {
+      autoSaveContactOverride(hField.getValue(), mField.getValue(), cPolicy);
+    }
+  });
+  cM.appendChild(mField.node);
+  advModelRow.appendChild(lM);
+  advModelRow.appendChild(cM);
+  advBody.appendChild(advModelRow);
+  advDet.appendChild(advBody);
+  rAdv.appendChild(advDet);
+  aiCard.appendChild(rAdv);
 
-  const footBtns = el("div", "row-inline");
+  aiCard.appendChild(errRow);
+  renderContactDynamicHints();
+
+  const aiFoot = el("div", "ig-footer-row");
+  const effReady = !!resolved.effective.harness;
+  const effH = resolved.effective.harness || "未指定";
+  const effM = resolved.effective.model ? resolved.effective.model : "默认模型";
+  aiFoot.appendChild(el(
+    "span",
+    effReady ? "chip ok" : "chip warn",
+    effReady
+      ? ("当前生效 · " + effH + " · " + effM + " · " + policyLabel(resolved.effective.policy))
+      : "未就绪 · 请先选择 AI 助手"
+  ));
+
   if (isOverride) {
     const resetB = el("button", "btn ghost sm", "恢复继承全局");
     resetB.onclick = async () => {
@@ -8877,35 +10669,18 @@ function renderDirectoryWorkspace(root) {
           target_id: convId
         });
         delete responderDrafts[draftKey];
+        delete aiFormErrors[draftKey];
+        flashAutoSaved(autoKey);
         showToast("已恢复继承全局默认配置");
         await refresh();
       } catch (e) { showToast(e.message, true); }
     };
-    footBtns.appendChild(resetB);
+    aiFoot.appendChild(resetB);
   }
-  const saveB = el("button", "btn primary sm pill", "保存接管设置");
-  saveB.onclick = async () => {
-    try {
-      await api("/api/responder/target", "POST", {
-        scope: targetScope,
-        channel: chId,
-        target_id: convId,
-        harness: hField.getValue(),
-        model: mInp.value.trim(),
-        policy: cPolicy,
-        max_auto_turns_per_min: Number(draft.max_auto_turns_per_min || 6)
-      });
-      delete responderDrafts[draftKey];
-      showToast("已保存联系人 AI 接管设置");
-      await refresh();
-    } catch (e) { showToast(e.message, true); }
-  };
-  footBtns.appendChild(saveB);
-  aiFoot.appendChild(footBtns);
   aiCard.appendChild(aiFoot);
 
   aiSec.appendChild(aiCard);
-  aiSec.appendChild(el("div", "ig-footnote", "AI 自动纳入：即使未手动加入会话列表，只要有 AI 接管任意会话，系统都会自动将其纳入并标注来源渠道，确保 AI 接管中状态始终透明可见。"));
+  aiSec.appendChild(el("div", "ig-footnote", "AI 自动纳入：即使未手动设为在 Chats 中显示，只要有 AI 接管任意会话，系统都会自动将其纳入并标注来源渠道，确保 AI 接管中状态始终透明可见。"));
   inner.appendChild(aiSec);
 
   ws.appendChild(inner);
@@ -8933,13 +10708,48 @@ function renderApprovalsWorkspace(root) {
   const inner = el("div", "ws-inner");
 
   if (aprsAll.length === 0) {
+    const r = getReadiness();
     const card = el("div", "ig-card");
+    card.setAttribute("data-approvals-guide", "true");
     const emp = el("div", "empty-state");
     const ico = el("div", "empty-icon");
     ico.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
     emp.appendChild(ico);
     emp.appendChild(el("h3", "", "全部已处理"));
     emp.appendChild(el("p", "", "当前没有等待人工确认的外发回复或渠道动作。所有草稿仅驻留内存，审批后才会发出。"));
+
+    const flow = el("div", "flow-steps-strip");
+    for (const [num, txt] of [
+      ["第 1 步 · 设为「需确认」", "在设置或联系人详情中将 AI 回复策略保持为「需确认」。"],
+      ["第 2 步 · 触发 AI 起草", "收到新消息，或在任意会话中输入 @AI 请本地助手起草回复。"],
+      ["第 3 步 · 确认后发出", "AI 草稿实时进入这里（仅驻留内存），由你确认后才真正发送。"]
+    ]) {
+      const box = el("div", "flow-step-box");
+      box.appendChild(el("div", "flow-step-num", num));
+      box.appendChild(el("div", "flow-step-txt", txt));
+      flow.appendChild(box);
+    }
+    emp.appendChild(flow);
+
+    const ctaRow = el("div", "row-inline");
+    if (!r.aiConfigured) {
+      const b1 = el("button", "btn primary sm pill", "第 1 步：去选择默认 AI →");
+      b1.type = "button";
+      b1.onclick = () => navigateToSetting("ai", "[data-ai-config-card]");
+      ctaRow.appendChild(b1);
+    } else if (r.loadedChatsCount === 0) {
+      const b2 = el("button", "btn primary sm pill", "第 2 步：去挑选要管理的会话 →");
+      b2.type = "button";
+      b2.onclick = () => openSyncScopeSheet("conversations");
+      ctaRow.appendChild(b2);
+    } else {
+      const b3 = el("button", "btn primary sm pill", "去会话体验 @AI 起草 →");
+      b3.type = "button";
+      b3.onclick = () => switchView("chats");
+      ctaRow.appendChild(b3);
+    }
+    emp.appendChild(ctaRow);
+
     card.appendChild(emp);
     inner.appendChild(card);
   } else {
@@ -9055,6 +10865,64 @@ function renderGoalsWorkspace(root) {
 
   const ws = el("div", "workspace-scroll");
   const inner = el("div", "ws-inner");
+
+  // Prerequisite Readiness Strip for Goals
+  const readiness = getReadiness();
+  const actorsAll = latestState.actors || [];
+  const goalsAiReady = readiness.aiConfigured || actorsAll.length > 0;
+  const prereqAllOk = goalsAiReady && readiness.step1Ready && readiness.step2Ready;
+  const prereqBar = el("div", "prereq-bar" + (prereqAllOk ? " all-ok" : ""));
+  prereqBar.setAttribute("data-goals-prereq", prereqAllOk ? "ready" : "incomplete");
+  if (prereqAllOk) {
+    const okL = el("div", "row-inline");
+    okL.appendChild(el("span", "status-dot ok"));
+    okL.appendChild(el("span", "", "前置条件已就绪 · 默认 AI（" + (readiness.globalHarness || actorsAll[0].actor_id) + "）、渠道连接与会话范围均已配置"));
+    prereqBar.appendChild(okL);
+    prereqBar.appendChild(el("span", "chip ok", "可执行"));
+  } else {
+    const pHead = el("div", "prereq-bar-head");
+    pHead.appendChild(el("span", "", "运行 AI 目标前请先完成以下前置准备"));
+    pHead.appendChild(el("span", "chip warn", "未就绪"));
+    prereqBar.appendChild(pHead);
+
+    const pItems = el("div", "prereq-items");
+    const checks = [
+      {
+        ok: goalsAiReady,
+        label: goalsAiReady ? ("默认 AI 已就绪（" + (readiness.globalHarness || actorsAll[0].actor_id) + "）") : "默认 AI 未选择",
+        cta: "去选择 →",
+        onClick: () => navigateToSetting("ai", "[data-ai-config-card]")
+      },
+      {
+        ok: readiness.step1Ready,
+        label: readiness.step1Ready ? ("已连 " + readiness.connectedCount + " 个渠道") : "暂无已连接渠道",
+        cta: "去连接 →",
+        onClick: () => navigateToSetting("channels", "[data-plugins-section]")
+      },
+      {
+        ok: readiness.step2Ready,
+        label: readiness.step2Ready ? ("已加载 " + readiness.loadedChatsCount + " 个会话") : "尚未选择会话范围",
+        cta: "去选择 →",
+        onClick: () => openSyncScopeSheet("conversations")
+      }
+    ];
+    for (const c of checks) {
+      const it = el("span", "prereq-item" + (c.ok ? " ok" : ""));
+      it.appendChild(el("span", "status-dot " + (c.ok ? "ok" : "warn")));
+      it.appendChild(el("span", "", c.label));
+      if (!c.ok) {
+        const lk = el("button", "btn link sm", c.cta);
+        lk.type = "button";
+        lk.style.fontSize = "11.5px";
+        lk.style.padding = "0 2px";
+        lk.onclick = c.onClick;
+        it.appendChild(lk);
+      }
+      pItems.appendChild(it);
+    }
+    prereqBar.appendChild(pItems);
+  }
+  inner.appendChild(prereqBar);
 
   // Section 0: Live AI Auto-Routing & Anti-Loop Circuit Breaker Status (metadata-only)
   if (activeBreakers.length > 0 || responderEvents.length > 0) {
@@ -9198,7 +11066,17 @@ function renderGoalsWorkspace(root) {
         const acts = el("div", "row-inline");
         acts.style.marginTop = "6px";
         const runBtn = el("button", "btn sm primary pill", "自动推进 / 运行");
+        if (!goalsAiReady) {
+          runBtn.title = "请先选择默认 AI（或启动在线 AI 成员）后再运行目标";
+        }
         runBtn.onclick = async () => {
+          if (!goalsAiReady) {
+            showToast("请先选择默认 AI 后再运行目标任务", true, {
+              label: "去选择默认 AI →",
+              onClick: () => navigateToSetting("ai", "[data-ai-config-card]")
+            });
+            return;
+          }
           try {
             const res = await api("/api/goals/" + encodeURIComponent(g.goal_id) + "/run", "POST", {});
             const st = res && res.goal ? res.goal.state : "";
@@ -9235,8 +11113,39 @@ function renderGoalsWorkspace(root) {
 
   const cardNew = el("div", "ig-card");
   const rNew = el("div", "ig-row stack");
+
+  // 3 Clickable Real-World Goal Template Chips (Zero blank-page paralysis!)
+  const firstChat = buildUnifiedChats()[0] || null;
+  const tplWrap = el("div", "");
+  const tplLbl = el("div", "muted", "快速模板（点选即填）：");
+  tplLbl.style.marginBottom = "6px";
+  tplWrap.appendChild(tplLbl);
+  const tplRow = el("div", "template-chips");
+  const goalTemplates = [
+    {
+      id: "morning-brief",
+      label: "晨间未读汇总",
+      desc: "汇总近期各渠道未读消息重点并生成待办清单",
+      steps: [{ step_id: "summarize-unread", depends_on: [], required_capabilities: ["analyze"], outbound_delivery: false, input: "整理近期重要消息摘要与待办事项" }]
+    },
+    {
+      id: "client-followup",
+      label: "客户咨询跟进",
+      desc: "分析客户近期问题并起草专业跟进回复（外发前需人工确认）",
+      steps: [
+        { step_id: "analyze-thread", depends_on: [], required_capabilities: ["analyze"], outbound_delivery: false, input: "提炼客户诉求与上下文重点" },
+        { step_id: "draft-followup", depends_on: ["analyze-thread"], required_capabilities: ["draft"], outbound_delivery: true, input: "起草清晰礼貌的跟进回复并提交人工确认" }
+      ]
+    },
+    {
+      id: "group-decisions",
+      label: "群聊决议整理",
+      desc: "提炼群聊讨论结论、负责人与后续行动项",
+      steps: [{ step_id: "extract-actions", depends_on: [], required_capabilities: ["analyze"], outbound_delivery: false, input: "提取群聊关键结论、负责人与截止时间" }]
+    }
+  ];
   const fg = el("div", "form-grid");
-  const dInp = el("input", "inp"); dInp.placeholder = "目标描述";
+  const dInp = el("input", "inp"); dInp.placeholder = "描述你想让 AI 完成的目标";
   const cInp = el("input", "inp"); cInp.placeholder = "渠道（可选）";
   const tInp = el("input", "inp"); tInp.placeholder = "目标会话（可选）";
   const aOpts = [{ value: "", label: "无扩展动作（仅消息 / 计算）" }];
@@ -9252,6 +11161,21 @@ function renderGoalsWorkspace(root) {
   apInp.placeholder = '{"message":"hello"}';
   const sTxt = el("textarea", "txt mono");
   sTxt.value = '[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"Analyze context"}]';
+  for (const tpl of goalTemplates) {
+    const tb = el("button", "template-chip", tpl.label);
+    tb.type = "button";
+    tb.setAttribute("data-goal-template", tpl.id);
+    tb.onclick = () => {
+      dInp.value = tpl.desc;
+      if (firstChat && !cInp.value.trim()) cInp.value = firstChat.channel_id;
+      if (firstChat && !tInp.value.trim()) tInp.value = firstChat.conversation_id;
+      sTxt.value = JSON.stringify(tpl.steps, null, 2);
+      showToast("已填充模板：" + tpl.label);
+    };
+    tplRow.appendChild(tb);
+  }
+  tplWrap.appendChild(tplRow);
+  rNew.appendChild(tplWrap);
   const aSel = buildAppleDropdown({
     options: aOpts,
     value: "",
@@ -9298,9 +11222,21 @@ function renderGoalsWorkspace(root) {
   cardNew.appendChild(rNew);
 
   const fNew = el("div", "ig-footer-row");
-  fNew.appendChild(el("span", "muted", "外发消息或敏感扩展动作仍需人工确认后才会执行"));
+  fNew.appendChild(el("span", "muted", goalsAiReady ? "外发消息或敏感扩展动作仍需人工确认后才会执行" : "请先选择默认 AI 后再派发目标任务"));
   const gBtn = el("button", "btn primary sm pill", "创建并派发");
   gBtn.onclick = async () => {
+    if (!goalsAiReady) {
+      showToast("请先选择默认 AI 后再创建并派发目标", true, {
+        label: "去选择默认 AI →",
+        onClick: () => navigateToSetting("ai", "[data-ai-config-card]")
+      });
+      return;
+    }
+    if (!dInp.value.trim()) {
+      showToast("请先填写目标描述或点选上方快速模板", true);
+      dInp.focus();
+      return;
+    }
     let steps;
     try { steps = JSON.parse(sTxt.value); }
     catch (e) { showToast("步骤 JSON 格式有误: " + e.message, true); return; }
@@ -9393,7 +11329,21 @@ function renderChannelsWorkspace(root) {
   const secKey = SETTINGS_TITLES[settingsSection] ? settingsSection : "general";
   const hdr = el("div", "pane-header");
   hdr.setAttribute("data-drag-region", "true");
-  hdr.appendChild(el("div", "hdr-name", SETTINGS_TITLES[secKey]));
+  const hdrL = el("div", "row-inline");
+  hdrL.style.gap = "10px";
+  if (returnRoute && returnRoute.view && returnRoute.view !== "channels") {
+    const backBtn = el("button", "return-pill-btn", "← 返回 " + returnRoute.label);
+    backBtn.type = "button";
+    backBtn.setAttribute("data-return-route", "true");
+    backBtn.onclick = () => {
+      const dest = returnRoute.view;
+      returnRoute = null;
+      switchView(dest);
+    };
+    hdrL.appendChild(backBtn);
+  }
+  hdrL.appendChild(el("div", "hdr-name", SETTINGS_TITLES[secKey]));
+  hdr.appendChild(hdrL);
   const syncBtn = el("button", "icon-btn");
   syncBtn.title = "刷新状态";
   syncBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
@@ -9421,7 +11371,7 @@ function renderChannelsWorkspace(root) {
   root.appendChild(ws);
 }
 
-// 1. 通用与权限 (General & Permissions)
+// 1. 通用与权限 (General & Permissions) — Single Clean Apple Card (ZERO duplicate orange banner!)
 function renderSettingsGeneral(inner) {
   const macPerms = getEffectiveMacPermissions();
   const isMacHost = !!(macPerms && macPerms.supported !== false);
@@ -9429,50 +11379,6 @@ function renderSettingsGeneral(inner) {
   const axOk = !!(macPerms && macPerms.accessibility === true);
   const missingAny = isMacHost && (!scrOk || !axOk);
 
-  // Conditional Apple-style guidance banner when macOS permissions are missing
-  if (missingAny) {
-    const pCard = el("div", "perm-notice");
-    pCard.setAttribute("data-permission-card", "screen_recording");
-    const pBody = el("div", "perm-notice-body");
-    const pTitle = el("div", "perm-notice-title");
-    pTitle.appendChild(el("span", "status-dot warn"));
-    pTitle.appendChild(el(
-      "span",
-      "",
-      !scrOk
-        ? "授予屏幕录制权限以读取微信 / 钉钉 / Slack 桌面会话"
-        : "授予辅助功能权限以精准定位并高亮联系人与会话行"
-    ));
-    pBody.appendChild(pTitle);
-    pBody.appendChild(el(
-      "div",
-      "perm-notice-desc",
-      "1. 点击下方授权按钮，系统会自动将 emo 加入隐私列表，请在列表中勾选 emo → 2. 点击「重启 emo 生效」。所有读取仅在本机内存完成，绝不落盘。"
-    ));
-    pCard.appendChild(pBody);
-
-    const pActs = el("div", "row-inline");
-    if (!scrOk) {
-      const scrQuick = el("button", "btn primary sm pill", "授权屏幕录制");
-      scrQuick.setAttribute("data-open-permission", "screen_recording");
-      scrQuick.onclick = () => openMacOsPermissionSettings("screen_recording");
-      pActs.appendChild(scrQuick);
-    } else if (!axOk) {
-      const axQuick = el("button", "btn primary sm pill", "授权辅助功能");
-      axQuick.setAttribute("data-open-permission", "accessibility");
-      axQuick.onclick = () => openMacOsPermissionSettings("accessibility");
-      pActs.appendChild(axQuick);
-    }
-    const relaunchBannerBtn = el("button", "btn sm pill", relaunchBusy ? "重启中…" : "重启 emo 生效");
-    relaunchBannerBtn.disabled = relaunchBusy;
-    relaunchBannerBtn.setAttribute("data-relaunch-app", "true");
-    relaunchBannerBtn.onclick = () => relaunchEmoDesktop();
-    pActs.appendChild(relaunchBannerBtn);
-    pCard.appendChild(pActs);
-    inner.appendChild(pCard);
-  }
-
-  // macOS Permissions 2-Row Status Card
   const permSec = el("div", "ig-section");
   const permHead = el("div", "ig-header");
   permHead.appendChild(el("h3", "ig-title", "macOS 系统权限"));
@@ -9487,76 +11393,87 @@ function renderSettingsGeneral(inner) {
   const permCard = el("div", "ig-card");
   permCard.setAttribute("data-permissions-card", "true");
 
-  // Row 1: Screen Recording
-  const rScr = el("div", "ig-row");
-  rScr.setAttribute("data-permission-row", "screen_recording");
-  const scrL = el("div", "ig-label-col");
-  scrL.appendChild(el("div", "ig-label", "屏幕录制"));
-  scrL.appendChild(el("div", "ig-desc", "读取微信 / 钉钉 / Slack 桌面会话（仅驻留内存，绝不落盘）"));
-  rScr.appendChild(scrL);
+  if (!isMacHost || (scrOk && axOk)) {
+    // Collapsed crisp green ready row when both macOS permissions are granted!
+    const readyRow = el("div", "perm-ready-row");
+    const rL = el("div", "perm-ready-l");
+    rL.appendChild(el("span", "status-dot ok"));
+    rL.appendChild(el("span", "", isMacHost ? "系统权限已全部就绪 ✓" : "当前平台无需额外系统权限 ✓"));
+    readyRow.appendChild(rL);
+    const rActs = el("div", "row-inline");
+    const recheckBtn = el("button", "btn ghost sm pill", "重新检测");
+    recheckBtn.type = "button";
+    recheckBtn.onclick = async () => {
+      await pollDesktopPermissions();
+      await refresh(false);
+      showToast("已刷新系统权限状态");
+    };
+    rActs.appendChild(recheckBtn);
+    readyRow.appendChild(rActs);
+    permCard.appendChild(readyRow);
+  } else {
+    // Row 1: Screen Recording
+    const rScr = el("div", "ig-row");
+    rScr.setAttribute("data-permission-row", "screen_recording");
+    const scrL = el("div", "ig-label-col");
+    scrL.appendChild(el("div", "ig-label", "屏幕录制"));
+    scrL.appendChild(el("div", "ig-desc", "授予屏幕录制权限以读取微信 / 钉钉 / Slack 桌面会话（仅驻留内存，绝不落盘）"));
+    rScr.appendChild(scrL);
 
-  const scrR = el("div", "row-inline");
-  if (isMacHost) {
+    const scrR = el("div", "row-inline");
     scrR.appendChild(el("span", "chip " + (scrOk ? "ok" : "warn"), scrOk ? "✓ 已授权" : "未授权"));
     const scrBtn = el("button", scrOk ? "btn ghost sm pill" : "btn primary sm pill", scrOk ? "系统设置" : "授权屏幕录制");
     scrBtn.setAttribute("data-request-permission", "screen_recording");
     scrBtn.onclick = () => openMacOsPermissionSettings("screen_recording");
     scrR.appendChild(scrBtn);
-  } else {
-    scrR.appendChild(el("span", "chip ok", "无需授权"));
-  }
-  rScr.appendChild(scrR);
-  permCard.appendChild(rScr);
+    rScr.appendChild(scrR);
+    permCard.appendChild(rScr);
 
-  // Row 2: Accessibility
-  const rAx = el("div", "ig-row");
-  rAx.setAttribute("data-permission-row", "accessibility");
-  const axL = el("div", "ig-label-col");
-  axL.appendChild(el("div", "ig-label", "辅助功能"));
-  axL.appendChild(el("div", "ig-desc", "精准定位并高亮原应用中的联系人与会话行"));
-  rAx.appendChild(axL);
+    // Row 2: Accessibility
+    const rAx = el("div", "ig-row");
+    rAx.setAttribute("data-permission-row", "accessibility");
+    const axL = el("div", "ig-label-col");
+    axL.appendChild(el("div", "ig-label", "辅助功能"));
+    axL.appendChild(el("div", "ig-desc", "精准定位并高亮原应用中的联系人与会话行"));
+    rAx.appendChild(axL);
 
-  const axR = el("div", "row-inline");
-  if (isMacHost) {
+    const axR = el("div", "row-inline");
     axR.appendChild(el("span", "chip " + (axOk ? "ok" : "warn"), axOk ? "✓ 已授权" : "未授权"));
     const axBtn = el("button", axOk ? "btn ghost sm pill" : (scrOk ? "btn primary sm pill" : "btn sm pill"), axOk ? "系统设置" : "授权辅助功能");
     axBtn.setAttribute("data-request-permission", "accessibility");
     axBtn.onclick = () => openMacOsPermissionSettings("accessibility");
     axR.appendChild(axBtn);
-  } else {
-    axR.appendChild(el("span", "chip ok", "无需授权"));
+    rAx.appendChild(axR);
+    permCard.appendChild(rAx);
+
+    // Single Footer Row: Clear 2-step guide + recheck + 1-click relaunch
+    const permFoot = el("div", "ig-footer-row");
+    permFoot.appendChild(el(
+      "span",
+      "muted",
+      "在系统设置列表中勾选 emo 后，点击重启使其立即生效"
+    ));
+    const footBtns = el("div", "row-inline");
+    const recheckBtn = el("button", "btn ghost sm pill", "重新检测");
+    recheckBtn.onclick = async () => {
+      await pollDesktopPermissions();
+      await refresh(false);
+      showToast("已刷新系统权限状态");
+    };
+    footBtns.appendChild(recheckBtn);
+
+    const relaunchBtn = el(
+      "button",
+      permissionActionTaken ? "btn primary sm pill" : "btn sm pill",
+      relaunchBusy ? "重启中…" : (permissionActionTaken ? "已勾选，立即重启生效" : "重启 emo 生效")
+    );
+    relaunchBtn.disabled = relaunchBusy;
+    relaunchBtn.setAttribute("data-relaunch-app", "true");
+    relaunchBtn.onclick = () => relaunchEmoDesktop();
+    footBtns.appendChild(relaunchBtn);
+    permFoot.appendChild(footBtns);
+    permCard.appendChild(permFoot);
   }
-  rAx.appendChild(axR);
-  permCard.appendChild(rAx);
-
-  // Footer Row: 2-step guide + recheck + 1-click relaunch
-  const permFoot = el("div", "ig-footer-row");
-  const bundleHint = (macPerms && macPerms.app_bundle_id) || (window.__EMO_DESKTOP__ && window.__EMO_DESKTOP__.appBundleId) || "io.emo.desktop";
-  permFoot.appendChild(el(
-    "span",
-    "muted",
-    "1. 点击授权并在列表中勾选 emo（" + bundleHint + "） → 2. 点击重启生效"
-  ));
-  const footBtns = el("div", "row-inline");
-  const recheckBtn = el("button", "btn ghost sm pill", "重新检测");
-  recheckBtn.onclick = async () => {
-    await pollDesktopPermissions();
-    await refresh(false);
-    showToast("已刷新系统权限状态");
-  };
-  footBtns.appendChild(recheckBtn);
-
-  const relaunchBtn = el(
-    "button",
-    (permissionActionTaken || missingAny) ? "btn primary sm pill" : "btn sm pill",
-    relaunchBusy ? "重启中…" : (permissionActionTaken ? "已勾选，立即重启生效" : "重启 emo 生效")
-  );
-  relaunchBtn.disabled = relaunchBusy;
-  relaunchBtn.setAttribute("data-relaunch-app", "true");
-  relaunchBtn.onclick = () => relaunchEmoDesktop();
-  footBtns.appendChild(relaunchBtn);
-  permFoot.appendChild(footBtns);
-  permCard.appendChild(permFoot);
 
   permSec.appendChild(permCard);
   inner.appendChild(permSec);
@@ -9711,11 +11628,20 @@ function renderSettingsChannels(inner) {
   const pluginsCard = el("div", "ig-card");
   if (plugins.length === 0) {
     const empRow = el("div", "ig-row");
-    empRow.appendChild(el("div", "muted", "尚未安装渠道插件。可使用 `emo plugin install <dir>` 安装。"));
+    empRow.appendChild(el("div", "muted", "尚未安装渠道插件。"));
     pluginsCard.appendChild(empRow);
   } else {
+    const unifiedAll = buildUnifiedChats();
     for (const p of plugins) {
       const isBusy = pluginBusyIds.has(p.id) || pluginBulkBusy;
+      const st = pluginStatusMeta(p);
+      const chIdScope = p.channel_id || p.id;
+      const chatCnt = unifiedAll.filter(c => c.channel_id === chIdScope).length;
+      const authCaps = pluginAuthCapabilities(p);
+      const reqEnv = p.required_env || [];
+      const optEnv = p.optional_env || [];
+      const needsCredModal = !isZeroConfigChannel(p) && (reqEnv.length > 0 || optEnv.length > 0);
+
       const rowWrap = el("div", "plugin-row-wrap" + (p.enabled ? "" : " disabled-plugin"));
       rowWrap.setAttribute("data-plugin-card", p.id);
 
@@ -9724,44 +11650,56 @@ function renderSettingsChannels(inner) {
       lhs.appendChild(makeAvatar(p.display_name || p.id, p.channel_id, p.channel_id, p.display_name || p.id, "sm"));
       const info = el("div", "plugin-row-info");
       info.appendChild(el("div", "hdr-name", p.display_name || p.id));
-      const subParts = [p.id, "v" + p.version];
-      if (p.configured) subParts.push((p.configured_keys || []).length + " 项凭据");
-      info.appendChild(el("div", "muted", subParts.join(" · ")));
+
+      // Clean human-only status subtitle (ZERO raw slugs, version strings, or cred counts!)
+      let subText = "";
+      if (!p.enabled) {
+        subText = "未启用";
+      } else if (st.state === "connected") {
+        const convSc = getChannelScope("conversations", chIdScope);
+        const scopeHint = convSc.mode === "all"
+          ? "加载全部"
+          : (chatCnt > 0 ? ("已加载 " + chatCnt + " 个会话") : "按需加载");
+        subText = "已连接 · " + scopeHint;
+      } else if (st.state === "permission") {
+        subText = "需要 macOS 屏幕录制权限";
+      } else if (st.state === "unauthenticated") {
+        subText = "需要登录或配置连接";
+      } else {
+        subText = "正在连接…";
+      }
+      info.appendChild(el("div", "muted", subText));
       lhs.appendChild(info);
       mainRow.appendChild(lhs);
 
       const rhs = el("div", "plugin-row-right");
       rhs.appendChild(buildStatusChip(p));
 
+      // ONE clean contextual primary action per channel row
       if (p.enabled) {
-        const chIdScope = p.channel_id || p.id;
-        const convSc = getChannelScope("conversations", chIdScope);
-        const ctSc = getChannelScope("contacts", chIdScope);
-        const convLbl = convSc.mode === "all"
-          ? "会话：全部"
-          : ("会话：仅指定 (" + (convSc.selected_ids || []).length + ")");
-        const ctLbl = ctSc.mode === "all"
-          ? "联系人：全部"
-          : ("联系人：仅指定 (" + (ctSc.selected_ids || []).length + ")");
-        const scopeWrap = el("div", "row-inline");
-        scopeWrap.style.gap = "5px";
-        scopeWrap.appendChild(el("span", "scope-badge-inline" + (convSc.mode === "all" ? " all" : ""), convLbl));
-        scopeWrap.appendChild(el("span", "scope-badge-inline" + (ctSc.mode === "all" ? " all" : ""), ctLbl));
-        const scLink = el("button", "btn link sm", "加载范围");
-        scLink.type = "button";
-        scLink.setAttribute("data-plugin-scope", chIdScope);
-        scLink.onclick = () => openSyncScopeSheet("contacts", chIdScope);
-        scopeWrap.appendChild(scLink);
-        info.appendChild(scopeWrap);
-      }
-
-      const authCaps = pluginAuthCapabilities(p);
-      if (p.enabled && authCaps.length > 0) {
-        const authBtn = el("button", "btn link sm", "连接 / 配对");
-        authBtn.setAttribute("data-plugin-auth", p.id);
-        authBtn.disabled = isBusy;
-        authBtn.onclick = () => startPluginAuth(p.id, {});
-        rhs.appendChild(authBtn);
+        if (st.state === "permission") {
+          const permBtn = el("button", "btn sm pill", "去授权");
+          permBtn.type = "button";
+          permBtn.onclick = () => navigateToSetting("general", "[data-permissions-card]");
+          rhs.appendChild(permBtn);
+        } else if (st.state === "connected") {
+          const scBtn = el("button", "btn ghost sm pill", "加载范围");
+          scBtn.type = "button";
+          scBtn.setAttribute("data-plugin-scope", chIdScope);
+          scBtn.onclick = () => openSyncScopeSheet("conversations", chIdScope);
+          rhs.appendChild(scBtn);
+        } else if (authCaps.length > 0 || needsCredModal) {
+          const authBtn = el("button", "btn sm pill", "连接 / 配对");
+          authBtn.type = "button";
+          authBtn.setAttribute("data-plugin-auth", p.id);
+          authBtn.disabled = isBusy;
+          authBtn.onclick = () => {
+            if (authCaps.length > 0 && !needsCredModal) startPluginAuth(p.id, {});
+            else if (needsCredModal) openPluginCredentialsModal(p);
+            else startPluginAuth(p.id, {});
+          };
+          rhs.appendChild(authBtn);
+        }
       }
 
       const swLabel = el("label", "macos-switch" + (isBusy ? " busy" : ""));
@@ -9783,94 +11721,15 @@ function renderSettingsChannels(inner) {
       mainRow.appendChild(rhs);
       rowWrap.appendChild(mainRow);
 
+      // Only show clean non-redundant warning detail if there's an actionable error (not covered by permission state)
       const detailInfo = classifyPluginDetail(p);
-      if (detailInfo) {
+      if (detailInfo && st.state !== "permission" && st.state !== "connected" && detailInfo.tone === "err") {
         const detEl = el("div", "plugin-detail " + detailInfo.tone);
         detEl.setAttribute("data-plugin-detail-tone", detailInfo.tone);
         detEl.appendChild(el("span", "", detailInfo.text));
-        if (detailInfo.tone === "warn" && (detailInfo.text.includes("屏幕录制") || detailInfo.text.toLowerCase().includes("screen_recording"))) {
-          const fixLink = el("button", "btn link sm", "前往授权 →");
-          fixLink.type = "button";
-          fixLink.style.marginLeft = "6px";
-          fixLink.style.fontSize = "11.5px";
-          fixLink.onclick = () => switchView("channels", "general");
-          detEl.appendChild(fixLink);
-        }
         rowWrap.appendChild(detEl);
       }
 
-      const envKeys = [...(p.required_env || []), ...(p.optional_env || [])];
-      if (p.configured || envKeys.length > 0 || (p.actions || []).length > 0) {
-        const subBar = el("div", "plugin-sub-bar");
-        if (envKeys.length > 0) {
-          const det = document.createElement("details");
-          det.className = "sub-disc inline-disc";
-          if (expandedPluginCreds.has(p.id)) det.open = true;
-          det.ontoggle = () => {
-            if (det.open) expandedPluginCreds.add(p.id);
-            else expandedPluginCreds.delete(p.id);
-          };
-          det.appendChild(el("summary", "", "配置凭据（只写）"));
-          const wrap = el("div", ""); wrap.style.marginTop = "8px"; wrap.style.width = "100%"; wrap.style.maxWidth = "400px"; wrap.style.minWidth = "0";
-          const inputs = {};
-          for (const k of envKeys) {
-            const lbl = el("label", "fld"); lbl.appendChild(el("span", "", k + ((p.required_env || []).includes(k) ? " *" : "")));
-            const inp = el("input", "inp compact"); inp.type = "password";
-            inp.placeholder = (p.configured_keys || []).includes(k) ? "（已配置，输入新值可覆盖）" : "输入值";
-            inputs[k] = inp; lbl.appendChild(inp); wrap.appendChild(lbl);
-          }
-          const sB = el("button", "btn primary sm pill", "保存并启用");
-          sB.onclick = async () => {
-            const secrets = {};
-            for (const [k, inp] of Object.entries(inputs)) if (inp.value.trim() !== "") secrets[k] = inp.value.trim();
-            if (Object.keys(secrets).length === 0) return;
-            try {
-              await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets", "POST", { secrets, merge: true, enable: true });
-              for (const inp of Object.values(inputs)) inp.value = "";
-              expandedPluginCreds.delete(p.id);
-              showToast("凭据已保存");
-              await refresh(false);
-            } catch (e) { showToast(e.message, true); }
-          };
-          wrap.appendChild(sB); det.appendChild(wrap); subBar.appendChild(det);
-        }
-        if ((p.actions || []).length > 0) {
-          const aDet = document.createElement("details");
-          aDet.className = "sub-disc inline-disc";
-          if (expandedPluginActions.has(p.id)) aDet.open = true;
-          aDet.ontoggle = () => {
-            if (aDet.open) expandedPluginActions.add(p.id);
-            else expandedPluginActions.delete(p.id);
-          };
-          aDet.appendChild(el("summary", "", "扩展动作 (" + p.actions.length + ")"));
-          const aWrap = el("div", ""); aWrap.style.width = "100%"; aWrap.style.maxWidth = "440px"; aWrap.style.minWidth = "0";
-          for (const act of p.actions) {
-            const ab = el("div", "action-item-box");
-            ab.appendChild(el("strong", "", act.name + (act.requires_approval ? " · 需确认" : "")));
-            if (act.description) ab.appendChild(el("div", "muted", act.description));
-            const pi = el("input", "inp compact mono"); pi.value = "{}"; pi.style.marginTop = "6px"; ab.appendChild(pi);
-            const out = el("div", "mono");
-            const rb = el("button", "btn primary sm pill", act.requires_approval ? "确认并执行" : "执行");
-            rb.style.marginTop = "6px";
-            rb.onclick = async () => {
-              let po = {}; try { po = JSON.parse(pi.value || "{}"); } catch (e) { showToast(e.message, true); return; }
-              try {
-                const r = await api("/api/actions/invoke", "POST", { channel: p.channel_id, action: act.name, params: po, approved: !!act.requires_approval });
-                out.textContent = JSON.stringify(r.data);
-              } catch (e) { showToast(e.message, true); }
-            };
-            ab.appendChild(rb); ab.appendChild(out); aWrap.appendChild(ab);
-          }
-          aDet.appendChild(aWrap); subBar.appendChild(aDet);
-        }
-        if (p.configured) {
-          const cB = el("button", "plugin-micro-link", "清除凭据");
-          cB.type = "button";
-          cB.onclick = async () => { try { await api("/api/plugins/" + encodeURIComponent(p.id) + "/secrets/clear", "POST", {}); await refresh(false); } catch (e) { showToast(e.message, true); } };
-          subBar.appendChild(cB);
-        }
-        if (subBar.childNodes.length > 0) rowWrap.appendChild(subBar);
-      }
       pluginsCard.appendChild(rowWrap);
     }
   }
@@ -9878,7 +11737,7 @@ function renderSettingsChannels(inner) {
   inner.appendChild(chSec);
 }
 
-// 3. 默认 AI 接管 (AI Defaults)
+// 3. 默认 AI 接管 (AI Defaults) — Instant Auto-Save, Clean 2-Row Primary Card + Collapsed Advanced!
 function renderSettingsAi(inner) {
   const gRule = findResponderRule("global", null, null) || latestState.responder_global || {
     harness: "",
@@ -9893,60 +11752,222 @@ function renderSettingsAi(inner) {
     max_auto_turns_per_min: gRule.max_auto_turns_per_min || 6
   };
   const updateGlobalDraft = (patch) => {
-    responderDrafts["global"] = Object.assign({}, gDraft, patch);
+    Object.assign(gDraft, patch);
+    responderDrafts["global"] = Object.assign({}, gDraft);
+    delete aiFormErrors["global"];
   };
+
+  const readiness = getReadiness();
+  const autoKey = "global";
 
   const secAi = el("div", "ig-section");
   const headAi = el("div", "ig-header");
   headAi.appendChild(el("h3", "ig-title", "默认 AI 接管配置"));
-  headAi.appendChild(el("span", "chip", policyLabel(gRule.policy || "require_approval")));
+  const headRight = el("div", "row-inline");
+  headRight.style.gap = "6px";
+  const savedPill = el("span", "autosave-pill" + (autoSaveShown[autoKey] ? " show" : ""), "已保存 ✓");
+  savedPill.setAttribute("data-autosave-key", autoKey);
+  headRight.appendChild(savedPill);
+  headRight.appendChild(el(
+    "span",
+    readiness.aiConfigured ? "chip ok" : "chip warn",
+    readiness.aiConfigured ? ("已就绪 · " + policyLabel(gRule.policy || "require_approval")) : "未选择默认 AI"
+  ));
+  headAi.appendChild(headRight);
   secAi.appendChild(headAi);
 
   const cardAi = el("div", "ig-card");
+  cardAi.setAttribute("data-ai-config-card", "true");
 
+  // Live "当前生效配置" Status Strip at top of card
+  const statusRow = el("div", "ig-row");
+  const statusBox = el("div", "guardrail-box " + (readiness.aiConfigured ? "ok" : ""));
+  statusBox.setAttribute("data-ai-readiness-pill", readiness.aiConfigured ? "ready" : "incomplete");
+  statusBox.style.width = "100%";
+  const stBody = el("div", "guardrail-box-body");
+  stBody.appendChild(el("span", "status-dot " + (readiness.aiConfigured ? "ok" : "warn")));
+  const stTxt = el("div", "guardrail-box-text");
+  if (readiness.aiConfigured) {
+    stTxt.appendChild(el(
+      "div",
+      "guardrail-box-title",
+      "已就绪 · " + readiness.globalHarness + " · " + (readiness.globalModel || "默认模型（自动）") + " · " + policyLabel(readiness.globalPolicy)
+    ));
+  } else {
+    stTxt.appendChild(el(
+      "div",
+      "guardrail-box-title",
+      "未就绪 · 请先选择默认 AI，接管与目标派发才会生效"
+    ));
+    stTxt.appendChild(el(
+      "div",
+      "guardrail-box-sub",
+      "本地 AI 助手已自带默认模型，选中即刻就绪，无需手动填写模型 ID。"
+    ));
+  }
+  stBody.appendChild(stTxt);
+  statusBox.appendChild(stBody);
+  if (!readiness.aiConfigured && readiness.liveHarnesses.length > 0) {
+    const stActs = el("div", "guardrail-box-acts");
+    const quickBtn = el("button", "btn primary sm pill", "一键选用当前在线 AI");
+    quickBtn.type = "button";
+    quickBtn.onclick = () => quickSelectLiveAi();
+    stActs.appendChild(quickBtn);
+    statusBox.appendChild(stActs);
+  }
+  statusRow.appendChild(statusBox);
+  cardAi.appendChild(statusRow);
+
+  let gModelField = null;
+  let gPolicy = gDraft.policy || "require_approval";
+  const autoHintEl = el("div", "auto-reply-hint");
+  autoHintEl.setAttribute("data-auto-reply-hint", "true");
+  const errRow = el("div", "ig-row");
+  errRow.style.display = "none";
+
+  const renderGlobalDynamicHints = () => {
+    const curH = gHarness.getValue();
+    if (gPolicy === "auto_reply") {
+      autoHintEl.style.display = "block";
+      autoHintEl.textContent = "收到新消息时将由 " + (curH || "默认 AI") + " 自动生成并发送（受防循环上限保护，随时可人工插话暂停）";
+    } else {
+      autoHintEl.style.display = "none";
+    }
+    errRow.replaceChildren();
+    if (aiFormErrors["global"]) {
+      errRow.style.display = "flex";
+      const eb = el("div", "guardrail-box err");
+      eb.setAttribute("data-ai-validation-err", "true");
+      eb.style.width = "100%";
+      const eBody = el("div", "guardrail-box-body");
+      eBody.appendChild(el("span", "status-dot warn"));
+      eBody.appendChild(el("div", "guardrail-box-text", aiFormErrors["global"]));
+      eb.appendChild(eBody);
+      errRow.appendChild(eb);
+    } else {
+      errRow.style.display = "none";
+    }
+  };
+
+  const autoSaveGlobalAi = async (nextHarness, nextModel, nextPolicy, nextTurns) => {
+    if (nextPolicy === "auto_reply" && !String(nextHarness || "").trim()) {
+      aiFormErrors["global"] = "请先在上方选择一个默认 AI，再启用「自动回复」。";
+      renderGlobalDynamicHints();
+      return false;
+    }
+    try {
+      await api("/api/responder/global", "POST", {
+        harness: String(nextHarness || "").trim(),
+        model: String(nextModel || "").trim(),
+        policy: nextPolicy,
+        max_auto_turns_per_min: Number(nextTurns ?? 6)
+      });
+      delete responderDrafts["global"];
+      delete aiFormErrors["global"];
+      flashAutoSaved(autoKey);
+      await refresh(false);
+      return true;
+    } catch (e) {
+      showToast(e.message, true);
+      return false;
+    }
+  };
+
+  // Primary Row 1: Default AI Harness (Online first + standard harnesses, instant auto-save)
   const rowHarness = el("div", "ig-row responsive-field");
   const lblH = el("div", "ig-label-col");
-  lblH.appendChild(el("div", "ig-label", "默认 Harness"));
-  lblH.appendChild(el("div", "ig-desc", "未单独覆盖时使用的本地 AI Agent"));
+  lblH.appendChild(el("div", "ig-label", "默认 AI"));
+  lblH.appendChild(el("div", "ig-desc", "自动使用该 AI 当前默认模型，选中即生效"));
   const ctrlH = el("div", "ig-ctrl-col wide");
-  const gHarness = buildHarnessField(gDraft.harness, (v) => updateGlobalDraft({ harness: v }));
+  const gHarness = buildHarnessField(gDraft.harness, (v) => {
+    updateGlobalDraft({ harness: v });
+    if (gModelField) gModelField.refreshPresets();
+    renderGlobalDynamicHints();
+    autoSaveGlobalAi(v, gModelField ? gModelField.getValue() : (gDraft.model || ""), gPolicy, gTurnsInp.value || 6);
+  });
   ctrlH.appendChild(gHarness.node);
   rowHarness.appendChild(lblH);
   rowHarness.appendChild(ctrlH);
   cardAi.appendChild(rowHarness);
 
-  const rowModel = el("div", "ig-row responsive-field");
-  const lblM = el("div", "ig-label-col");
-  lblM.appendChild(el("div", "ig-label", "默认模型"));
-  lblM.appendChild(el("div", "ig-desc", "例如 claude-sonnet-4-6 / gemini-2.5-pro"));
-  const ctrlM = el("div", "ig-ctrl-col wide");
-  const gModelInp = el("input", "inp");
-  gModelInp.placeholder = "例如 claude-sonnet-4-6 / gemini-2.5-pro";
-  gModelInp.value = gDraft.model || "";
-  gModelInp.oninput = () => updateGlobalDraft({ model: gModelInp.value });
-  ctrlM.appendChild(gModelInp);
-  rowModel.appendChild(lblM);
-  rowModel.appendChild(ctrlM);
-  cardAi.appendChild(rowModel);
-
-  let gPolicy = gDraft.policy || "require_approval";
+  // Primary Row 2: Reply Policy (Instant auto-save)
   const rowPolicy = el("div", "ig-row responsive-field");
   const lblP = el("div", "ig-label-col");
   lblP.appendChild(el("div", "ig-label", "回复策略"));
   lblP.appendChild(el("div", "ig-desc", "决定 AI 生成回复是先审后发还是自动发出"));
   const ctrlP = el("div", "ig-ctrl-col wide");
-  ctrlP.appendChild(buildPolicySegmented(gPolicy, (p) => {
+  ctrlP.appendChild(buildPolicySegmented(gPolicy, async (p) => {
+    const prevP = gPolicy;
     gPolicy = p;
     updateGlobalDraft({ policy: p });
+    renderGlobalDynamicHints();
+    const ok = await autoSaveGlobalAi(gHarness.getValue(), gModelField ? gModelField.getValue() : (gDraft.model || ""), p, gTurnsInp.value || 6);
+    if (!ok) {
+      gPolicy = prevP;
+      updateGlobalDraft({ policy: prevP });
+    }
   }));
+  ctrlP.appendChild(autoHintEl);
   rowPolicy.appendChild(lblP);
   rowPolicy.appendChild(ctrlP);
   cardAi.appendChild(rowPolicy);
 
+  // Collapsed Row 3: 高级选项 (Optional Model Override + Anti-Loop Rate Limit)
+  const rowAdv = el("div", "ig-row");
+  const advDet = document.createElement("details");
+  advDet.className = "adv-disc";
+  if (expandedAdvSections.has(autoKey) || !!gDraft.model || Number(gDraft.max_auto_turns_per_min ?? 6) !== 6) {
+    advDet.open = true;
+  }
+  advDet.ontoggle = () => {
+    if (advDet.open) expandedAdvSections.add(autoKey);
+    else expandedAdvSections.delete(autoKey);
+  };
+  advDet.appendChild(el("summary", "", "高级选项"));
+  const advBody = el("div", "adv-disc-body");
+
+  const rowModel = el("div", "ig-row responsive-field");
+  rowModel.style.padding = "0";
+  rowModel.style.borderBottom = "none";
+  const lblM = el("div", "ig-label-col");
+  lblM.appendChild(el("div", "ig-label", "自定义覆盖模型"));
+  lblM.appendChild(el("div", "ig-desc", "留空即跟随该 AI 当前默认模型（自动）"));
+  const ctrlM = el("div", "ig-ctrl-col wide");
+  gModelField = buildModelPickerField(
+    gDraft.model || "",
+    () => gHarness.getValue(),
+    (v) => { updateGlobalDraft({ model: v }); },
+    "跟随该 AI 当前默认模型（自动）"
+  );
+  gModelField.input.addEventListener("blur", () => {
+    const curM = gModelField.getValue();
+    if (curM !== (gRule.model || "")) {
+      autoSaveGlobalAi(gHarness.getValue(), curM, gPolicy, gTurnsInp.value || 6);
+    }
+  });
+  gModelField.input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      autoSaveGlobalAi(gHarness.getValue(), gModelField.getValue(), gPolicy, gTurnsInp.value || 6);
+    }
+  });
+  gModelField.node.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.classList && ev.target.classList.contains("model-chip")) {
+      autoSaveGlobalAi(gHarness.getValue(), gModelField.getValue(), gPolicy, gTurnsInp.value || 6);
+    }
+  });
+  ctrlM.appendChild(gModelField.node);
+  rowModel.appendChild(lblM);
+  rowModel.appendChild(ctrlM);
+  advBody.appendChild(rowModel);
+
   const rowTurns = el("div", "ig-row responsive-field");
+  rowTurns.style.padding = "8px 0 0";
+  rowTurns.style.borderTop = "0.5px solid var(--hairline)";
+  rowTurns.style.borderBottom = "none";
   const lblT = el("div", "ig-label-col");
   lblT.appendChild(el("div", "ig-label", "防循环上限"));
-  lblT.appendChild(el("div", "ig-desc", "自动回复频率保护，防止机器人互刷"));
+  lblT.appendChild(el("div", "ig-desc", "自动回复频率保护（默认 6 次/分），防止机器人互刷"));
   const ctrlT = el("div", "ig-ctrl-col compact");
   const gTurnsInp = el("input", "inp");
   gTurnsInp.type = "number";
@@ -9956,37 +11977,31 @@ function renderSettingsAi(inner) {
   gTurnsInp.style.fontVariantNumeric = "tabular-nums";
   gTurnsInp.value = String(gDraft.max_auto_turns_per_min ?? 6);
   gTurnsInp.oninput = () => updateGlobalDraft({ max_auto_turns_per_min: Number(gTurnsInp.value || 6) });
+  gTurnsInp.onchange = () => {
+    autoSaveGlobalAi(gHarness.getValue(), gModelField.getValue(), gPolicy, Number(gTurnsInp.value || 6));
+  };
   ctrlT.appendChild(gTurnsInp);
   const unitSpan = el("span", "muted", "次/分");
   unitSpan.style.flexShrink = "0";
   ctrlT.appendChild(unitSpan);
   rowTurns.appendChild(lblT);
   rowTurns.appendChild(ctrlT);
-  cardAi.appendChild(rowTurns);
+  advBody.appendChild(rowTurns);
+
+  advDet.appendChild(advBody);
+  rowAdv.appendChild(advDet);
+  cardAi.appendChild(rowAdv);
+  cardAi.appendChild(errRow);
+  renderGlobalDynamicHints();
 
   const aiFooter = el("div", "ig-footer-row");
-  aiFooter.appendChild(el("span", "muted", "优先级：会话覆盖 > 群组/联系人覆盖 > 全局默认"));
-  const gSaveBtn = el("button", "btn primary sm pill", "保存默认配置");
-  gSaveBtn.onclick = async () => {
-    try {
-      await api("/api/responder/global", "POST", {
-        harness: gHarness.getValue(),
-        model: gModelInp.value.trim(),
-        policy: gPolicy,
-        max_auto_turns_per_min: Number(gTurnsInp.value || 6)
-      });
-      delete responderDrafts["global"];
-      showToast("已保存默认 AI 接管配置");
-      await refresh(false);
-    } catch (e) { showToast(e.message, true); }
-  };
-  aiFooter.appendChild(gSaveBtn);
+  aiFooter.appendChild(el("span", "muted", "修改即时生效 · 优先级：会话覆盖 > 群组/联系人覆盖 > 全局默认"));
   cardAi.appendChild(aiFooter);
 
   secAi.appendChild(cardAi);
   inner.appendChild(secAi);
 
-  // Scoped overrides overview
+  // Scoped overrides overview (human names, never raw UUIDs when resolvable)
   const overrides = (latestState.responder_rules || []).filter(r => r && r.scope && r.scope !== "global");
   const ovSec = el("div", "ig-section");
   const ovHead = el("div", "ig-header");
@@ -9997,7 +12012,7 @@ function renderSettingsAi(inner) {
   const ovCard = el("div", "ig-card");
   if (overrides.length === 0) {
     const emptyR = el("div", "ig-row");
-    emptyR.appendChild(el("span", "muted", "暂无单独覆盖规则。可在会话右侧详情或联系人页面中为特定好友与群聊单独指定 Harness、模型与回复策略。"));
+    emptyR.appendChild(el("span", "muted", "暂无单独覆盖规则。可在会话右侧详情或联系人页面中为特定好友与群聊单独指定 AI 与回复策略。"));
     ovCard.appendChild(emptyR);
   } else {
     for (const rule of overrides) {
@@ -10005,9 +12020,10 @@ function renderSettingsAi(inner) {
       const l = el("div", "ig-label-col");
       const chName = rule.channel ? channelDisplayName(rule.channel) : "全局";
       const scopeLbl = rule.scope === "conversation" ? "会话" : (rule.scope === "group" ? "群组" : "联系人");
-      l.appendChild(el("div", "ig-label", chName + " · " + (rule.target_id || "—")));
-      const hTxt = rule.harness || "继承 Harness";
-      const mTxt = rule.model ? (" / " + rule.model) : "";
+      const dispTarget = resolveTargetDisplayName(rule.channel, rule.target_id);
+      l.appendChild(el("div", "ig-label", chName + " · " + dispTarget));
+      const hTxt = rule.harness || "跟随全局 AI";
+      const mTxt = rule.model ? (" · " + rule.model) : "";
       l.appendChild(el("div", "ig-desc", scopeLbl + "覆盖 · " + hTxt + mTxt + " · " + policyLabel(rule.policy)));
       r.appendChild(l);
       const delBtn = el("button", "btn ghost sm pill", "清除");
