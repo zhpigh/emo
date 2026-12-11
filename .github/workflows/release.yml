@@ -38,6 +38,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Linux desktop WebKitGTK headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            pkg-config
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -120,6 +130,25 @@ jobs:
             --plugins-target-dir "${{ github.workspace }}/target/plugins" \
             --out-dir "${{ github.workspace }}/dist/${{ matrix.target }}"
 
+      - name: Build and package Linux emo-desktop bundle
+        if: runner.os == 'Linux'
+        shell: /bin/bash {0}
+        run: |
+          set -euo pipefail
+          /bin/bash scripts/package-desktop-linux.sh \
+            --version "${RELEASE_VERSION}" \
+            --target "${{ matrix.target }}" \
+            --emo-bin "${{ github.workspace }}/target/release/emo" \
+            --out-dir "${{ github.workspace }}/dist/${{ matrix.target }}"
+          desktop_sha="${{ github.workspace }}/dist/${{ matrix.target }}/emo-desktop-${RELEASE_VERSION}-${{ matrix.target }}.tar.gz.sha256"
+          cat "${{ github.workspace }}/dist/${{ matrix.target }}/SHA256SUMS" "${desktop_sha}" \
+            | LC_ALL=C sort -k2,2 -u \
+            > "${{ github.workspace }}/dist/${{ matrix.target }}/SHA256SUMS.new"
+          mv "${{ github.workspace }}/dist/${{ matrix.target }}/SHA256SUMS.new" \
+             "${{ github.workspace }}/dist/${{ matrix.target }}/SHA256SUMS"
+          rm -f "${desktop_sha}"
+          (cd "${{ github.workspace }}/dist/${{ matrix.target }}" && sha256sum -c SHA256SUMS)
+
       - name: Upload target artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -127,9 +156,70 @@ jobs:
           path: dist/${{ matrix.target }}/*
           if-no-files-found: error
 
+  build-desktop-windows:
+    name: Build & package desktop (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-release-desktop-windows
+          workspaces: |
+            apps/emo-desktop
+
+      - name: Resolve release version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ver = ""
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $ver = $env:GITHUB_REF_NAME.TrimStart("v")
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+            $ver = $env:INPUT_VERSION.TrimStart("v")
+          } else {
+            $inWs = $false
+            foreach ($line in Get-Content -LiteralPath "Cargo.toml") {
+              if ($line -match '^\[workspace\.package\]') { $inWs = $true; continue }
+              if ($line -match '^\[') { $inWs = $false }
+              if ($inWs -and $line -match '^\s*version\s*=\s*"([^"]+)"') {
+                $ver = $Matches[1]
+                break
+              }
+            }
+          }
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            throw "failed to resolve release version"
+          }
+          "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Resolved release version: $ver"
+
+      - name: Build and package Windows emo-desktop bundle
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $PWD "dist\x86_64-pc-windows-msvc"
+          & ./scripts/package-desktop-windows.ps1 `
+            -Version $env:RELEASE_VERSION `
+            -Target "x86_64-pc-windows-msvc" `
+            -NoBundleEmo `
+            -OutDir $outDir
+          $shaFile = Join-Path $outDir "emo-desktop-$($env:RELEASE_VERSION)-x86_64-pc-windows-msvc.zip.sha256"
+          Move-Item -LiteralPath $shaFile -Destination (Join-Path $outDir "SHA256SUMS") -Force
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-x86_64-pc-windows-msvc
+          path: dist/x86_64-pc-windows-msvc/*
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: [build]
+    needs: [build, build-desktop-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -148,15 +238,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
           rm -rf publish
           mkdir -p publish
           for dir in dist/release-*; do
-            cp "${dir}"/*.tar.gz publish/
+            for archive in "${dir}"/*.tar.gz "${dir}"/*.zip; do
+              cp "${archive}" publish/
+            done
             if [ -f "${dir}/INSTALL.md" ] && [ ! -f publish/INSTALL.md ]; then
               cp "${dir}/INSTALL.md" publish/INSTALL.md
             fi
           done
-          cat dist/release-*/SHA256SUMS | LC_ALL=C sort -k2,2 > publish/SHA256SUMS
+          cat dist/release-*/SHA256SUMS | tr -d '\r' | LC_ALL=C sort -k2,2 > publish/SHA256SUMS
           (cd publish && sha256sum -c SHA256SUMS)
           ls -lh publish/
 

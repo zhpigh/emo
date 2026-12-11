@@ -54,7 +54,7 @@ immersive titlebar, and keyboard shortcuts).
 
 | Path | Role |
 | --- | --- |
-| [`apps/emo-desktop/`](../apps/emo-desktop/Cargo.toml) | Ultra-lightweight pure-Rust `tao` + `wry` native desktop app for **macOS**, **Windows**, and **Linux** (packaged into `emo.app` via [`scripts/package-desktop-app.sh`](../scripts/package-desktop-app.sh)). |
+| [`apps/emo-desktop/`](../apps/emo-desktop/Cargo.toml) | Ultra-lightweight pure-Rust `tao` + `wry` native desktop app for **macOS**, **Windows**, and **Linux** (packaged into macOS `emo.app` via [`scripts/package-desktop-app.sh`](../scripts/package-desktop-app.sh), Linux `.tar.gz` with Freedesktop `.desktop` + Plan-1 icons via [`scripts/package-desktop-linux.sh`](../scripts/package-desktop-linux.sh), and Windows `.zip` with multi-resolution Plan-1 `.ico` via [`scripts/package-desktop-windows.ps1`](../scripts/package-desktop-windows.ps1)). |
 | [`apps/emo-mobile/core/`](../apps/emo-mobile/core/Cargo.toml) | Standalone Rust workspace (`emo-mobile-core`, `lib + cdylib + staticlib`) with size-optimized release profile (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`). |
 | [`apps/emo-mobile/core/include/emo_mobile_core.h`](../apps/emo-mobile/core/include/emo_mobile_core.h) | Authoritative C-ABI header (`emo_mobile_dispatch_json`, `emo_mobile_free_string`, `emo_mobile_version`). |
 | [`apps/emo-mobile/shared-ui/`](../apps/emo-mobile/shared-ui/index.html) | Zero-framework adaptive WhatsApp-native light/dark UI (`index.html` + `mobile-bridge.js`): `< 900px` touch single-column mobile layout (safe areas, bottom tab bar, swipe-back, one-tap approval sheet) seamlessly upgrading to `>= 900px` 3-column desktop layout (56px icon rail, 312px sidebar, warm sand canvas, keyboard shortcuts) for **HarmonyOS PC (`2in1`)** and wide tablets. |
@@ -97,21 +97,28 @@ Implemented in [`pairing.rs`](../apps/emo-mobile/core/src/pairing.rs) and
    - Decryption enforces constant-time `session_id` and nonce equality, rejects reflected
      directions, authenticates Poly1305 tags **before** updating a 64-slot sliding replay
      window, and returns `Zeroizing<Vec<u8>>`.
+4. **Resilient E2EE Auto-Reconnect & Heartbeat State Machine ([`transport.rs`](../apps/emo-mobile/core/src/transport.rs))**:
+   - `TransportStateMachine` manages deterministic lifecycle states:
+     `Disconnected` -> `Connecting` -> `Connected { session_id, last_heartbeat_ms, reconnect_count }` -> `Reconnecting { attempt, backoff_ms, next_retry_at_ms, last_error }` -> `Disconnected`.
+   - Capped exponential backoff (`initial_backoff_ms = 1000`, `max_backoff_ms = 30000`, default `max_attempts = Some(8)`) plus periodic encrypted `status` heartbeat probes (`15s` interval / `45s` timeout).
+   - `ResilientMobileTransport` holds strictly in-memory `ZeroizeOnDrop` reconnect credentials (never persisted to disk). On transient socket drop or heartbeat timeout, it drops the dead socket, performs a fresh X25519 + HKDF-SHA256 + ChaCha20-Poly1305 re-handshake with mutual `confirm_frame` verification, and transparently resumes encrypted RPC calls.
+   - `apps/emo-mobile/shared-ui/index.html` renders a whisper-quiet E2EE status pill (`端到端加密已连接` / `正在连接…` / `正在重连…` / `未配对`) in both mobile (`< 900px`) and HarmonyOS PC `2in1` (`>= 900px`) layouts.
 
 ---
 
-## 3. Zero-Disk-Body Boundary
+## 3. Zero-Disk-Body & Zero-Disk-Avatar Boundary
 
 emo mobile extends the repository's non-negotiable zero-message-storage invariant
 ([`ADR 0002`](adr/0002-no-message-storage.md) and [`security.md`](security.md)) to
-mobile devices:
+mobile devices and real-client avatars:
 
 | Data Class | Storage Location | Lifecycle / Guarantee |
 | --- | --- | --- |
 | Live messages (`LiveMessage.body`) | Bounded RAM ring buffer only (`ClientState`) | Zeroized on ring eviction, `clear_memory`, and `Drop`. `disk_body_bytes == 0`. |
 | Roster previews (`RosterEntry.last_preview`) | Bounded RAM only | Zeroized on overwrite, eviction, and `clear_memory`. |
+| Real-client avatars & group owners (`MobileConversation` / `MobileContact`: `avatar`, `owner_name`, `owner_avatar`) | Bounded RAM only (`ClientState`) | Strictly validated `data:image/{png,jpeg,webp,svg+xml};base64,...` URIs (`<= 32 KiB`, fail-closed on external URLs, `file://`, and active SVGs via [`avatar.rs`](../apps/emo-mobile/core/src/avatar.rs)). Zeroized on overwrite, eviction, and `clear_memory`. `disk_avatar_bytes == 0`. |
 | Pending human approval drafts (`ApprovalRequest.draft_body`) | Bounded RAM only | Zeroized on eviction and `clear_memory`. Single-use approval requires exact `expected_body_sha256` binding. |
-| Active E2EE keys & pairing code | RAM only | `ZeroizeOnDrop` on `EncryptedSession` and `PairingPayload`. |
+| Active E2EE keys, pairing code & reconnect credentials | RAM only | `ZeroizeOnDrop` on `EncryptedSession`, `PairingPayload`, and `ResilientMobileTransport` reconnect state. |
 | Non-secret pairing metadata (`PersistedDeviceMetadata`) | Optional keychain/preferences JSON | Type-enforced persistence API (`write_metadata_only_file`) accepts ONLY `device_key_id`, `desktop_endpoint`, `relay_endpoint`, `desktop_public_key_b64`, `desktop_key_fingerprint`, `desktop_device_id`, `paired_at_ms`. |
 
 ### WebView Hardening
@@ -144,17 +151,44 @@ Supported methods:
 - `handshake_init` — derive X25519 + HKDF-SHA256 + ChaCha20-Poly1305 session and return mobile public key & session ID
 - `encrypt_frame` — encrypt plaintext/JSON payload with monotonic sequence and AAD binding
 - `decrypt_frame` — authenticate, replay-check, decrypt, and optionally apply sync batches (`apply_sync: true`)
-- `state_snapshot` — return RAM stats (`disk_body_bytes: 0`), surfaced roster, messages for a conversation, and approvals
+- `state_snapshot` — return RAM stats (`disk_body_bytes: 0`, `disk_avatar_bytes: 0`), E2EE `connection_state`, surfaced roster (with in-memory `avatar`, `owner_name`, `owner_avatar`), in-memory `contacts`, messages for a conversation, and approvals
 - `roster_filter` — filter surfaced conversations by `channel_id`, `ai_only`, `auto_surfaced_only`, `pending_approvals_only`, or `query`
 - `approval_decide` — enforce single-use human approval with SHA-256 body binding and optional encrypted decision frame emission
-- `clear_memory` — zeroize and wipe all RAM messages, previews, approvals, roster entries, and active session keys
-- `sync_apply` / `export_metadata` — apply decrypted sync batches or export strictly non-secret `PersistedDeviceMetadata`
+- `clear_memory` — zeroize and wipe all RAM messages, avatars, contacts, previews, approvals, roster entries, and active session/reconnect keys
+- `sync_apply` / `export_metadata` — apply decrypted sync batches (`roster`, `contacts`, `messages`, `approvals`) or export strictly non-secret `PersistedDeviceMetadata`
+- `transport_connect` / `transport_call` / `transport_status` / `transport_heartbeat` / `transport_reconnect` / `transport_disconnect` — live TCP E2EE session management with heartbeat liveness checks and transparent X25519 re-handshake on transport drop
 
 ---
 
-## 5. Build Prerequisites & Commands
+## 5. Cross-Platform Desktop Packaging & Build Commands
 
-### Shared Rust Core (macOS / Linux)
+### Native Desktop Packaging (`apps/emo-desktop`: macOS, Linux, Windows)
+
+All three desktop OSes share the single pure-Rust `apps/emo-desktop` (`tao` + `wry`) binary
+using the official Plan-1 Flat 2D Swiss Interlock icon (adaptive monochrome template in the
+macOS menu bar; full-color `#111417` / `#FFFFFF` / `#10B981` squircle for Windows & Linux
+window/tray icons and OS bundles):
+
+```sh
+# macOS (emo.app bundle with AppIcon.icns and stable io.emo.desktop codesign ID)
+/bin/bash scripts/package-desktop-app.sh --out-dir target/dist
+
+# Linux (emo-desktop-<ver>-<target>.tar.gz with Freedesktop .desktop + Plan-1 PNG/SVG icons)
+/bin/bash scripts/package-desktop-linux.sh --out-dir target/dist
+
+# Windows PowerShell (emo-desktop-<ver>-x86_64-pc-windows-msvc.zip with multi-size Plan-1 .ico)
+pwsh -File scripts/package-desktop-windows.ps1 -OutDir target\dist
+```
+
+GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs `fmt`,
+`clippy --all-targets -- -D warnings`, and `cargo test` for `apps/emo-desktop` across
+`macos-latest`, `ubuntu-latest` (with GTK3 + WebKitGTK 4.1 + Ayatana AppIndicator headers),
+and `windows-latest`, and [`.github/workflows/release.yml`](../.github/workflows/release.yml)
+automatically publishes Linux (`emo-desktop-<ver>-x86_64-unknown-linux-gnu.tar.gz`) and
+Windows (`emo-desktop-<ver>-x86_64-pc-windows-msvc.zip`) desktop bundles alongside macOS
+`emo.app` with combined `SHA256SUMS`.
+
+### Shared Rust Mobile Core (macOS / Linux)
 
 ```sh
 cd apps/emo-mobile/core
@@ -198,8 +232,9 @@ CARGO_BUILD_JOBS=2 cargo build --release
 
 | Component / Gate | Status | Verified Evidence / Remaining Prerequisite |
 | --- | --- | --- |
-| `emo-mobile-core` formatting & lint (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`) | **Verified locally** | Passed with 0 warnings on `rustc 1.98.0` (`aarch64-apple-darwin`). |
-| `emo-mobile-core` unit & E2E tests (`cargo test`) | **Verified locally** | **12/12 passed** (5 unit + 7 E2E: pairing validation, bidirectional X25519+ChaCha20-Poly1305 session, tamper/wrong-key/AAD/reflection/replay rejection, C-ABI FFI round-trip, roster auto-surface + `wecom`/`wechat` separation + bounded caps, SHA-256 single-use approval, zero-disk-body audit). |
+| `emo-desktop` cross-platform fmt, clippy & tests (macOS + Windows cross-target) | **Verified locally** | `40/40` unit tests passed on macOS (`aarch64-apple-darwin`) and `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings` passed with 0 warnings; Linux (`ubuntu-latest`) & Windows (`windows-latest`) native jobs run in CI. |
+| `emo-mobile-core` formatting & lint (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`) | **Verified locally** | Passed with 0 warnings on `aarch64-apple-darwin`. |
+| `emo-mobile-core` unit & E2E tests (`cargo test`) | **Verified locally** | **20/20 passed** (11 unit + 9 E2E: pairing validation, bidirectional X25519+ChaCha20-Poly1305 session, tamper/wrong-key/AAD/reflection/replay rejection, C-ABI FFI round-trip, roster auto-surface + `wecom`/`wechat` separation + bounded caps, SHA-256 single-use approval, zero-disk-body & zero-disk-avatar audit, real-client avatar & group owner sanitization, deterministic E2EE auto-reconnect exponential backoff + live loopback re-handshake recovery). |
 | `emo-mobile-core` release footprint (`cargo build --release`) | **Verified locally** | `libemo_mobile_core.dylib`: **519,696 bytes (~507.5 KiB)**; `libemo_mobile_core.a`: **22,527,016 bytes (~21.48 MiB unlinked archive)**; `libemo_mobile_core.rlib`: **4,073,856 bytes (~3.89 MiB)**. |
 | `emo-mobile-core` cross-target type/compile check (`aarch64-apple-ios`, `aarch64-linux-android`) | **Verified locally** | `cargo check --target aarch64-apple-ios` and `cargo check --target aarch64-linux-android` both passed cleanly with 0 warnings. |
 | C-ABI header, Shell scripts, JSON/JSON5 manifests, Shared UI JS | **Verified locally** | `clang -fsyntax-only -Wall -Wextra -Werror emo_mobile_core.h`, `/bin/bash -n` on both scripts, `python3 -m json.tool` on all `.json`/`.json5` files, `node --check` on `mobile-bridge.js` and inline `index.html` script, `cargo fmt --check` on `tauri-mobile/src-tauri`. |

@@ -40,6 +40,8 @@ use crate::security::{
     AllowedOrigin, NavigationDecision, classify_navigation, open_external_url,
     parse_loopback_origin,
 };
+#[cfg(not(target_os = "macos"))]
+use crate::tray::build_window_icon;
 use crate::tray::{
     MenuAction, TrayAction, TrayHandle, TrayWindowState, WindowCommand, classify_menu_id,
     classify_tray_event, install_tray_icon, should_hide_on_close,
@@ -299,7 +301,9 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
     };
 
     #[cfg(not(target_os = "macos"))]
-    let window_builder = window_builder.with_decorations(true);
+    let window_builder = window_builder
+        .with_decorations(true)
+        .with_window_icon(build_window_icon().ok());
 
     let window = window_builder.build(&event_loop).map_err(|e| {
         shutdown_child(&shared_child);

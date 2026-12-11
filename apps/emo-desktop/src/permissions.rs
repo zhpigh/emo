@@ -5,6 +5,7 @@
 //! are strictly gated behind `#[cfg(target_os = "macos")]` so Linux and Windows
 //! builds compile cleanly with zero warnings and zero extra dependencies.
 
+#[cfg(any(test, target_os = "macos"))]
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -203,6 +204,7 @@ fn open_macos_settings_url(url: &str) -> bool {
 
 /// Resolve the enclosing `.app` bundle path when `exe` lives at
 /// `<Bundle>.app/Contents/MacOS/<binary>`.
+#[cfg(any(test, target_os = "macos"))]
 pub fn resolve_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
     let macos_dir = exe.parent()?;
     if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
@@ -251,10 +253,14 @@ pub fn spawn_detached_relaunch() -> Result<(), String> {
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         Command::new(&current_exe)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .creation_flags(CREATE_NEW_PROCESS_GROUP)
             .spawn()
             .map_err(|e| format!("failed to spawn relaunched emo-desktop: {e}"))?;
         Ok(())
@@ -336,10 +342,15 @@ mod tests {
     fn check_permissions_serializes_expected_fields() {
         let snap = check_permissions();
         assert_eq!(snap.app_bundle_id, APP_BUNDLE_ID);
+        assert_eq!(snap.supported, cfg!(target_os = "macos"));
         let json = snap.to_json();
         assert!(json.contains("\"screen_recording\":"));
         assert!(json.contains("\"accessibility\":"));
         assert!(json.contains("\"app_bundle_id\":\"io.emo.desktop\""));
+        assert!(json.contains(&format!("\"supported\":{}", cfg!(target_os = "macos"))));
+
+        let action_json = snap.to_action_json(false);
+        assert!(action_json.contains("\"opened\":false"));
     }
 
     #[cfg(target_os = "macos")]
