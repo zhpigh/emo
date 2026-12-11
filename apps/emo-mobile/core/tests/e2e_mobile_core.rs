@@ -551,7 +551,8 @@ fn c_abi_ffi_round_trip_and_safety() {
     let ver = unsafe { CStr::from_ptr(emo_mobile_version()) }
         .to_str()
         .unwrap();
-    assert_eq!(ver, "0.2.0");
+    assert_eq!(ver, env!("CARGO_PKG_VERSION"));
+    assert_eq!(ver, "0.3.0");
 
     // Null pointer handled safely without crashing.
     let null_resp_ptr = unsafe { emo_mobile_dispatch_json(std::ptr::null()) };

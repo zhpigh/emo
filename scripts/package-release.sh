@@ -27,12 +27,13 @@ SKIP_BUILD=0
 
 usage() {
   cat <<'EOF'
-Usage: scripts/package-release.sh [OPTIONS]
+Usage: scripts/package-release.sh [VERSION] [OPTIONS]
 
 Package emo v2 release artifacts:
   - emo-<ver>-<target>.tar.gz
   - emo-plugins-<ver>-<target>.tar.gz   (all 8 standalone plugins, including harness)
   - emo-app-<ver>-<target>.tar.gz       (macOS standalone emo.app bundle)
+  - INSTALL.md
   - SHA256SUMS
 
 Options:
@@ -71,7 +72,7 @@ read_workspace_version() {
 detect_target() {
   if command -v rustc >/dev/null 2>&1; then
     local host
-    host="$(rustc -vV | awk '/^host: / { print $2; exit }')"
+    host="$(rustc -vV | awk '/^host: / { h = $2 } END { if (h != "") print h }')"
     if [ -n "${host}" ]; then
       printf '%s\n' "${host}"
       return 0
@@ -132,6 +133,72 @@ format_mib() {
   awk -v b="$1" 'BEGIN { printf "%.2f MiB", b / 1048576 }'
 }
 
+write_install_md() {
+  local dest="$1"
+  cat > "${dest}" <<EOF
+# Installing emo v${VERSION}
+
+## 1. Verify download checksums
+
+\`\`\`sh
+# macOS
+shasum -a 256 -c SHA256SUMS
+
+# Linux
+sha256sum -c SHA256SUMS
+\`\`\`
+
+## 2. Install the \`emo\` single binary (CLI + daemon + MCP + UI)
+
+\`\`\`sh
+tar -xzf emo-${VERSION}-<target>.tar.gz
+mkdir -p ~/.emo/bin
+install -m 0755 emo-${VERSION}-<target>/emo ~/.emo/bin/emo
+
+# Register MCP & SKILL.md for installed AI harnesses (preview first)
+~/.emo/bin/emo setup --dry-run
+~/.emo/bin/emo setup
+
+# Start the single resident local daemon and verify health
+~/.emo/bin/emo daemon start
+~/.emo/bin/emo doctor
+\`\`\`
+
+## 3. Install standalone channel & AI Harness plugins (optional, disabled by default)
+
+\`\`\`sh
+tar -xzf emo-plugins-${VERSION}-<target>.tar.gz
+
+# Install any combination of: wechat whatsapp telegram feishu dingtalk slack email harness
+for id in wechat whatsapp telegram feishu dingtalk slack email harness; do
+  ~/.emo/bin/emo plugin install "emo-plugins-${VERSION}-<target>/\${id}"
+done
+
+# Enable the channels you want to use
+~/.emo/bin/emo plugin enable feishu
+~/.emo/bin/emo plugin list
+\`\`\`
+
+## 4. Install macOS native desktop app (\`emo.app\`, macOS ARM64)
+
+\`\`\`sh
+tar -xzf emo-app-${VERSION}-aarch64-apple-darwin.tar.gz
+cp -R emo-app-${VERSION}-aarch64-apple-darwin/emo.app ~/Applications/emo.app
+open ~/Applications/emo.app
+\`\`\`
+
+- Bundle identifier: \`io.emo.desktop\` (ad-hoc signed with stable identifier).
+- For zero-focus desktop channels (WeChat, DingTalk, Slack) and source-app locate/highlight, grant **Accessibility** and **Screen Recording** to \`emo\` in macOS System Settings (accessible directly from \`emo.app\` Settings -> Permissions with 1-click relaunch).
+
+## Privacy & Security Guarantees
+
+- **Zero disk message bodies & avatars**: all message content and avatar images stay strictly in bounded RAM inside \`emo-daemon\` and are cleared on exit.
+- **Local-only**: Unix socket (\`0600\`) + \`127.0.0.1\` random-token loopback only; no public port, no relay, no telemetry.
+- **Explicit human approval**: outbound sends require single-use human approval unless explicitly authorized per target with anti-loop circuit breaking.
+EOF
+  chmod 0644 "${dest}"
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
@@ -185,10 +252,20 @@ while [ "$#" -gt 0 ]; do
       usage
       exit 0
       ;;
-    *)
+    -*)
       printf 'error: unknown option: %s\n' "$1" >&2
       usage >&2
       exit 2
+      ;;
+    *)
+      if [ -z "${VERSION}" ]; then
+        VERSION="$1"
+        shift
+      else
+        printf 'error: unexpected argument: %s\n' "$1" >&2
+        usage >&2
+        exit 2
+      fi
       ;;
   esac
 done
@@ -280,10 +357,12 @@ CORE_STAGE="${WORK_DIR}/stage-core/${CORE_PREFIX}"
 mkdir -p "${CORE_STAGE}"
 cp "${EMO_BIN}" "${CORE_STAGE}/emo"
 chmod 0755 "${CORE_STAGE}/emo"
+write_install_md "${CORE_STAGE}/INSTALL.md"
 
 echo "==> Staging ${PLUGINS_PREFIX}"
 PLUGINS_STAGE="${WORK_DIR}/stage-plugins/${PLUGINS_PREFIX}"
 mkdir -p "${PLUGINS_STAGE}"
+write_install_md "${PLUGINS_STAGE}/INSTALL.md"
 for id in ${PLUGINS}; do
   if [ -n "${PLUGINS_DIR}" ]; then
     src_manifest="${PLUGINS_DIR}/${id}/plugin.json"
@@ -311,10 +390,12 @@ if [ "${PACKAGE_APP}" -eq 1 ]; then
   APP_STAGE="${WORK_DIR}/stage-app/${APP_PREFIX}"
   mkdir -p "${APP_STAGE}"
   cp -R "${APP_SRC}" "${APP_STAGE}/emo.app"
+  write_install_md "${APP_STAGE}/INSTALL.md"
 fi
 
 mkdir -p "${OUT_DIR}"
 OUT_DIR="$(CDPATH='' cd -- "${OUT_DIR}" && pwd)"
+write_install_md "${OUT_DIR}/INSTALL.md"
 
 echo "==> Creating release tarballs in ${OUT_DIR}"
 COPYFILE_DISABLE=1 tar -czf "${OUT_DIR}/${CORE_TARBALL}" -C "${WORK_DIR}/stage-core" "${CORE_PREFIX}"
@@ -347,10 +428,8 @@ EXTRACTED_EMO="${VERIFY_DIR}/core/${CORE_PREFIX}/emo"
 [ -x "${EXTRACTED_EMO}" ] || die "extracted emo binary is missing or not executable: ${EXTRACTED_EMO}"
 
 ver_out="$(EMO_HOME="${VERIFY_DIR}/emo-home" "${EXTRACTED_EMO}" --version)"
-case "${ver_out}" in
-  emo\ *) ;;
-  *) die "unexpected emo --version output: ${ver_out}" ;;
-esac
+[ "${ver_out}" = "emo ${VERSION}" ] || die "unexpected emo --version output: got '${ver_out}', expected 'emo ${VERSION}'"
+[ -s "${VERIFY_DIR}/core/${CORE_PREFIX}/INSTALL.md" ] || die "extracted core tarball missing INSTALL.md"
 echo "    emo --version: ${ver_out}"
 
 skill_out="$(EMO_HOME="${VERIFY_DIR}/emo-home" "${EXTRACTED_EMO}" skill)"
@@ -380,35 +459,64 @@ fi
 echo "    emo schema: ok (${schema_bytes} bytes, valid JSON)"
 
 tar -xzf "${OUT_DIR}/${PLUGINS_TARBALL}" -C "${VERIFY_DIR}/plugins"
+[ -s "${VERIFY_DIR}/plugins/${PLUGINS_PREFIX}/INSTALL.md" ] || die "extracted plugins tarball missing INSTALL.md"
 plugin_count=0
 for id in ${PLUGINS}; do
   pdir="${VERIFY_DIR}/plugins/${PLUGINS_PREFIX}/${id}"
   [ -f "${pdir}/plugin.json" ] || die "extracted plugin manifest missing: ${pdir}/plugin.json"
   [ -x "${pdir}/bin/emo-plugin-${id}" ] || die "extracted plugin binary missing or not executable: ${pdir}/bin/emo-plugin-${id}"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    doc = json.load(f)
+got_id = doc.get("id")
+got_ver = doc.get("version")
+assert got_id == sys.argv[2], "plugin id mismatch: %r != %r" % (got_id, sys.argv[2])
+assert got_ver == sys.argv[3], "plugin %s version mismatch: %r != %r" % (sys.argv[2], got_ver, sys.argv[3])
+' "${pdir}/plugin.json" "${id}" "${VERSION}"
+  else
+    grep -q "\"version\"[[:space:]]*:[[:space:]]*\"${VERSION}\"" "${pdir}/plugin.json" \
+      || die "plugin ${id} manifest version mismatch (expected ${VERSION})"
+  fi
   plugin_count=$((plugin_count + 1))
 done
-echo "    extracted plugins verified: ${plugin_count}/${PLUGIN_TOTAL}"
+echo "    extracted plugins verified: ${plugin_count}/${PLUGIN_TOTAL} (all version=${VERSION})"
 
 if [ "${PACKAGE_APP}" -eq 1 ]; then
   mkdir -p "${VERIFY_DIR}/app"
   tar -xzf "${OUT_DIR}/${APP_TARBALL}" -C "${VERIFY_DIR}/app"
   EXTRACTED_APP="${VERIFY_DIR}/app/${APP_PREFIX}/emo.app"
+  [ -s "${VERIFY_DIR}/app/${APP_PREFIX}/INSTALL.md" ] || die "extracted emo.app tarball missing INSTALL.md"
   [ -f "${EXTRACTED_APP}/Contents/Info.plist" ] || die "extracted emo.app missing Info.plist"
   [ -x "${EXTRACTED_APP}/Contents/MacOS/emo-desktop" ] || die "extracted emo-desktop missing or not executable"
+  [ -x "${EXTRACTED_APP}/Contents/MacOS/emo" ] || die "extracted bundled emo missing or not executable"
   [ -f "${EXTRACTED_APP}/Contents/Resources/AppIcon.icns" ] || die "extracted emo.app missing AppIcon.icns"
   if command -v plutil >/dev/null 2>&1; then
     plutil -lint "${EXTRACTED_APP}/Contents/Info.plist" >/dev/null || die "extracted emo.app Info.plist failed plutil -lint"
+    plist_id="$(plutil -extract CFBundleIdentifier raw "${EXTRACTED_APP}/Contents/Info.plist")"
+    plist_short_ver="$(plutil -extract CFBundleShortVersionString raw "${EXTRACTED_APP}/Contents/Info.plist")"
+    plist_ver="$(plutil -extract CFBundleVersion raw "${EXTRACTED_APP}/Contents/Info.plist")"
+    [ "${plist_id}" = "io.emo.desktop" ] || die "Info.plist CFBundleIdentifier mismatch: ${plist_id}"
+    [ "${plist_short_ver}" = "${VERSION}" ] || die "Info.plist CFBundleShortVersionString mismatch: ${plist_short_ver} != ${VERSION}"
+    [ "${plist_ver}" = "${VERSION}" ] || die "Info.plist CFBundleVersion mismatch: ${plist_ver} != ${VERSION}"
+  fi
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --verify --deep --strict "${EXTRACTED_APP}" || die "extracted emo.app failed codesign --verify"
+    app_cs_info="$(codesign -dv "${EXTRACTED_APP}" 2>&1)" || die "codesign -dv failed for ${EXTRACTED_APP}"
+    grep -q '^Identifier=io\.emo\.desktop$' <<< "${app_cs_info}" \
+      || die "extracted emo.app missing codesign Identifier=io.emo.desktop"
   fi
   desktop_ver="$("${EXTRACTED_APP}/Contents/MacOS/emo-desktop" --version)"
-  case "${desktop_ver}" in
-    emo-desktop\ *) ;;
-    *) die "unexpected emo-desktop --version output: ${desktop_ver}" ;;
-  esac
-  echo "    extracted macOS emo.app verified: ${APP_TARBALL} (${desktop_ver}, Info.plist OK)"
+  [ "${desktop_ver}" = "emo-desktop ${VERSION}" ] || die "unexpected emo-desktop --version output: got '${desktop_ver}', expected 'emo-desktop ${VERSION}'"
+  bundled_emo_ver="$(EMO_HOME="${VERIFY_DIR}/emo-home" "${EXTRACTED_APP}/Contents/MacOS/emo" --version)"
+  [ "${bundled_emo_ver}" = "emo ${VERSION}" ] || die "unexpected bundled emo --version output: got '${bundled_emo_ver}', expected 'emo ${VERSION}'"
+  echo "    extracted macOS emo.app verified: ${APP_TARBALL} (${desktop_ver}, bundled ${bundled_emo_ver}, Identifier=io.emo.desktop, Info.plist OK)"
 fi
 
 core_bytes="$(file_bytes "${OUT_DIR}/${CORE_TARBALL}")"
 plugins_bytes="$(file_bytes "${OUT_DIR}/${PLUGINS_TARBALL}")"
+install_bytes="$(file_bytes "${OUT_DIR}/INSTALL.md")"
 sums_bytes="$(file_bytes "${OUT_DIR}/SHA256SUMS")"
 
 echo "==> Release packaging succeeded"
@@ -418,4 +526,5 @@ if [ "${PACKAGE_APP}" -eq 1 ]; then
   app_bytes="$(file_bytes "${OUT_DIR}/${APP_TARBALL}")"
   printf '  %-52s %12s bytes (%s)\n' "${APP_TARBALL}" "${app_bytes}" "$(format_mib "${app_bytes}")"
 fi
+printf '  %-52s %12s bytes\n' "INSTALL.md" "${install_bytes}"
 printf '  %-52s %12s bytes\n' "SHA256SUMS" "${sums_bytes}"

@@ -3,7 +3,7 @@
   "id": "telegram",
   "channel_id": "telegram",
   "display_name": "Telegram",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-telegram",
   "capabilities": [

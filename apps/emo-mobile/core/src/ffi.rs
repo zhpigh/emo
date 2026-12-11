@@ -6,7 +6,11 @@ use crate::bridge::handle_bridge_request;
 use std::ffi::{CStr, CString, c_char};
 use std::panic::catch_unwind;
 
-const VERSION_CSTR: &CStr = c"0.2.0";
+const VERSION_CSTR: &CStr =
+    match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
+        Ok(c) => c,
+        Err(_) => panic!("CARGO_PKG_VERSION contains interior NUL byte"),
+    };
 
 fn to_owned_c_string(s: String) -> *mut c_char {
     match CString::new(s) {

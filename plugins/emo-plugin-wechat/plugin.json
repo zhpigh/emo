@@ -3,7 +3,7 @@
   "id": "wechat",
   "channel_id": "wechat",
   "display_name": "微信",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-wechat",
   "capabilities": [

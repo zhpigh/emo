@@ -1,6 +1,6 @@
 {
   "name": "libemo_mobile_napi.so",
   "types": "./index.d.ts",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "HarmonyOS NEXT NAPI bindings to emo-mobile-core C-ABI"
 }
