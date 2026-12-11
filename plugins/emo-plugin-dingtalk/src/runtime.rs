@@ -20,7 +20,34 @@ use crate::desktop::{
     locate_dingtalk_target,
 };
 use crate::stream::{InboundItem, StreamStatusEvent, run_stream};
-use crate::transport::{Destination, DingTalkRestClient, parse_destinations};
+use crate::transport::DingTalkRestClient;
+
+fn parse_desktop_targets(raw: &str) -> Result<Vec<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("dingtalk desktop destination must not be empty".to_owned());
+    }
+    let items: Vec<String> = if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<String>>(trimmed)
+            .map_err(|_| "invalid JSON array in dingtalk destination".to_owned())?
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else if trimmed.contains(',') || trimmed.contains(';') {
+        trimmed
+            .split([',', ';'])
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        vec![trimmed.to_owned()]
+    };
+    if items.is_empty() {
+        return Err("dingtalk desktop destination must not be empty".to_owned());
+    }
+    Ok(items)
+}
 
 pub fn capabilities() -> Vec<String> {
     vec![
@@ -408,18 +435,9 @@ pub async fn run_stdio() {
                     ActiveBackend::Desktop(desk) => {
                         let desk = Arc::clone(desk);
                         tokio::spawn(async move {
-                            let res = match parse_destinations(&conversation_id) {
-                                Ok(dests) => {
-                                    let ids: Vec<String> = dests
-                                        .into_iter()
-                                        .map(|d| match d {
-                                            Destination::User(u) => format!("user:{u}"),
-                                            Destination::Group(g) => format!("group:{g}"),
-                                        })
-                                        .collect();
-                                    desk.send_text(&ids, &text).await
-                                }
-                                Err(e) => Err(e.to_string()),
+                            let res = match parse_desktop_targets(&conversation_id) {
+                                Ok(ids) => desk.send_text(&ids, &text).await,
+                                Err(e) => Err(e),
                             };
                             let frame = match res {
                                 Ok((message_id, timestamp_ms)) => PluginToHost::SendResult {

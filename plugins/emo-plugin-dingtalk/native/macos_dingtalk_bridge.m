@@ -8,6 +8,7 @@
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
+#import <unistd.h>
 
 // Zero-persistence, zero-focus native macOS DingTalk desktop bridge.
 //
@@ -442,5 +443,82 @@ int32_t emo_dt_activate_app(int32_t pid) {
         [app unhide];
         BOOL ok = [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
         return ok ? 0 : -2;
+    }
+}
+
+int32_t emo_dt_post_key_to_pid(int32_t pid, uint16_t keycode, uint64_t cg_flags) {
+    if (pid <= 0) return -1;
+    @autoreleasepool {
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, false);
+        if (!down || !up) {
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+            return -2;
+        }
+        if (cg_flags != 0) {
+            CGEventSetFlags(down, (CGEventFlags)cg_flags);
+            CGEventSetFlags(up, (CGEventFlags)cg_flags);
+        }
+        CGEventPostToPid((pid_t)pid, down);
+        usleep(18000);
+        CGEventPostToPid((pid_t)pid, up);
+        CFRelease(down);
+        CFRelease(up);
+        return 0;
+    }
+}
+
+int32_t emo_dt_post_click_to_pid(int32_t pid, double screen_x, double screen_y) {
+    if (pid <= 0) return -1;
+    @autoreleasepool {
+        CGPoint pt = CGPointMake(screen_x, screen_y);
+        CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, pt, kCGMouseButtonLeft);
+        CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, pt, kCGMouseButtonLeft);
+        if (!down || !up) {
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+            return -2;
+        }
+        CGEventPostToPid((pid_t)pid, down);
+        usleep(22000);
+        CGEventPostToPid((pid_t)pid, up);
+        CFRelease(down);
+        CFRelease(up);
+        return 0;
+    }
+}
+
+int32_t emo_dt_clipboard_save_and_set(const char *utf8_text, char **out_prev_text) {
+    if (out_prev_text) *out_prev_text = NULL;
+    if (!utf8_text) return -1;
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSString *prev = [pb stringForType:NSPasteboardTypeString];
+        if (prev && out_prev_text) {
+            const char *cstr = [prev UTF8String];
+            if (cstr) {
+                *out_prev_text = strdup(cstr);
+            }
+        }
+        NSString *next = [NSString stringWithUTF8String:utf8_text];
+        if (!next) return -2;
+        [pb clearContents];
+        BOOL ok = [pb setString:next forType:NSPasteboardTypeString];
+        return ok ? 0 : -3;
+    }
+}
+
+int32_t emo_dt_clipboard_restore(const char *prev_text) {
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        if (prev_text) {
+            NSString *str = [NSString stringWithUTF8String:prev_text];
+            if (str) {
+                [pb setString:str forType:NSPasteboardTypeString];
+            }
+        }
+        return 0;
     }
 }

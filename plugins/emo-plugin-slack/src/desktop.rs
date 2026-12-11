@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(target_os = "macos")]
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 #[cfg(target_os = "macos")]
@@ -29,6 +29,7 @@ use tokio::sync::Mutex;
 use crate::protocol::{CHANNEL_ID, hash_sender, now_unix_ms};
 
 pub const ENV_AUTO_LAUNCH: &str = "EMO_SLACK_AUTO_LAUNCH";
+pub const ENV_ALLOWED_TARGETS: &str = "EMO_SLACK_ALLOWED_TARGETS";
 pub const DESKTOP_CAPTURE_UNAVAILABLE_DETAIL: &str = "需要授予屏幕录制权限（或打开应用主窗口）";
 const ICON_RAIL_MAX_X: f64 = 0.048;
 const DEFAULT_DIVIDER_X: f64 = 0.200;
@@ -73,6 +74,333 @@ unsafe extern "C" {
     ) -> i32;
     fn emo_slack_free_string(ptr: *mut c_char);
     fn emo_slack_activate_app(pid: i32) -> i32;
+    fn emo_slack_post_key_to_pid(pid: i32, keycode: u16, cg_flags: u64) -> i32;
+    fn emo_slack_post_click_to_pid(pid: i32, screen_x: f64, screen_y: f64) -> i32;
+    fn emo_slack_clipboard_save_and_set(
+        utf8_text: *const c_char,
+        out_prev_text: *mut *mut c_char,
+    ) -> i32;
+    fn emo_slack_clipboard_restore(prev_text: *const c_char) -> i32;
+    fn emo_slack_frontmost_pid() -> i32;
+    fn emo_slack_activate_pid(pid: i32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+const VK_ANSI_A: u16 = 0x00;
+#[cfg(target_os = "macos")]
+const VK_ANSI_V: u16 = 0x09;
+#[cfg(target_os = "macos")]
+const VK_ANSI_K: u16 = 0x28;
+#[cfg(target_os = "macos")]
+const VK_RETURN: u16 = 0x24;
+#[cfg(target_os = "macos")]
+const VK_DELETE: u16 = 0x33;
+#[cfg(target_os = "macos")]
+const VK_ESCAPE: u16 = 0x35;
+#[cfg(target_os = "macos")]
+const CG_FLAG_COMMAND: u64 = 1 << 20;
+
+#[cfg(target_os = "macos")]
+struct FrontmostAppGuard {
+    prev_pid: i32,
+}
+
+#[cfg(target_os = "macos")]
+impl FrontmostAppGuard {
+    fn activate_temporarily(target_pid: i32) -> Self {
+        let prev_pid = unsafe { emo_slack_frontmost_pid() };
+        if prev_pid != target_pid {
+            let _ = unsafe { emo_slack_activate_app(target_pid) };
+            std::thread::sleep(Duration::from_millis(160));
+        }
+        Self { prev_pid }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for FrontmostAppGuard {
+    fn drop(&mut self) {
+        if self.prev_pid > 0 {
+            let _ = unsafe { emo_slack_activate_pid(self.prev_pid) };
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct ClipboardGuard {
+    prev: Option<*mut c_char>,
+}
+
+#[cfg(target_os = "macos")]
+impl ClipboardGuard {
+    fn save_and_set(text: &str) -> Result<Self, String> {
+        let cstr = CString::new(text).map_err(|_| "message contains NUL byte".to_owned())?;
+        let mut prev: *mut c_char = std::ptr::null_mut();
+        let rc = unsafe { emo_slack_clipboard_save_and_set(cstr.as_ptr(), &mut prev) };
+        if rc != 0 {
+            if !prev.is_null() {
+                unsafe { emo_slack_free_string(prev) };
+            }
+            return Err(format!("clipboard set failed (rc={rc})"));
+        }
+        Ok(Self {
+            prev: if prev.is_null() { None } else { Some(prev) },
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match self.prev.take() {
+                Some(ptr) => {
+                    let _ = emo_slack_clipboard_restore(ptr);
+                    emo_slack_free_string(ptr);
+                }
+                None => {
+                    let _ = emo_slack_clipboard_restore(std::ptr::null());
+                }
+            }
+        }
+    }
+}
+
+fn normalize_header_key(raw: &str) -> String {
+    let mut s = clean_slack_label(raw).trim().to_lowercase();
+    // Strip leading single-letter avatar OCR prefix such as "p.詹平" or "p。詹平" -> "詹平".
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() >= 3
+        && chars[0].is_ascii_alphanumeric()
+        && matches!(chars[1], '.' | '。' | '·' | '•' | '、' | ':' | ' ')
+        && !chars[2].is_ascii_alphanumeric()
+    {
+        s = chars[2..].iter().collect::<String>().trim().to_owned();
+    }
+    loop {
+        let prev = s.clone();
+        for suffix in [
+            "(you)",
+            "（你）",
+            "(你)",
+            "(我)",
+            "（我）",
+            " you",
+            " 你",
+            " 我",
+        ] {
+            if let Some(stripped) = s.strip_suffix(suffix) {
+                s = stripped.trim().to_owned();
+            }
+        }
+        if s == prev {
+            break;
+        }
+    }
+    s
+}
+
+/// Fail-closed active chat header verification for Slack desktop sends.
+pub fn header_matches_target(observed_header: &str, target_title: &str) -> bool {
+    let obs = normalize_header_key(observed_header);
+    let tgt = normalize_header_key(target_title);
+    if obs.is_empty() || tgt.is_empty() {
+        return false;
+    }
+    if obs == tgt {
+        return true;
+    }
+    for ell in ["...", "…"] {
+        if let Some(prefix) = obs.strip_suffix(ell) {
+            let p = prefix.trim();
+            if p.chars().count() >= 6 && tgt.starts_with(p) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn parse_allowed_targets_env() -> Vec<String> {
+    std::env::var(ENV_ALLOWED_TARGETS)
+        .ok()
+        .map(|raw| {
+            raw.split([',', ';'])
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn is_target_allowed(allowed: &[String], raw_target: &str, resolved_title: &str) -> bool {
+    if allowed.is_empty() {
+        return true;
+    }
+    let conv_id = conversation_id_for_title(resolved_title);
+    let raw_key = normalize_header_key(raw_target);
+    let title_key = normalize_header_key(resolved_title);
+    allowed.iter().any(|entry| {
+        entry == raw_target
+            || entry == resolved_title
+            || entry == &conv_id
+            || (!title_key.is_empty() && normalize_header_key(entry) == title_key)
+            || (!raw_key.is_empty() && normalize_header_key(entry) == raw_key)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn deliver_text_macos_blocking(target_title: &str, text: &str) -> Result<(), String> {
+    let r = inspect_desktop_readiness();
+    if r.screen_locked {
+        return Err("macOS screen is locked".to_owned());
+    }
+    if !r.accessibility_granted {
+        return Err("macOS Accessibility permission is required for Slack desktop send".to_owned());
+    }
+    if !r.screen_recording_granted || r.main_window_id.is_none() {
+        return Err(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
+    }
+    if !r.app_running {
+        return Err("Slack.app is not running".to_owned());
+    }
+    let pid = r
+        .app_pid
+        .ok_or_else(|| "Slack.app PID unavailable".to_owned())?;
+
+    let snap = capture_macos_snapshot()
+        .ok_or_else(|| "failed to capture Slack window before send".to_owned())?;
+    let parsed = parse_slack_snapshot(&snap);
+    if parsed.login_screen_detected {
+        return Err("Slack.app is on the login screen".to_owned());
+    }
+
+    let mut active_ok = parsed
+        .active_header
+        .as_deref()
+        .is_some_and(|hdr| header_matches_target(hdr, target_title));
+
+    // Step 1: If target is visible in the sidebar, click its exact row (PID-scoped first).
+    let sidebar_row = parsed
+        .sidebar_rows
+        .iter()
+        .find(|row| header_matches_target(&row.title, target_title))
+        .cloned();
+    if !active_ok && let Some(ref row) = sidebar_row {
+        let click_x = r.window_x + r.window_width * 0.12;
+        let click_y =
+            r.window_y + r.window_height * (row.row_y + row.row_h * 0.5).clamp(0.11, 0.95);
+        let _ = unsafe { emo_slack_post_click_to_pid(pid, click_x, click_y) };
+        std::thread::sleep(Duration::from_millis(380));
+        if let Some(snap2) = capture_macos_snapshot() {
+            let p2 = parse_slack_snapshot(&snap2);
+            active_ok = p2
+                .active_header
+                .as_deref()
+                .is_some_and(|hdr| header_matches_target(hdr, target_title));
+        }
+    }
+
+    // Step 2: Electron windows on macOS often ignore clicks/keys until briefly focused.
+    // For explicit human-approved Send ONLY (never during reads), activate Slack briefly
+    // with an RAII guard that unconditionally restores the previous frontmost app on drop.
+    let _focus_guard = if !active_ok {
+        Some(FrontmostAppGuard::activate_temporarily(pid))
+    } else {
+        None
+    };
+
+    if !active_ok && let Some(ref row) = sidebar_row {
+        let click_x = r.window_x + r.window_width * 0.12;
+        let click_y =
+            r.window_y + r.window_height * (row.row_y + row.row_h * 0.5).clamp(0.11, 0.95);
+        let _ = unsafe { emo_slack_post_click_to_pid(pid, click_x, click_y) };
+        std::thread::sleep(Duration::from_millis(420));
+        if let Some(snap2) = capture_macos_snapshot() {
+            let p2 = parse_slack_snapshot(&snap2);
+            active_ok = p2
+                .active_header
+                .as_deref()
+                .is_some_and(|hdr| header_matches_target(hdr, target_title));
+        }
+    }
+
+    // Step 3: Fallback via Slack Cmd+K quick switcher (clipboard restored on drop; Escape on miss).
+    if !active_ok {
+        let search_query = normalize_header_key(target_title);
+        let _cb = ClipboardGuard::save_and_set(&search_query)?;
+        let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_ANSI_K, CG_FLAG_COMMAND) };
+        std::thread::sleep(Duration::from_millis(240));
+        let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_ANSI_A, CG_FLAG_COMMAND) };
+        std::thread::sleep(Duration::from_millis(40));
+        let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_DELETE, 0) };
+        std::thread::sleep(Duration::from_millis(40));
+        let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_ANSI_V, CG_FLAG_COMMAND) };
+        std::thread::sleep(Duration::from_millis(420));
+        let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_RETURN, 0) };
+        std::thread::sleep(Duration::from_millis(380));
+        drop(_cb);
+
+        if let Some(snap3) = capture_macos_snapshot() {
+            let p3 = parse_slack_snapshot(&snap3);
+            active_ok = p3
+                .active_header
+                .as_deref()
+                .is_some_and(|hdr| header_matches_target(hdr, target_title));
+        }
+        if !active_ok {
+            let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_ESCAPE, 0) };
+        }
+    }
+
+    // FAIL-CLOSED: NEVER paste or press Return unless the active chat header is strictly verified!
+    if !active_ok {
+        return Err(
+            "fail-closed: Slack active chat header did not match target; message was not sent"
+                .to_owned(),
+        );
+    }
+
+    // Ensure Slack has key focus while pasting into Electron composer (previous app restored on drop).
+    let _composer_focus = if _focus_guard.is_none() {
+        Some(FrontmostAppGuard::activate_temporarily(pid))
+    } else {
+        None
+    };
+
+    // Double-check active header immediately before pasting.
+    let final_snap = capture_macos_snapshot()
+        .ok_or_else(|| "failed to capture Slack window for final header verification".to_owned())?;
+    let final_parsed = parse_slack_snapshot(&final_snap);
+    if !final_parsed
+        .active_header
+        .as_deref()
+        .is_some_and(|hdr| header_matches_target(hdr, target_title))
+    {
+        return Err(
+            "fail-closed: Slack active chat header changed before delivery; message was not sent"
+                .to_owned(),
+        );
+    }
+
+    let composer_x = r.window_x + r.window_width * 0.58;
+    let composer_y = r.window_y + r.window_height * 0.89;
+    let _ = unsafe { emo_slack_post_click_to_pid(pid, composer_x, composer_y) };
+    std::thread::sleep(Duration::from_millis(100));
+
+    let _cb = ClipboardGuard::save_and_set(text)?;
+    let rc_v = unsafe { emo_slack_post_key_to_pid(pid, VK_ANSI_V, CG_FLAG_COMMAND) };
+    if rc_v != 0 {
+        return Err(format!("failed to paste into Slack composer (rc={rc_v})"));
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    let rc_ret = unsafe { emo_slack_post_key_to_pid(pid, VK_RETURN, 0) };
+    if rc_ret != 0 {
+        return Err(format!("failed to submit Slack message (rc={rc_ret})"));
+    }
+    std::thread::sleep(Duration::from_millis(140));
+    drop(_cb);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1164,6 +1492,7 @@ pub struct DesktopAdapter {
     contacts: Mutex<Vec<PluginContact>>,
     messages: Mutex<HashMap<String, Vec<MessageView>>>,
     active_conv_id: Mutex<Option<String>>,
+    active_header: Mutex<Option<String>>,
     seq: Mutex<u64>,
 }
 
@@ -1185,6 +1514,7 @@ impl DesktopAdapter {
             contacts: Mutex::new(Vec::new()),
             messages: Mutex::new(HashMap::new()),
             active_conv_id: Mutex::new(None),
+            active_header: Mutex::new(None),
             seq: Mutex::new(1),
         }
     }
@@ -1226,6 +1556,7 @@ impl DesktopAdapter {
             if !parsed.contacts.is_empty() {
                 *self.contacts.lock().await = parsed.contacts;
             }
+            *self.active_header.lock().await = parsed.active_header.clone();
             if !parsed.active_messages.is_empty() {
                 let conv_id = parsed
                     .active_header
@@ -1328,17 +1659,38 @@ impl DesktopAdapter {
             .cloned()
             .unwrap_or_default();
 
-        if items.is_empty()
-            && conversation_id == "channel:C_DESKTOP"
-            && let Some(active_id) = self.active_conv_id.lock().await.clone()
-        {
-            items = self
-                .messages
-                .lock()
-                .await
-                .get(&active_id)
-                .cloned()
-                .unwrap_or_default();
+        if items.is_empty() {
+            let active_id = self.active_conv_id.lock().await.clone();
+            let active_hdr = self.active_header.lock().await.clone();
+            if conversation_id == "channel:C_DESKTOP" {
+                if let Some(aid) = active_id {
+                    items = self
+                        .messages
+                        .lock()
+                        .await
+                        .get(&aid)
+                        .cloned()
+                        .unwrap_or_default();
+                }
+            } else if let (Some(aid), Some(hdr)) = (active_id, active_hdr) {
+                let target_title = self
+                    .conversations
+                    .lock()
+                    .await
+                    .iter()
+                    .find(|c| c.conversation_id == conversation_id)
+                    .map(|c| c.title.clone())
+                    .unwrap_or_else(|| conversation_id.to_owned());
+                if header_matches_target(&hdr, &target_title) {
+                    items = self
+                        .messages
+                        .lock()
+                        .await
+                        .get(&aid)
+                        .cloned()
+                        .unwrap_or_default();
+                }
+            }
         }
 
         if let Some(max) = limit
@@ -1358,11 +1710,53 @@ impl DesktopAdapter {
         if targets.is_empty() || text.is_empty() {
             return Err("Slack desktop send requires targets and non-empty text".to_owned());
         }
+
+        let allowed = parse_allowed_targets_env();
+        let mut resolved_targets: Vec<(String, String)> = Vec::with_capacity(targets.len());
+        {
+            if !self.offline_mock && self.conversations.lock().await.is_empty() {
+                let _ = self.refresh_live_snapshot().await;
+            }
+            let convs = self.conversations.lock().await;
+            let contacts = self.contacts.lock().await;
+            for target in targets {
+                let title = convs
+                    .iter()
+                    .find(|c| c.conversation_id == *target)
+                    .map(|c| c.title.clone())
+                    .or_else(|| {
+                        contacts
+                            .iter()
+                            .find(|c| c.contact_id == *target)
+                            .map(|c| c.display_name.clone())
+                    })
+                    .unwrap_or_else(|| target.clone());
+                if !is_target_allowed(&allowed, target, &title) {
+                    return Err("target not allowed by EMO_SLACK_ALLOWED_TARGETS".to_owned());
+                }
+                resolved_targets.push((target.clone(), title));
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        if !self.offline_mock {
+            for (_, title) in &resolved_targets {
+                let title_owned = title.clone();
+                let text_owned = text.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    deliver_text_macos_blocking(&title_owned, &text_owned)
+                })
+                .await
+                .map_err(|e| format!("Slack desktop send worker failed: {e}"))??;
+            }
+            let _ = self.refresh_live_snapshot().await;
+        }
+
         let ts = now_unix_ms();
         let mut ids = Vec::with_capacity(targets.len());
         let mut seq = self.seq.lock().await;
         let mut msgs = self.messages.lock().await;
-        for target in targets {
+        for (target, _) in &resolved_targets {
             let id = *seq;
             *seq += 1;
             let ts_str = format!("{}.{:06}", ts / 1000, id);
@@ -1751,5 +2145,23 @@ mod tests {
             convs.is_empty(),
             "desktop adapter must return 0 conversations instead of fake placeholder, got: {convs:?}"
         );
+    }
+
+    #[test]
+    fn header_matches_target_enforces_strict_match_with_you_suffix() {
+        assert!(header_matches_target("zhanping", "zhanping"));
+        assert!(header_matches_target("zhanping", "zhanping (you)"));
+        assert!(header_matches_target("zhanping you", "zhanping"));
+        assert!(header_matches_target("詹平", "P.詹平 你"));
+        assert!(header_matches_target("詹平", "P。詹平 你"));
+        assert!(header_matches_target("P.詹平 你", "詹平"));
+        assert!(!header_matches_target("general", "zhanping"));
+        assert!(!header_matches_target("zhanping-team", "zhanping"));
+        assert!(!header_matches_target("詹平群", "P.詹平 你"));
+        assert!(!header_matches_target("", "zhanping"));
+
+        let allow = vec!["zhanping (you)".to_owned()];
+        assert!(is_target_allowed(&allow, "sl_conv_1", "zhanping"));
+        assert!(!is_target_allowed(&allow, "sl_conv_2", "general"));
     }
 }

@@ -229,8 +229,9 @@ impl PluginHost {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        // Minimal baseline environment variables.
-        for base_var in ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"] {
+        // Minimal baseline environment variables with Finder-safe augmented PATH.
+        cmd.env("PATH", crate::server::augmented_path());
+        for base_var in ["HOME", "TMPDIR", "LANG", "LC_ALL"] {
             if let Ok(val) = std::env::var(base_var) {
                 cmd.env(base_var, val);
             }
@@ -546,7 +547,8 @@ impl PluginHost {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        for base_var in ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"] {
+        cmd.env("PATH", crate::server::augmented_path());
+        for base_var in ["HOME", "TMPDIR", "LANG", "LC_ALL"] {
             if let Ok(val) = std::env::var(base_var) {
                 cmd.env(base_var, val);
             }
@@ -1015,7 +1017,7 @@ impl PluginHost {
                     .remove(&request_id);
                 continue;
             }
-            match tokio::time::timeout(Duration::from_secs(5), rx).await {
+            match tokio::time::timeout(Duration::from_secs(12), rx).await {
                 Ok(Ok(Ok(items))) => {
                     for item in items {
                         all.push((channel_id.clone(), item));
@@ -1081,7 +1083,7 @@ impl PluginHost {
                 plugin.pending_contacts.lock().await.remove(&request_id);
                 continue;
             }
-            match tokio::time::timeout(Duration::from_secs(5), rx).await {
+            match tokio::time::timeout(Duration::from_secs(12), rx).await {
                 Ok(Ok(Ok(items))) => {
                     for item in items {
                         all.push((channel_id.clone(), item));

@@ -1,7 +1,7 @@
 //! `emo` binary discovery, daemon auto-start, `emo ui` child spawning,
 //! stdout URL parsing, and RAII child process cleanup.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -106,6 +106,62 @@ fn user_home_dir() -> Option<PathBuf> {
     }
 }
 
+/// Build a deduplicated `PATH` ensuring standard macOS/Unix user and Homebrew
+/// binary directories (`/opt/homebrew/bin`, `/usr/local/bin`, `$HOME/.local/bin`,
+/// `$HOME/.emo/bin`) are present alongside existing `PATH` entries.
+///
+/// macOS `.app` bundles launched from Finder/LaunchServices inherit a minimal
+/// `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) that omits `/opt/homebrew/bin`.
+pub fn augmented_path() -> OsString {
+    let existing = std::env::var_os("PATH");
+    let home = user_home_dir();
+    augmented_path_from(existing.as_deref(), home.as_deref())
+}
+
+pub fn augmented_path_from(existing_path: Option<&OsStr>, home_dir: Option<&Path>) -> OsString {
+    #[cfg(unix)]
+    {
+        use std::collections::HashSet;
+
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut push_unique = |dir: PathBuf| {
+            if !dir.as_os_str().is_empty() && seen.insert(dir.clone()) {
+                dirs.push(dir);
+            }
+        };
+
+        let mut had_existing = false;
+        if let Some(raw) = existing_path {
+            for dir in std::env::split_paths(raw) {
+                if !dir.as_os_str().is_empty() {
+                    had_existing = true;
+                    push_unique(dir);
+                }
+            }
+        }
+
+        push_unique(PathBuf::from("/opt/homebrew/bin"));
+        push_unique(PathBuf::from("/usr/local/bin"));
+        if let Some(home) = home_dir {
+            push_unique(home.join(".local").join("bin"));
+            push_unique(home.join(".emo").join("bin"));
+        }
+        if !had_existing {
+            for sys_dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+                push_unique(PathBuf::from(sys_dir));
+            }
+        }
+
+        std::env::join_paths(dirs).unwrap_or_else(|_| existing_path.unwrap_or_default().to_owned())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = home_dir;
+        existing_path.unwrap_or_default().to_owned()
+    }
+}
+
 /// Resolve `$EMO_HOME` (defaulting to `~/.emo`) for desktop lock & daemon coordination.
 pub fn resolve_emo_home() -> PathBuf {
     if let Some(env_home) = std::env::var_os("EMO_HOME").filter(|v| !v.is_empty()) {
@@ -160,8 +216,10 @@ impl DesktopInstanceLock {
 /// against older `emo` binaries, if `already_running` is returned without `exe_sha256`,
 /// we explicitly stop and restart once.
 pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
+    let path_env = augmented_path();
     let output = Command::new(emo_bin)
         .args(["daemon", "start"])
+        .env("PATH", &path_env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -179,12 +237,14 @@ pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
         if stdout.contains("\"already_running\":true") && !stdout.contains("\"exe_sha256\"") {
             let _ = Command::new(emo_bin)
                 .args(["daemon", "stop"])
+                .env("PATH", &path_env)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
             let retry = Command::new(emo_bin)
                 .args(["daemon", "start"])
+                .env("PATH", &path_env)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -291,6 +351,7 @@ pub fn spawn_emo_ui(
 ) -> Result<(String, AllowedOrigin, UiChildGuard), String> {
     let mut child = Command::new(emo_bin)
         .args(["ui", "--port", "0"])
+        .env("PATH", augmented_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -579,5 +640,38 @@ mod tests {
             .expect("lock should be acquirable after first instance drops");
         drop(third);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn augmented_path_preserves_existing_and_includes_standard_dirs() {
+        let home = Path::new("/Users/tester");
+        let existing = OsStr::new("/custom/bin:/usr/bin:/opt/homebrew/bin:/usr/bin");
+        let augmented = augmented_path_from(Some(existing), Some(home));
+        let dirs: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
+
+        assert_eq!(dirs[0], PathBuf::from("/custom/bin"));
+        assert_eq!(dirs[1], PathBuf::from("/usr/bin"));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(dirs.contains(&PathBuf::from("/Users/tester/.local/bin")));
+        assert!(dirs.contains(&PathBuf::from("/Users/tester/.emo/bin")));
+        assert_eq!(
+            dirs.iter()
+                .filter(|d| *d == Path::new("/opt/homebrew/bin"))
+                .count(),
+            1,
+            "duplicate entries must be deduplicated"
+        );
+        assert_eq!(
+            dirs.iter().filter(|d| *d == Path::new("/usr/bin")).count(),
+            1
+        );
+
+        let from_empty = augmented_path_from(None, Some(home));
+        let empty_dirs: Vec<PathBuf> = std::env::split_paths(&from_empty).collect();
+        assert!(empty_dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(empty_dirs.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(empty_dirs.contains(&PathBuf::from("/usr/bin")));
     }
 }

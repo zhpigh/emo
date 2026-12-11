@@ -1,4 +1,6 @@
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -205,6 +207,65 @@ impl DaemonRuntime {
     ) -> Option<ConsumedPairingSession> {
         let mut guard = self.core.lock().expect("core lock poisoned");
         guard.pairing.consume_by_code(provided_code, now_ms)
+    }
+}
+
+/// Build a deduplicated `PATH` ensuring standard macOS/Unix user and Homebrew
+/// binary directories (`/opt/homebrew/bin`, `/usr/local/bin`, `$HOME/.local/bin`,
+/// `$HOME/.emo/bin`) are present alongside existing `PATH` entries.
+///
+/// When `emo-daemon` is started by a Finder-launched `emo.app`, the inherited
+/// `PATH` is minimal (`/usr/bin:/bin:/usr/sbin:/sbin`), which omits Homebrew
+/// tools such as `/opt/homebrew/bin/lark-cli`.
+pub fn augmented_path() -> OsString {
+    let existing = std::env::var_os("PATH");
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    augmented_path_from(existing.as_deref(), home.as_deref())
+}
+
+pub fn augmented_path_from(existing_path: Option<&OsStr>, home_dir: Option<&Path>) -> OsString {
+    #[cfg(unix)]
+    {
+        use std::collections::HashSet;
+
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut push_unique = |dir: PathBuf| {
+            if !dir.as_os_str().is_empty() && seen.insert(dir.clone()) {
+                dirs.push(dir);
+            }
+        };
+
+        let mut had_existing = false;
+        if let Some(raw) = existing_path {
+            for dir in std::env::split_paths(raw) {
+                if !dir.as_os_str().is_empty() {
+                    had_existing = true;
+                    push_unique(dir);
+                }
+            }
+        }
+
+        push_unique(PathBuf::from("/opt/homebrew/bin"));
+        push_unique(PathBuf::from("/usr/local/bin"));
+        if let Some(home) = home_dir {
+            push_unique(home.join(".local").join("bin"));
+            push_unique(home.join(".emo").join("bin"));
+        }
+        if !had_existing {
+            for sys_dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+                push_unique(PathBuf::from(sys_dir));
+            }
+        }
+
+        std::env::join_paths(dirs).unwrap_or_else(|_| existing_path.unwrap_or_default().to_owned())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = home_dir;
+        existing_path.unwrap_or_default().to_owned()
     }
 }
 
@@ -2339,5 +2400,42 @@ pub(crate) async fn dispatch_authenticated_command(
             let rules = guard.responder.list(channel.as_deref());
             IpcResponse::ok(req_id, json!({ "rules": rules }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn augmented_path_preserves_existing_and_includes_standard_dirs() {
+        let home = Path::new("/Users/tester");
+        let existing = OsStr::new("/custom/bin:/usr/bin:/opt/homebrew/bin:/usr/bin");
+        let augmented = augmented_path_from(Some(existing), Some(home));
+        let dirs: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
+
+        assert_eq!(dirs[0], PathBuf::from("/custom/bin"));
+        assert_eq!(dirs[1], PathBuf::from("/usr/bin"));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(dirs.contains(&PathBuf::from("/Users/tester/.local/bin")));
+        assert!(dirs.contains(&PathBuf::from("/Users/tester/.emo/bin")));
+        assert_eq!(
+            dirs.iter()
+                .filter(|d| *d == Path::new("/opt/homebrew/bin"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            dirs.iter().filter(|d| *d == Path::new("/usr/bin")).count(),
+            1
+        );
+
+        let from_empty = augmented_path_from(None, Some(home));
+        let empty_dirs: Vec<PathBuf> = std::env::split_paths(&from_empty).collect();
+        assert!(empty_dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(empty_dirs.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(empty_dirs.contains(&PathBuf::from("/usr/bin")));
     }
 }
