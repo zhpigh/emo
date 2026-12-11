@@ -1438,7 +1438,7 @@ fn e2e_live_conversations_messages_exe_sha256_and_permissions_api() {
     assert!(html_body.contains("--list-pane-width: 252px;"));
     assert!(
         html_body
-            .contains("grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr);")
+            .contains("grid-template-columns: 68px var(--eff-list-pane-width) minmax(0, 1fr);")
     );
     assert!(html_body.contains("id=\"paneResizer\""));
     assert!(html_body.contains("initPaneResizer"));

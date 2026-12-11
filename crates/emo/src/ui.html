@@ -212,24 +212,24 @@
   }
   ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
 
-  /* 3-Zone Apple macOS Sequoia Shell (Sleek 50px Rail + Resizable List Splitter) */
+  /* 3-Zone Apple macOS Sequoia Shell (68px Traffic-Light-Wrapping Rail + Resizable List Splitter) */
   .shell {
     --list-pane-width: 312px;
     --eff-list-pane-width: var(--list-pane-width);
     position: relative;
     display: grid;
-    grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr);
+    grid-template-columns: 68px var(--eff-list-pane-width) minmax(0, 1fr);
     height: 100vh;
     width: 100vw;
     overflow: hidden;
     background: var(--bg-app);
   }
   .shell.with-inspector {
-    grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr) 316px;
+    grid-template-columns: 68px var(--eff-list-pane-width) minmax(0, 1fr) 316px;
   }
   .shell.view-settings {
     --list-pane-width: 252px;
-    grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr);
+    grid-template-columns: 68px var(--eff-list-pane-width) minmax(0, 1fr);
   }
   .shell > * { min-width: 0; }
 
@@ -238,7 +238,7 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    left: calc(50px + var(--eff-list-pane-width) - 3px);
+    left: calc(68px + var(--eff-list-pane-width) - 3px);
     width: 6px;
     z-index: 25;
     cursor: col-resize;
@@ -270,32 +270,32 @@
   @media (max-width: 1120px) {
     .shell.with-inspector {
       --eff-list-pane-width: min(var(--list-pane-width), 360px);
-      grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr) 292px;
+      grid-template-columns: 68px var(--eff-list-pane-width) minmax(0, 1fr) 292px;
     }
   }
   @media (max-width: 860px) {
     .shell, .shell.with-inspector, .shell.view-settings {
       --eff-list-pane-width: min(var(--list-pane-width), 46vw);
-      grid-template-columns: 50px var(--eff-list-pane-width) minmax(0, 1fr);
+      grid-template-columns: 68px var(--eff-list-pane-width) minmax(0, 1fr);
     }
     .inspector { position: fixed; right: 0; top: 0; bottom: 0; width: 312px; z-index: 40; box-shadow: var(--shadow-pop); }
   }
 
   /* macOS Native Titlebar & Traffic-Light Breathing Room */
   html.emo-desktop-macos .sb-head {
-    height: auto;
-    min-height: 40px;
-    padding: 44px 12px 6px 16px !important;
+    height: 52px;
+    min-height: 52px;
+    padding: 0 12px 0 16px !important;
   }
   html.emo-desktop-macos .pane-header {
     height: 52px;
   }
 
-  /* Zone 1: Sleek 50px Translucent Icon Rail */
+  /* Zone 1: 68px Translucent Icon Rail (Symmetrically Wraps macOS Traffic Lights) */
   .rail {
     position: relative;
-    width: 50px;
-    min-width: 50px;
+    width: 68px;
+    min-width: 68px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -303,21 +303,21 @@
     background: var(--bg-rail);
     backdrop-filter: saturate(180%) blur(20px);
     -webkit-backdrop-filter: saturate(180%) blur(20px);
-    border-right: 0.5px solid var(--hairline);
+    border-right: 1px solid var(--hairline);
     user-select: none;
     z-index: 10;
   }
   html.emo-desktop-macos .rail {
-    padding-top: 44px;
+    padding-top: 52px;
     border-right: none;
   }
   html.emo-desktop-macos .rail::after {
     content: "";
     position: absolute;
-    top: 38px;
+    top: 0;
     right: 0;
     bottom: 0;
-    width: 0.5px;
+    width: 1px;
     background: var(--hairline);
     pointer-events: none;
   }
@@ -2260,7 +2260,7 @@
 </head>
 <body>
 <div id="appShell" class="shell">
-  <!-- ZONE 1: 56px TRANSLUCENT MACOS ICON RAIL -->
+  <!-- ZONE 1: 68px TRANSLUCENT MACOS ICON RAIL -->
   <aside class="rail">
     <nav class="rail-nav" id="railNav">
       <button class="rail-btn active" data-view="chats" title="Chats · 会话">
@@ -3494,7 +3494,7 @@ function initPaneResizer() {
 
   resizer.addEventListener("pointermove", (e) => {
     if (!dragging) return;
-    const maxForViewport = Math.max(PANE_WIDTH_MIN, Math.min(PANE_WIDTH_MAX, window.innerWidth - 370));
+    const maxForViewport = Math.max(PANE_WIDTH_MIN, Math.min(PANE_WIDTH_MAX, window.innerWidth - 388));
     const raw = Math.round(startWidth + (e.clientX - startX));
     const next = Math.max(PANE_WIDTH_MIN, Math.min(maxForViewport, raw));
     const meta = activePaneWidthMeta();

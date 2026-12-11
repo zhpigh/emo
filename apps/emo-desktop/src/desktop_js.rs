@@ -1,6 +1,6 @@
 //! Minimal initialization script injected into the WebView to expose desktop
 //! host metadata, native macOS TCC permission / relaunch IPC bridge, and
-//! sleek 50px macOS traffic-light-safe chrome spacing.
+//! optically balanced 68px macOS traffic-light-wrapping chrome spacing.
 
 pub fn current_platform() -> &'static str {
     #[cfg(target_os = "macos")]
@@ -26,49 +26,52 @@ pub fn build_init_script(platform: &str, native_titlebar: bool, version: &str) -
     let macos_css = if native_titlebar {
         concat!(
             "html.emo-desktop-macos .shell {",
-            " grid-template-columns: 50px 312px minmax(0, 1fr);",
+            " grid-template-columns: 68px var(--eff-list-pane-width, 312px) minmax(0, 1fr);",
             "}\n",
             "html.emo-desktop-macos .shell.with-inspector {",
-            " grid-template-columns: 50px 312px minmax(0, 1fr) 316px;",
+            " grid-template-columns: 68px var(--eff-list-pane-width, 312px) minmax(0, 1fr) 316px;",
             "}\n",
             "html.emo-desktop-macos .shell.view-settings {",
-            " grid-template-columns: 50px 252px minmax(0, 1fr);",
+            " grid-template-columns: 68px var(--eff-list-pane-width, 252px) minmax(0, 1fr);",
             "}\n",
             "@media (max-width: 1120px) {",
             " html.emo-desktop-macos .shell.with-inspector {",
-            " grid-template-columns: 50px 282px minmax(0, 1fr) 292px;",
+            " grid-template-columns: 68px var(--eff-list-pane-width, 282px) minmax(0, 1fr) 292px;",
             " }",
             "}\n",
             "@media (max-width: 860px) {",
             " html.emo-desktop-macos .shell,",
             " html.emo-desktop-macos .shell.with-inspector {",
-            " grid-template-columns: 50px 264px minmax(0, 1fr);",
+            " grid-template-columns: 68px var(--eff-list-pane-width, 264px) minmax(0, 1fr);",
             " }",
             " html.emo-desktop-macos .shell.view-settings {",
-            " grid-template-columns: 50px 236px minmax(0, 1fr);",
+            " grid-template-columns: 68px var(--eff-list-pane-width, 236px) minmax(0, 1fr);",
             " }",
             "}\n",
+            "html.emo-desktop-macos .pane-resizer {",
+            " left: calc(68px + var(--eff-list-pane-width, 312px) - 3px);",
+            "}\n",
             "html.emo-desktop-macos .rail {",
-            " width: 50px;",
-            " min-width: 50px;",
-            " padding-top: 44px;",
+            " width: 68px;",
+            " min-width: 68px;",
+            " padding-top: 52px;",
             " border-right: none;",
             " position: relative;",
             "}\n",
             "html.emo-desktop-macos .rail::after {",
             " content: \"\";",
             " position: absolute;",
-            " top: 38px;",
+            " top: 0;",
             " right: 0;",
             " bottom: 0;",
-            " width: 0.5px;",
+            " width: 1px;",
             " background: var(--hairline);",
             " pointer-events: none;",
             "}\n",
             "html.emo-desktop-macos .sb-head {",
-            " height: auto;",
-            " min-height: 40px;",
-            " padding: 44px 12px 6px 16px !important;",
+            " height: 52px;",
+            " min-height: 52px;",
+            " padding: 0 12px 0 16px !important;",
             "}\n",
         )
     } else {
@@ -209,7 +212,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn macos_init_script_exposes_metadata_tcc_bridge_and_sleek_50px_rail() {
+    fn macos_init_script_exposes_metadata_tcc_bridge_and_balanced_68px_rail() {
         let js = build_init_script("macos", true, env!("CARGO_PKG_VERSION"));
         assert!(js.contains("window, \"__EMO_DESKTOP__\""));
         assert!(js.contains("platform: \"macos\""));
@@ -223,10 +226,16 @@ mod tests {
         assert!(js.contains("type: \"flash_rect\""));
         assert!(js.contains("window.ipc.postMessage"));
         assert!(js.contains("emo-desktop-macos"));
-        assert!(js.contains("padding-top: 44px;"));
-        assert!(js.contains("top: 38px;"));
-        assert!(js.contains("grid-template-columns: 50px 312px minmax(0, 1fr);"));
-        assert!(js.contains("grid-template-columns: 50px 252px minmax(0, 1fr);"));
+        assert!(js.contains("width: 68px;"));
+        assert!(js.contains("padding-top: 52px;"));
+        assert!(js.contains("top: 0;"));
+        assert!(js.contains("width: 1px;"));
+        assert!(js.contains(
+            "grid-template-columns: 68px var(--eff-list-pane-width, 312px) minmax(0, 1fr);"
+        ));
+        assert!(js.contains(
+            "grid-template-columns: 68px var(--eff-list-pane-width, 252px) minmax(0, 1fr);"
+        ));
     }
 
     #[test]
@@ -235,6 +244,6 @@ mod tests {
         assert!(js.contains("platform: \"linux\""));
         assert!(js.contains("nativeTitlebar: false"));
         assert!(js.contains("emo-desktop-linux"));
-        assert!(!js.contains("padding-top: 44px;"));
+        assert!(!js.contains("padding-top: 52px;"));
     }
 }
