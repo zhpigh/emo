@@ -25,12 +25,18 @@ use zeroize::Zeroizing;
 
 use crate::contacts_avatar::ContactsAvatarCache;
 use crate::discovery::is_valid_email_address;
-use crate::mime::{decode_rfc2047_header, parse_sender_display_and_email};
+use crate::mime::{
+    clean_email_body, decode_html_entities, decode_rfc2047_header, parse_sender_display_and_email,
+    strip_invisible_email_chars,
+};
 use crate::protocol::{CHANNEL_ID, hash_sender, hash_value, now_unix_ms};
 
 const CMD_TIMEOUT: Duration = Duration::from_secs(8);
 const READ_TIMEOUT: Duration = Duration::from_secs(12);
 const CACHE_TTL_MS: i64 = 30_000;
+const MAX_CACHED_THREADS: usize = 32;
+#[cfg(target_os = "macos")]
+const MAX_BATCH_APPLE_MAIL_BODIES: usize = 8;
 const FIELD_SEP: char = '\x1f';
 const RECORD_SEP: char = '\x1e';
 
@@ -1001,10 +1007,12 @@ pub fn parse_sender_header(raw: &str) -> (String, Option<String>) {
     parse_sender_display_and_email(raw)
 }
 
-/// Decode RFC 2047 and strip common reply/forward prefixes for thread grouping in memory.
+/// Decode RFC 2047, strip invisible chars / HTML entities, and strip common
+/// reply/forward prefixes for thread grouping in memory.
 pub fn normalize_mail_subject(raw: &str) -> String {
-    let decoded = decode_rfc2047_header(raw);
-    let mut s = decoded.trim();
+    let decoded = decode_html_entities(&decode_rfc2047_header(raw));
+    let cleaned = strip_invisible_email_chars(&decoded);
+    let mut s = cleaned.trim();
     loop {
         let lower = s.to_ascii_lowercase();
         let next = if lower.starts_with("re:") {
@@ -1232,6 +1240,68 @@ on sanitizeField(txt)
 end sanitizeField"#
 }
 
+/// Build the non-activating AppleScript used to fetch multiple messages' bodies in ONE
+/// bounded invocation (passing numeric Mail.app IDs via `argv`, separated by `\x1e`).
+#[cfg(any(target_os = "macos", test))]
+pub fn build_apple_mail_fetch_bodies_script() -> &'static str {
+    r#"on run argv
+    if (count of argv) < 1 then return ""
+    set fSep to character id 31
+    set rSep to character id 30
+    set outList to {}
+    tell application "Mail"
+        repeat with argId in argv
+            try
+                set targetId to (contents of argId) as integer
+                set matchedMsgs to (messages of inbox whose id is targetId)
+                if (count of matchedMsgs) > 0 then
+                    set m to item 1 of matchedMsgs
+                    set msgId to (id of m) as text
+                    set subj to ""
+                    try
+                        set subj to (subject of m) as text
+                    end try
+                    set sndr to ""
+                    try
+                        set sndr to (sender of m) as text
+                    end try
+                    set rfcId to ""
+                    try
+                        set rfcId to (message id of m) as text
+                    end try
+                    set d to date received of m
+                    set y to (year of d) as integer
+                    set mo to (month of d) as integer
+                    set dy to (day of d) as integer
+                    set tm to (time of d) as integer
+                    set dtStr to (y as text) & "-" & (mo as text) & "-" & (dy as text) & "-" & (tm as text)
+                    set bodyTxt to ""
+                    try
+                        set bodyTxt to (content of m) as text
+                    end try
+                    set cleanBody to my stripRecordSep(bodyTxt)
+                    set end of outList to msgId & fSep & rfcId & fSep & sndr & fSep & dtStr & fSep & subj & fSep & cleanBody
+                end if
+            end try
+        end repeat
+    end tell
+    set AppleScript's text item delimiters to rSep
+    set joined to outList as text
+    set AppleScript's text item delimiters to ""
+    return joined
+end run
+
+on stripRecordSep(txt)
+    set s to txt as text
+    set AppleScript's text item delimiters to (character id 30)
+    set parts to text items of s
+    set AppleScript's text item delimiters to " "
+    set s to parts as text
+    set AppleScript's text item delimiters to ""
+    return s
+end stripRecordSep"#
+}
+
 /// Build the non-activating AppleScript used to fetch a single message's body & metadata by numeric Mail.app `id`.
 #[cfg(any(target_os = "macos", test))]
 pub fn build_apple_mail_fetch_body_script() -> &'static str {
@@ -1380,34 +1450,56 @@ end tell"#;
 }
 
 #[cfg(target_os = "macos")]
-async fn query_apple_mail_body(
-    native_id: &str,
+async fn query_apple_mail_bodies(
+    native_ids: &[String],
     conversation_id: &str,
-    seq: u64,
-) -> Result<Option<MessageView>, String> {
-    if !native_id.chars().all(|c| c.is_ascii_digit()) || native_id.is_empty() {
-        return Ok(None);
+) -> Result<Vec<MessageView>, String> {
+    let valid_ids: Vec<&str> = native_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+        .take(MAX_BATCH_APPLE_MAIL_BODIES)
+        .collect();
+    if valid_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cmd = Command::new("osascript");
+    cmd.arg("-e")
+        .arg(build_apple_mail_fetch_bodies_script())
+        .arg("--");
+    for id in &valid_ids {
+        cmd.arg(id);
     }
     let out = tokio::time::timeout(
         READ_TIMEOUT,
-        Command::new("osascript")
-            .arg("-e")
-            .arg(build_apple_mail_fetch_body_script())
-            .arg("--")
-            .arg(native_id)
-            .stdin(Stdio::null())
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .output(),
     )
     .await
-    .map_err(|_| "Mail.app message body fetch timed out".to_owned())?
-    .map_err(|_| "failed to spawn osascript for Mail.app body fetch".to_owned())?;
+    .map_err(|_| "Mail.app batched message body fetch timed out".to_owned())?
+    .map_err(|_| "failed to spawn osascript for Mail.app batched body fetch".to_owned())?;
     if !out.status.success() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let raw = String::from_utf8_lossy(&out.stdout);
-    Ok(parse_apple_mail_body_record(&raw, conversation_id, seq))
+    Ok(parse_apple_mail_body_records(&raw, conversation_id))
+}
+
+/// Parse batched records emitted by `build_apple_mail_fetch_bodies_script` strictly in memory.
+pub fn parse_apple_mail_body_records(raw: &str, conversation_id: &str) -> Vec<MessageView> {
+    let mut out = Vec::new();
+    for rec in raw.split(RECORD_SEP) {
+        if rec.trim().is_empty() {
+            continue;
+        }
+        let seq = (out.len() + 1) as u64;
+        if let Some(view) = parse_apple_mail_body_record(rec, conversation_id, seq) {
+            out.push(view);
+        }
+    }
+    out
 }
 
 /// Parse single-message record emitted by `build_apple_mail_fetch_body_script` strictly in memory.
@@ -1425,7 +1517,8 @@ pub fn parse_apple_mail_body_record(
     let sender_raw = parts.next()?.trim();
     let dt_str = parts.next()?.trim();
     let _subject = parts.next()?.trim();
-    let body = parts.next().unwrap_or("").trim();
+    let raw_body = parts.next().unwrap_or("");
+    let cleaned_body = clean_email_body(raw_body);
 
     let (_, sender_email) = parse_sender_header(sender_raw);
     let sender_key = sender_email.as_deref().unwrap_or(sender_raw);
@@ -1435,7 +1528,7 @@ pub fn parse_apple_mail_body_record(
     } else {
         format!("apple-mail-{numeric_id}")
     };
-    let text_owned = body.to_owned();
+    let text_owned = cleaned_body;
     let envelope = Envelope {
         source: CHANNEL_ID.to_owned(),
         conversation_id: conversation_id.to_owned(),
@@ -1484,6 +1577,7 @@ struct LocalMailState {
     contacts: Vec<PluginContact>,
     threads: HashMap<String, LocalThreadMeta>,
     messages: HashMap<String, Vec<MessageView>>,
+    messages_cached_at: HashMap<String, i64>,
     folders: Vec<String>,
     avatar_cache: ContactsAvatarCache,
     last_refresh_ms: i64,
@@ -1745,6 +1839,22 @@ impl LocalMailAdapter {
         if !self.offline_mock {
             self.refresh_if_stale(25).await;
 
+            // Return bounded RAM cache when fresh so repeated thread views stay snappy (0 disk I/O).
+            {
+                let st = self.state.lock().await;
+                if let Some(&cached_at) = st.messages_cached_at.get(conversation_id)
+                    && now_unix_ms().saturating_sub(cached_at) < CACHE_TTL_MS
+                    && let Some(cached) = st.messages.get(conversation_id)
+                    && !cached.is_empty()
+                {
+                    let mut out = cached.clone();
+                    if out.len() > max {
+                        out = out.split_off(out.len() - max);
+                    }
+                    return out;
+                }
+            }
+
             match self.kind {
                 LocalMailKind::AppleMail => {
                     #[cfg(target_os = "macos")]
@@ -1752,7 +1862,11 @@ impl LocalMailAdapter {
                         let target_ids: Vec<String> = {
                             let st = self.state.lock().await;
                             if let Some(meta) = st.threads.get(conversation_id) {
-                                meta.native_ids.iter().take(max).cloned().collect()
+                                meta.native_ids
+                                    .iter()
+                                    .take(max.min(MAX_BATCH_APPLE_MAIL_BODIES))
+                                    .cloned()
+                                    .collect()
                             } else if let Some(num) = conversation_id.strip_prefix("mail:msg:") {
                                 vec![num.to_owned()]
                             } else if let Some(addr) = conversation_id.strip_prefix("mailto:") {
@@ -1764,7 +1878,7 @@ impl LocalMailAdapter {
                                             .is_some_and(|r| r.as_str().eq_ignore_ascii_case(addr))
                                     })
                                     .flat_map(|t| t.native_ids.iter().cloned())
-                                    .take(max)
+                                    .take(max.min(MAX_BATCH_APPLE_MAIL_BODIES))
                                     .collect()
                             } else if conversation_id.eq_ignore_ascii_case("folder:INBOX")
                                 || conversation_id.eq_ignore_ascii_case("INBOX")
@@ -1780,19 +1894,13 @@ impl LocalMailAdapter {
                             }
                         };
 
-                        if !target_ids.is_empty() {
-                            let mut fetched = Vec::with_capacity(target_ids.len());
-                            for (idx, nid) in target_ids.iter().enumerate() {
-                                if let Ok(Some(view)) =
-                                    query_apple_mail_body(nid, conversation_id, (idx + 1) as u64)
-                                        .await
-                                {
-                                    fetched.push(view);
-                                }
-                            }
-                            if !fetched.is_empty() {
-                                return fetched;
-                            }
+                        if !target_ids.is_empty()
+                            && let Ok(fetched) =
+                                query_apple_mail_bodies(&target_ids, conversation_id).await
+                            && !fetched.is_empty()
+                        {
+                            self.cache_thread_messages(conversation_id, &fetched).await;
+                            return fetched;
                         }
                     }
                 }
@@ -1818,13 +1926,15 @@ impl LocalMailAdapter {
                         ])
                         .await
                         {
-                            let body = val
+                            let raw_body = val
                                 .pointer("/data/body_plain_text")
                                 .or_else(|| val.pointer("/data/body"))
+                                .or_else(|| val.pointer("/data/body_html"))
                                 .or_else(|| val.get("body_plain_text"))
+                                .or_else(|| val.get("body_html"))
                                 .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .trim();
+                                .unwrap_or("");
+                            let body = clean_email_body(raw_body);
                             if !body.is_empty() {
                                 let sender = val
                                     .pointer("/data/from/mail_address")
@@ -1845,13 +1955,14 @@ impl LocalMailAdapter {
                                     fetched.push(MessageView {
                                         seq: (idx + 1) as u64,
                                         envelope: env,
-                                        text: Some(body.to_owned()),
+                                        text: Some(body),
                                     });
                                 }
                             }
                         }
                     }
                     if !fetched.is_empty() {
+                        self.cache_thread_messages(conversation_id, &fetched).await;
                         return fetched;
                     }
                 }
@@ -1871,6 +1982,25 @@ impl LocalMailAdapter {
             items = items.split_off(items.len() - max);
         }
         items
+    }
+
+    async fn cache_thread_messages(&self, conversation_id: &str, messages: &[MessageView]) {
+        let mut st = self.state.lock().await;
+        if st.messages.len() >= MAX_CACHED_THREADS
+            && !st.messages.contains_key(conversation_id)
+            && let Some(oldest_key) = st
+                .messages_cached_at
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+        {
+            st.messages.remove(&oldest_key);
+            st.messages_cached_at.remove(&oldest_key);
+        }
+        st.messages
+            .insert(conversation_id.to_owned(), messages.to_vec());
+        st.messages_cached_at
+            .insert(conversation_id.to_owned(), now_unix_ms());
     }
 
     /// Resolve a `mail:<thread_hash>` conversation ID from the in-memory index into `(to, subject)`.
@@ -2218,6 +2348,25 @@ mod tests {
             .expect("valid body record");
         assert_eq!(view.text.as_deref(), Some("Looks great!"));
         assert_eq!(view.envelope.message_id, "<msg-101@example.com>");
+        assert_eq!(st.conversations[0].owner_name, None);
+        assert!(
+            st.contacts
+                .iter()
+                .any(|c| c.display_name == "Alice"
+                    && c.handle.as_deref() == Some("alice@example.com"))
+        );
+
+        let batched_raw = format!(
+            "101{f}<m1@example.com>{f}Alice <alice@example.com>{f}2026-12-10-36000{f}Design Review{f}\u{fffc} \n<p>First&nbsp;msg</p>{r}\
+             102{f}<m2@example.com>{f}Bob <bob@example.com>{f}2026-12-10-32400{f}Design Review{f}<style>.a{{}}</style>Second\u{2028}line",
+            f = FIELD_SEP,
+            r = RECORD_SEP
+        );
+        let views =
+            parse_apple_mail_body_records(&batched_raw, &st.conversations[0].conversation_id);
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[0].text.as_deref(), Some("First msg"));
+        assert_eq!(views[1].text.as_deref(), Some("Second\nline"));
     }
 
     #[test]
@@ -2225,6 +2374,7 @@ mod tests {
         for script in [
             build_apple_mail_inbox_script(),
             build_apple_mail_fetch_body_script(),
+            build_apple_mail_fetch_bodies_script(),
             build_apple_mail_send_script(),
             build_apple_mail_window_bounds_script(),
         ] {
