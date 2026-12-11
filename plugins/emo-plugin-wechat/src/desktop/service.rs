@@ -15,6 +15,7 @@ use emo_proto::{
 use serde_json::{Value, json};
 
 use crate::config::{CHANNEL_ID, DesktopModeConfig};
+use crate::desktop::avatar::AvatarCache;
 use crate::desktop::parser::{locate_sidebar_row_rect, parse_window_snapshot};
 use crate::desktop::{
     CaptureOptions, DesktopError, DesktopReadiness, FrameFingerprint, LocatePrecision,
@@ -115,6 +116,8 @@ struct InMemoryIndex {
     /// Bounded deduplication ring for emitted inbound events.
     seen_order: VecDeque<String>,
     seen_set: BTreeSet<String>,
+    /// Bounded in-memory LRU avatar cache (max 128 entries) keyed by normalized title.
+    avatar_cache: AvatarCache,
 }
 
 impl InMemoryIndex {
@@ -219,6 +222,7 @@ impl InMemoryIndex {
         self.prev_active_msg_ids.clear();
         self.seen_order.clear();
         self.seen_set.clear();
+        self.avatar_cache.clear();
         self.last_fingerprint = None;
         self.baseline_initialized = false;
     }
@@ -299,21 +303,30 @@ impl DesktopWeChatService {
             fast_ocr: self.cfg.fast_ocr,
             roi: None,
         })?;
-        let parsed = parse_window_snapshot(&snap);
+        let mut parsed = parse_window_snapshot(&snap);
         if parsed.login_screen_detected {
             return Err(DesktopError::LoginRequired);
         }
 
         let extra_contacts = self.backend.list_extra_contacts();
         if let Ok(mut idx) = self.index.lock() {
-            for conv in &parsed.conversations {
+            for conv in &mut parsed.conversations {
+                conv.avatar = idx
+                    .avatar_cache
+                    .resolve_or_update(&conv.title, conv.avatar.take());
                 idx.record_title(&conv.conversation_id, &conv.title);
             }
-            for ct in &parsed.contacts {
+            for ct in &mut parsed.contacts {
+                ct.avatar = idx
+                    .avatar_cache
+                    .resolve_or_update(&ct.display_name, ct.avatar.take());
                 idx.record_title(&ct.contact_id, &ct.display_name);
                 idx.contacts.insert(ct.contact_id.clone(), ct.clone());
             }
-            for ct in extra_contacts {
+            for mut ct in extra_contacts {
+                ct.avatar = idx
+                    .avatar_cache
+                    .resolve_or_update(&ct.display_name, ct.avatar.take());
                 idx.record_title(&ct.contact_id, &ct.display_name);
                 idx.contacts.insert(ct.contact_id.clone(), ct);
             }
@@ -322,6 +335,14 @@ impl DesktopWeChatService {
         }
 
         Ok((readiness, snap, parsed))
+    }
+
+    /// Look up a cached in-memory avatar data URI by conversation/display name.
+    pub fn cached_avatar_for_title(&self, title: &str) -> Option<String> {
+        self.index
+            .lock()
+            .ok()
+            .and_then(|idx| idx.avatar_cache.peek(title))
     }
 
     /// Core capability 1: `list_conversations` (zero-focus, strictly in memory).
@@ -336,12 +357,16 @@ impl DesktopWeChatService {
             .conversations
             .into_iter()
             .take(max_n)
-            .map(|c| PluginConversation {
-                conversation_id: c.conversation_id,
-                title: c.title,
-                kind: c.kind,
-                unread_count: c.unread_count,
-                last_activity_ms: Some(now),
+            .map(|c| {
+                // TODO(track1-avatar-wire): wire `avatar: c.avatar` once `emo_proto::PluginConversation` adds `avatar: Option<String>`.
+                let _avatar = c.avatar;
+                PluginConversation {
+                    conversation_id: c.conversation_id,
+                    title: c.title,
+                    kind: c.kind,
+                    unread_count: c.unread_count,
+                    last_activity_ms: Some(now),
+                }
             })
             .collect();
         Ok(out)
@@ -372,11 +397,15 @@ impl DesktopWeChatService {
                 None => true,
             })
             .take(max_n)
-            .map(|c| PluginContact {
-                contact_id: c.contact_id.clone(),
-                display_name: c.display_name.clone(),
-                kind: c.kind,
-                handle: c.handle.clone(),
+            .map(|c| {
+                // TODO(track1-avatar-wire): wire `avatar: c.avatar.clone()` once `emo_proto::PluginContact` adds `avatar: Option<String>`.
+                let _avatar = &c.avatar;
+                PluginContact {
+                    contact_id: c.contact_id.clone(),
+                    display_name: c.display_name.clone(),
+                    kind: c.kind,
+                    handle: c.handle.clone(),
+                }
             })
             .collect();
         Ok(out)
