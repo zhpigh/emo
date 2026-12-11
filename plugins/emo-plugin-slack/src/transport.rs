@@ -334,13 +334,18 @@ impl HttpTransport {
                 }
             }
 
-            // TODO(track1-avatar-wire): attach `_avatar` onto `emo_proto::PluginConversation` once added.
+            let avatar = _avatar
+                .as_deref()
+                .and_then(emo_proto::sanitize_avatar_data_uri);
             out.push(PluginConversation {
                 conversation_id: conv_id,
                 title,
                 kind,
                 unread_count,
                 last_activity_ms: None,
+                avatar,
+                owner_name: None,
+                owner_avatar: None,
             });
         }
         Ok(out)
@@ -404,12 +409,15 @@ impl HttpTransport {
                                 .await;
                         }
                     }
-                    // TODO(track1-avatar-wire): attach `_avatar` onto `emo_proto::PluginContact` once added.
+                    let avatar = _avatar
+                        .as_deref()
+                        .and_then(emo_proto::sanitize_avatar_data_uri);
                     out.push(PluginContact {
                         contact_id: cid,
                         display_name: name,
                         kind: PluginContactKind::Friend,
                         handle,
+                        avatar,
                     });
                 }
                 if out.len() >= max {
@@ -433,6 +441,7 @@ impl HttpTransport {
                         display_name: cv.title,
                         kind,
                         handle: None,
+                        avatar: cv.avatar,
                     });
                 }
                 if out.len() >= max {

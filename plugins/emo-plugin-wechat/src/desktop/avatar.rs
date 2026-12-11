@@ -194,7 +194,43 @@ pub fn is_uniform_rgba_patch(rgba: &[u8], dim: usize) -> bool {
         return true;
     }
 
-    non_bg * 100 < count * 4
+    if non_bg * 100 < count * 4 {
+        return true;
+    }
+
+    let mut sum_dy = 0.0f64;
+    let mut dy_count = 0usize;
+    for y in (y0 + 1)..y1 {
+        for x in x0..x1 {
+            let idx = (y * dim + x) * 4;
+            let prev = ((y - 1) * dim + x) * 4;
+            sum_dy += f64::from(
+                (i32::from(rgba[idx]) - i32::from(rgba[prev])).abs()
+                    + (i32::from(rgba[idx + 1]) - i32::from(rgba[prev + 1])).abs()
+                    + (i32::from(rgba[idx + 2]) - i32::from(rgba[prev + 2])).abs(),
+            );
+            dy_count += 1;
+        }
+    }
+    if dy_count > 0 && (sum_dy / dy_count as f64) < 1.8 {
+        return true;
+    }
+
+    let mut sum_dx = 0.0f64;
+    let mut dx_count = 0usize;
+    for y in y0..y1 {
+        for x in (x0 + 1)..x1 {
+            let idx = (y * dim + x) * 4;
+            let prev = (y * dim + (x - 1)) * 4;
+            sum_dx += f64::from(
+                (i32::from(rgba[idx]) - i32::from(rgba[prev])).abs()
+                    + (i32::from(rgba[idx + 1]) - i32::from(rgba[prev + 1])).abs()
+                    + (i32::from(rgba[idx + 2]) - i32::from(rgba[prev + 2])).abs(),
+            );
+            dx_count += 1;
+        }
+    }
+    dx_count > 0 && (sum_dx / dx_count as f64) < 1.8
 }
 
 /// Bounded in-memory LRU cache for cropped conversation/contact avatars.

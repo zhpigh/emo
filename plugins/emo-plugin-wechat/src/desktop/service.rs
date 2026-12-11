@@ -357,16 +357,18 @@ impl DesktopWeChatService {
             .conversations
             .into_iter()
             .take(max_n)
-            .map(|c| {
-                // TODO(track1-avatar-wire): wire `avatar: c.avatar` once `emo_proto::PluginConversation` adds `avatar: Option<String>`.
-                let _avatar = c.avatar;
-                PluginConversation {
-                    conversation_id: c.conversation_id,
-                    title: c.title,
-                    kind: c.kind,
-                    unread_count: c.unread_count,
-                    last_activity_ms: Some(now),
-                }
+            .map(|c| PluginConversation {
+                conversation_id: c.conversation_id,
+                title: c.title,
+                kind: c.kind,
+                unread_count: c.unread_count,
+                last_activity_ms: Some(now),
+                avatar: c
+                    .avatar
+                    .as_deref()
+                    .and_then(emo_proto::sanitize_avatar_data_uri),
+                owner_name: None,
+                owner_avatar: None,
             })
             .collect();
         Ok(out)
@@ -397,15 +399,15 @@ impl DesktopWeChatService {
                 None => true,
             })
             .take(max_n)
-            .map(|c| {
-                // TODO(track1-avatar-wire): wire `avatar: c.avatar.clone()` once `emo_proto::PluginContact` adds `avatar: Option<String>`.
-                let _avatar = &c.avatar;
-                PluginContact {
-                    contact_id: c.contact_id.clone(),
-                    display_name: c.display_name.clone(),
-                    kind: c.kind,
-                    handle: c.handle.clone(),
-                }
+            .map(|c| PluginContact {
+                contact_id: c.contact_id.clone(),
+                display_name: c.display_name.clone(),
+                kind: c.kind,
+                handle: c.handle.clone(),
+                avatar: c
+                    .avatar
+                    .as_deref()
+                    .and_then(emo_proto::sanitize_avatar_data_uri),
             })
             .collect();
         Ok(out)

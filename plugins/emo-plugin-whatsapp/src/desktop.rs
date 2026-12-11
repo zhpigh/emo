@@ -886,6 +886,9 @@ impl DesktopWhatsAppSession {
                 kind: r.kind,
                 unread_count: r.unread_count,
                 last_activity_ms: None,
+                avatar: None,
+                owner_name: None,
+                owner_avatar: None,
             })
             .collect();
         if let Some(lim) = limit {
@@ -924,6 +927,7 @@ impl DesktopWhatsAppSession {
                     PluginConversationKind::Direct => PluginContactKind::Friend,
                 },
                 handle: None,
+                avatar: None,
             })
             .filter(|c| {
                 q.as_ref().is_none_or(|needle| {

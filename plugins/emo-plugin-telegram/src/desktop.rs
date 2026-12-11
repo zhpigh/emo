@@ -271,6 +271,9 @@ impl DesktopAdapter {
                                 kind: PluginConversationKind::Direct,
                                 unread_count: 0,
                                 last_activity_ms: Some(now_unix_ms()),
+                                avatar: None,
+                                owner_name: None,
+                                owner_avatar: None,
                             });
                         }
                     }

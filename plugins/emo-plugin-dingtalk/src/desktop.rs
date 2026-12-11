@@ -190,7 +190,43 @@ pub fn is_uniform_rgba_patch(rgba: &[u8], dim: usize) -> bool {
     if rms_std < 6.0 {
         return true;
     }
-    non_bg * 100 < count * 4
+    if non_bg * 100 < count * 4 {
+        return true;
+    }
+
+    let mut sum_dy = 0.0f64;
+    let mut dy_count = 0usize;
+    for y in (y0 + 1)..y1 {
+        for x in x0..x1 {
+            let idx = (y * dim + x) * 4;
+            let prev = ((y - 1) * dim + x) * 4;
+            sum_dy += f64::from(
+                (i32::from(rgba[idx]) - i32::from(rgba[prev])).abs()
+                    + (i32::from(rgba[idx + 1]) - i32::from(rgba[prev + 1])).abs()
+                    + (i32::from(rgba[idx + 2]) - i32::from(rgba[prev + 2])).abs(),
+            );
+            dy_count += 1;
+        }
+    }
+    if dy_count > 0 && (sum_dy / dy_count as f64) < 1.8 {
+        return true;
+    }
+
+    let mut sum_dx = 0.0f64;
+    let mut dx_count = 0usize;
+    for y in y0..y1 {
+        for x in (x0 + 1)..x1 {
+            let idx = (y * dim + x) * 4;
+            let prev = (y * dim + (x - 1)) * 4;
+            sum_dx += f64::from(
+                (i32::from(rgba[idx]) - i32::from(rgba[prev])).abs()
+                    + (i32::from(rgba[idx + 1]) - i32::from(rgba[prev + 1])).abs()
+                    + (i32::from(rgba[idx + 2]) - i32::from(rgba[prev + 2])).abs(),
+            );
+            dx_count += 1;
+        }
+    }
+    dx_count > 0 && (sum_dx / dx_count as f64) < 1.8
 }
 
 /// Bounded in-memory LRU cache for cropped DingTalk avatars (max 128 entries, zero disk writes).
@@ -1276,6 +1312,10 @@ pub fn parse_dingtalk_snapshot(snapshot: &DesktopSnapshot) -> ParsedDingTalkWind
                 display_name: clean_title.clone(),
                 kind: PluginContactKind::Friend,
                 handle: None,
+                avatar: row
+                    .avatar
+                    .as_deref()
+                    .and_then(emo_proto::sanitize_avatar_data_uri),
             });
         } else if let Some(ref prev) = row.preview
             && let Some((sender, _)) = prev.split_once(':').or_else(|| prev.split_once('：'))
@@ -1292,6 +1332,7 @@ pub fn parse_dingtalk_snapshot(snapshot: &DesktopSnapshot) -> ParsedDingTalkWind
                     display_name: sender_clean.to_owned(),
                     kind: PluginContactKind::Friend,
                     handle: None,
+                    avatar: None,
                 });
             }
         }
@@ -2052,7 +2093,7 @@ impl DesktopAdapter {
                 self.conversations.lock().await.clear();
                 return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
             };
-            let parsed = parse_dingtalk_snapshot(&snap);
+            let mut parsed = parse_dingtalk_snapshot(&snap);
             if parsed.login_screen_detected {
                 self.conversations.lock().await.clear();
                 return Some("钉钉桌面版尚未登录，请先登录钉钉".to_owned());
@@ -2067,14 +2108,19 @@ impl DesktopAdapter {
                     if let Some(ref p) = c.preview {
                         prevs.insert(c.conversation_id.clone(), p.clone());
                     }
-                    // TODO(track1-avatar-wire): wire `avatar` onto `emo_proto::PluginConversation` once added.
-                    let _avatar = avatars.resolve_or_update(&c.title, c.avatar.clone());
+                    let avatar = avatars
+                        .resolve_or_update(&c.title, c.avatar.clone())
+                        .as_deref()
+                        .and_then(emo_proto::sanitize_avatar_data_uri);
                     convs.push(PluginConversation {
                         conversation_id: c.conversation_id.clone(),
                         title: c.title.clone(),
                         kind: c.kind,
                         unread_count: c.unread_count,
                         last_activity_ms: Some(now),
+                        avatar,
+                        owner_name: None,
+                        owner_avatar: None,
                     });
                 }
                 *self.conversations.lock().await = convs;
@@ -2082,12 +2128,14 @@ impl DesktopAdapter {
 
             if !parsed.contacts.is_empty() {
                 let mut avatars = self.avatar_cache.lock().await;
-                for ct in &parsed.contacts {
-                    // TODO(track1-avatar-wire): wire `avatar` onto `emo_proto::PluginContact` once added.
-                    let _avatar = avatars.resolve_or_update(
-                        &ct.display_name,
-                        parsed.contact_avatars.get(&ct.contact_id).cloned(),
-                    );
+                for ct in &mut parsed.contacts {
+                    ct.avatar = avatars
+                        .resolve_or_update(
+                            &ct.display_name,
+                            parsed.contact_avatars.get(&ct.contact_id).cloned(),
+                        )
+                        .as_deref()
+                        .and_then(emo_proto::sanitize_avatar_data_uri);
                 }
                 *self.contacts.lock().await = parsed.contacts;
             }

@@ -103,8 +103,8 @@ pub fn compute_slack_avatar_crop_rect(
     let eff_scale = scale.clamp(0.8, 4.0);
     let fw = frame_w as f64;
     let fh = frame_h as f64;
-    let avatar_px = (24.0 * eff_scale).clamp(16.0, fw * 0.060);
-    let gap_px = 7.0 * eff_scale;
+    let avatar_px = (20.0 * eff_scale).clamp(16.0, fw * 0.055);
+    let gap_px = 5.5 * eff_scale;
     let min_x_px = fw * 0.042;
 
     let center_y = (norm_y + norm_h * 0.5) * fh;
@@ -194,7 +194,44 @@ pub fn is_uniform_rgba_patch(rgba: &[u8], dim: usize) -> bool {
     if rms_std < 6.0 {
         return true;
     }
-    non_bg * 100 < count * 4
+    if non_bg * 100 < count * 4 {
+        return true;
+    }
+
+    // Reject pure vertical sidebar divider stripes and pure horizontal separator lines.
+    let mut sum_dy = 0.0f64;
+    let mut dy_count = 0usize;
+    for y in (y0 + 1)..y1 {
+        for x in x0..x1 {
+            let idx = (y * dim + x) * 4;
+            let prev = ((y - 1) * dim + x) * 4;
+            sum_dy += f64::from(
+                (i32::from(rgba[idx]) - i32::from(rgba[prev])).abs()
+                    + (i32::from(rgba[idx + 1]) - i32::from(rgba[prev + 1])).abs()
+                    + (i32::from(rgba[idx + 2]) - i32::from(rgba[prev + 2])).abs(),
+            );
+            dy_count += 1;
+        }
+    }
+    if dy_count > 0 && (sum_dy / dy_count as f64) < 1.8 {
+        return true;
+    }
+
+    let mut sum_dx = 0.0f64;
+    let mut dx_count = 0usize;
+    for y in y0..y1 {
+        for x in (x0 + 1)..x1 {
+            let idx = (y * dim + x) * 4;
+            let prev = (y * dim + (x - 1)) * 4;
+            sum_dx += f64::from(
+                (i32::from(rgba[idx]) - i32::from(rgba[prev])).abs()
+                    + (i32::from(rgba[idx + 1]) - i32::from(rgba[prev + 1])).abs()
+                    + (i32::from(rgba[idx + 2]) - i32::from(rgba[prev + 2])).abs(),
+            );
+            dx_count += 1;
+        }
+    }
+    dx_count > 0 && (sum_dx / dx_count as f64) < 1.8
 }
 
 /// Bounded in-memory LRU cache for Slack avatars (max 128 entries, zero disk writes).
@@ -1036,15 +1073,67 @@ pub fn contact_id_for_name(name: &str) -> String {
 fn clean_slack_label(raw: &str) -> String {
     let trimmed = raw
         .trim()
-        .trim_start_matches(['#', '🔒', '•', '·', '▸', '▾', '>', ' '])
+        .trim_start_matches([
+            '#', '＃', '♯', '🔒', '🔐', '+', '＋', '•', '·', '▸', '▾', '▶', '▼', '>', '★', '☆',
+            '○', '●', '◦', ' ',
+        ])
         .trim();
-    trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
+    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Strip standalone Vision-misread lock-icon glyph (e.g. "凸 测试频道" -> "测试频道").
+    if let Some(rest) = collapsed.strip_prefix("凸 ")
+        && !rest.trim().is_empty()
+    {
+        return rest.trim().to_owned();
+    }
+    collapsed
 }
 
-/// Clean a Slack sidebar display name by stripping leading single-letter avatar OCR bleed
-/// (e.g. `"P.Alice"` -> `"Alice"` / `"P.詹平"` -> `"詹平"`) and trailing timestamps.
-fn clean_slack_display_name(raw: &str) -> String {
+fn strip_leading_icon_token(raw: &str) -> String {
+    let cleaned = clean_slack_label(raw);
+    if let Some((head, tail)) = cleaned.split_once(' ') {
+        let h_chars: Vec<char> = head.chars().collect();
+        let t = tail.trim();
+        let is_single_glyph = h_chars.len() == 1;
+        let is_short_ascii_glyph = h_chars.len() == 2
+            && h_chars
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '。' | '+' | '-' | '*'));
+        if !t.is_empty() && (is_single_glyph || is_short_ascii_glyph) {
+            return t.to_owned();
+        }
+    }
+    cleaned
+}
+
+fn strip_slack_self_suffix(raw: &str) -> String {
+    let s = raw.trim();
+    for suffix in [
+        " (you)",
+        " (You)",
+        " (YOU)",
+        " (你)",
+        "（你）",
+        " 你",
+        " you",
+        " You",
+    ] {
+        if let Some(head) = s.strip_suffix(suffix) {
+            let h = head.trim();
+            if !h.is_empty() {
+                return h.to_owned();
+            }
+        }
+    }
+    s.to_owned()
+}
+
+/// Clean a Slack sidebar display name by stripping leading avatar-letter OCR bleed
+/// (e.g. `"P.Alice"` -> `"Alice"` / `"P.詹平"` -> `"詹平"` / `"Pe 詹平 你"` -> `"詹平"`),
+/// self-DM suffixes (`" 你"` / `" (you)"`), and trailing timestamps.
+/// Returns `(cleaned_name, had_avatar_bleed)`.
+fn clean_slack_display_name_with_meta(raw: &str) -> (String, bool) {
     let mut s = clean_slack_label(raw);
+    let mut had_avatar_bleed = false;
     let chars: Vec<char> = s.chars().collect();
     if chars.len() >= 3
         && chars[0].is_ascii_alphanumeric()
@@ -1052,21 +1141,36 @@ fn clean_slack_display_name(raw: &str) -> String {
         && !chars[2].is_ascii_alphanumeric()
     {
         s = chars[2..].iter().collect::<String>().trim().to_owned();
+        had_avatar_bleed = true;
+    } else if let Some((head, tail)) = s.split_once(' ') {
+        // Vision frequently merges 1-2 ASCII letters drawn inside a Slack default letter-avatar
+        // with a following CJK name (e.g. "Pe 詹平 你"). Only strip before non-ASCII text so
+        // real English names like "Al Smith" are never altered.
+        let h_chars: Vec<char> = head.chars().collect();
+        let t = tail.trim();
+        if (1..=2).contains(&h_chars.len())
+            && h_chars.iter().all(char::is_ascii_alphanumeric)
+            && t.chars().next().is_some_and(|c| !c.is_ascii())
+        {
+            s = t.to_owned();
+            had_avatar_bleed = true;
+        }
     }
+    s = strip_slack_self_suffix(&s);
     if let Some((head, tail)) = s.rsplit_once(' ') {
         let h = head.trim();
         let t = tail.trim();
         if !h.is_empty() && looks_like_slack_time(t) {
-            return h.to_owned();
+            return (strip_slack_self_suffix(h), had_avatar_bleed);
         }
         if let Some((h2, mid)) = h.rsplit_once(' ') {
             let combined = format!("{} {}", mid.trim(), t);
             if !h2.trim().is_empty() && looks_like_slack_time(&combined) {
-                return h2.trim().to_owned();
+                return (strip_slack_self_suffix(h2.trim()), had_avatar_bleed);
             }
         }
     }
-    s
+    (s, had_avatar_bleed)
 }
 
 fn looks_like_slack_time(raw: &str) -> bool {
@@ -1098,70 +1202,97 @@ enum SidebarSection {
 }
 
 fn classify_section_header(raw: &str) -> Option<SidebarSection> {
-    let lower = clean_slack_label(raw).to_ascii_lowercase();
-    match lower.as_str() {
-        "starred" | "星标" | "已加星标" => Some(SidebarSection::Starred),
-        "channels" | "频道" | "all channels" => Some(SidebarSection::Channels),
-        "direct messages" | "私信" | "直接消息" | "dms" => {
-            Some(SidebarSection::DirectMessages)
+    for candidate in [clean_slack_label(raw), strip_leading_icon_token(raw)] {
+        let lower = candidate.to_ascii_lowercase();
+        let matched = match lower.as_str() {
+            "starred" | "星标" | "已加星标" => Some(SidebarSection::Starred),
+            "channels" | "频道" | "all channels" => Some(SidebarSection::Channels),
+            "direct messages" | "私信" | "直接消息" | "dms" => {
+                Some(SidebarSection::DirectMessages)
+            }
+            "apps" | "应用" => Some(SidebarSection::Apps),
+            _ => None,
+        };
+        if matched.is_some() {
+            return matched;
         }
-        "apps" | "应用" => Some(SidebarSection::Apps),
-        _ => None,
     }
+    None
 }
 
 fn is_slack_sidebar_chrome(raw: &str) -> bool {
-    let lower = clean_slack_label(raw).to_ascii_lowercase();
-    if lower.is_empty() || lower.chars().count() <= 1 {
+    let base = clean_slack_label(raw).to_ascii_lowercase();
+    if base.is_empty() || base.chars().count() <= 1 {
         return true;
     }
-    matches!(
-        lower.as_str(),
-        "home"
-            | "dms"
-            | "activity"
-            | "later"
-            | "more"
-            | "threads"
-            | "huddles"
-            | "drafts & sent"
-            | "drafts"
-            | "sent"
-            | "canvases"
-            | "files"
-            | "directories"
-            | "unreads"
-            | "all unreads"
-            | "external connections"
-            | "slack connect"
-            | "add channels"
-            | "add coworkers"
-            | "add teammates"
-            | "add apps"
-            | "invite people"
-            | "create"
-            | "browse slack"
-            | "mentions & reactions"
-            | "主页"
-            | "动态"
-            | "稍后"
-            | "更多"
-            | "消息串"
-            | "抱团"
-            | "草稿和已发送"
-            | "画布"
-            | "文件"
-            | "目录"
-            | "未读"
-            | "添加频道"
-            | "添加同事"
-            | "添加应用"
-            | "邀请人员"
-            | "升级"
-            | "pro"
-    ) || lower.starts_with("add ")
-        || lower.starts_with("invite ")
-        || lower.starts_with("添加")
+    // Reject tiny 2-char OCR glyph artifacts containing a digit (e.g. "2e" from sidebar chevron/badge).
+    if base.len() <= 2 && base.is_ascii() && base.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    for lower in [base, strip_leading_icon_token(raw).to_ascii_lowercase()] {
+        let is_chrome = matches!(
+            lower.as_str(),
+            "home"
+                | "dms"
+                | "activity"
+                | "later"
+                | "more"
+                | "threads"
+                | "huddles"
+                | "drafts & sent"
+                | "drafts"
+                | "sent"
+                | "canvases"
+                | "files"
+                | "directories"
+                | "unreads"
+                | "all unreads"
+                | "external connections"
+                | "slack connect"
+                | "add channels"
+                | "add coworkers"
+                | "add teammates"
+                | "add apps"
+                | "browse apps"
+                | "invite people"
+                | "create"
+                | "browse slack"
+                | "mentions & reactions"
+                | "drag and drop important stuff here"
+                | "get started"
+                | "主页"
+                | "动态"
+                | "稍后"
+                | "更多"
+                | "消息串"
+                | "抱团"
+                | "草稿和已发送"
+                | "草稿"
+                | "画布"
+                | "文件"
+                | "目录"
+                | "未读"
+                | "添加频道"
+                | "添加同事"
+                | "添加应用"
+                | "关联应用"
+                | "邀请人员"
+                | "将重要的内容拖放到此处"
+                | "升级"
+                | "pro"
+        ) || lower.starts_with("add ")
+            || lower.starts_with("invite ")
+            || lower.starts_with("添加")
+            || lower.starts_with("邀请")
+            || lower.starts_with("关联应用")
+            || (lower.starts_with("剩余") && lower.ends_with("任务"))
+            || lower.contains("tasks remaining")
+            || lower.contains("tasks left");
+        if is_chrome {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_slack_pane_chrome(raw: &str) -> bool {
@@ -1287,31 +1418,39 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
         if raw.chars().all(|c| c.is_ascii_digit() || c == '+') {
             continue;
         }
-        let starts_hash = raw.starts_with('#');
-        let label = clean_slack_display_name(raw);
+        let starts_channel_glyph = raw.starts_with('#')
+            || raw.starts_with('＃')
+            || raw.starts_with('♯')
+            || raw.starts_with('🔒')
+            || raw.starts_with('🔐')
+            || raw.starts_with("凸 ");
+        let (label, had_avatar_bleed) = clean_slack_display_name_with_meta(raw);
         if label.is_empty() {
             continue;
         }
-        // Determine whether this row is a channel or direct message
-        let kind = match section {
-            SidebarSection::Channels => PluginConversationKind::Channel,
-            SidebarSection::DirectMessages => PluginConversationKind::Direct,
-            SidebarSection::Apps => continue,
+        // Determine whether this row is a channel, direct message, or app/bot
+        let (kind, is_human_dm) = match section {
+            SidebarSection::Channels => (PluginConversationKind::Channel, false),
+            SidebarSection::DirectMessages => (PluginConversationKind::Direct, true),
+            SidebarSection::Apps => (PluginConversationKind::Direct, false),
             SidebarSection::Starred | SidebarSection::TopNav => {
-                if starts_hash {
-                    PluginConversationKind::Channel
+                if starts_channel_glyph {
+                    (PluginConversationKind::Channel, false)
                 } else if b.x >= 0.075 && b.y >= 0.34 {
                     // Avatar-indented DM rows in Slack sidebar
-                    PluginConversationKind::Direct
+                    (PluginConversationKind::Direct, true)
                 } else if b.y >= 0.34 {
-                    PluginConversationKind::Channel
+                    (PluginConversationKind::Channel, false)
                 } else {
                     continue;
                 }
             }
         };
 
-        let row_avatar = if starts_hash && kind == PluginConversationKind::Channel {
+        // Slack channels only have `#` or lock icons (never photo avatars); and if Vision merged
+        // a default letter-avatar glyph into the text box (`had_avatar_bleed`), `b.x` is shifted
+        // left into the avatar so the crop to the left of `b.x` hits the workspace rail.
+        let row_avatar = if kind == PluginConversationKind::Channel || had_avatar_bleed {
             None
         } else {
             sanitize_avatar_data_uri(b.avatar.clone())
@@ -1326,25 +1465,34 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
                 row_h: b.h,
                 avatar: row_avatar.clone(),
             });
-            // TODO(track1-avatar-wire): attach `row_avatar` onto `emo_proto::PluginConversation` once added.
+            let clean_avatar = row_avatar
+                .as_deref()
+                .and_then(emo_proto::sanitize_avatar_data_uri);
             conversations.push(PluginConversation {
                 conversation_id: conv_id,
                 title: label.clone(),
                 kind,
                 unread_count: 0,
                 last_activity_ms: Some(now),
+                avatar: clean_avatar,
+                owner_name: None,
+                owner_avatar: None,
             });
         }
-        if kind == PluginConversationKind::Direct {
+        if is_human_dm {
             let cid = contact_id_for_name(&label);
-            if let Some(av) = row_avatar {
-                contact_avatars.insert(cid.clone(), av);
+            let clean_ct_avatar = row_avatar
+                .as_deref()
+                .and_then(emo_proto::sanitize_avatar_data_uri);
+            if let Some(ref av) = clean_ct_avatar {
+                contact_avatars.insert(cid.clone(), av.clone());
             }
             contacts_map.entry(cid.clone()).or_insert(PluginContact {
                 contact_id: cid,
                 display_name: label,
                 kind: PluginContactKind::Friend,
                 handle: None,
+                avatar: clean_ct_avatar,
             });
         }
     }
@@ -1385,6 +1533,9 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
                     kind: PluginConversationKind::Channel,
                     unread_count: 0,
                     last_activity_ms: Some(now),
+                    avatar: None,
+                    owner_name: None,
+                    owner_avatar: None,
                 },
             );
         }
@@ -1442,6 +1593,7 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
                     display_name: sender_name.clone(),
                     kind: PluginContactKind::Friend,
                     handle: None,
+                    avatar: None,
                 });
                 current_sender = Some(sender_name);
                 continue;
@@ -2190,7 +2342,7 @@ impl DesktopAdapter {
                 self.conversations.lock().await.clear();
                 return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
             };
-            let parsed = parse_slack_snapshot(&snap);
+            let mut parsed = parse_slack_snapshot(&snap);
             if parsed.login_screen_detected {
                 self.conversations.lock().await.clear();
                 return Some("Slack 桌面版尚未登录，请先登录 Slack".to_owned());
@@ -2200,21 +2352,29 @@ impl DesktopAdapter {
             if !parsed.sidebar_rows.is_empty() {
                 let mut avatars = self.avatar_cache.lock().await;
                 for row in &parsed.sidebar_rows {
-                    // TODO(track1-avatar-wire): attach resolved avatar onto `emo_proto::PluginConversation` once added.
-                    let _avatar = avatars.resolve_or_update(&row.title, row.avatar.clone());
+                    let _ = avatars.resolve_or_update(&row.title, row.avatar.clone());
                 }
             }
             if !parsed.conversations.is_empty() {
+                let mut avatars = self.avatar_cache.lock().await;
+                for conv in &mut parsed.conversations {
+                    conv.avatar = avatars
+                        .resolve_or_update(&conv.title, conv.avatar.clone())
+                        .as_deref()
+                        .and_then(emo_proto::sanitize_avatar_data_uri);
+                }
                 *self.conversations.lock().await = parsed.conversations;
             }
             if !parsed.contacts.is_empty() {
                 let mut avatars = self.avatar_cache.lock().await;
-                for ct in &parsed.contacts {
-                    // TODO(track1-avatar-wire): attach resolved avatar onto `emo_proto::PluginContact` once added.
-                    let _avatar = avatars.resolve_or_update(
-                        &ct.display_name,
-                        parsed.contact_avatars.get(&ct.contact_id).cloned(),
-                    );
+                for ct in &mut parsed.contacts {
+                    ct.avatar = avatars
+                        .resolve_or_update(
+                            &ct.display_name,
+                            parsed.contact_avatars.get(&ct.contact_id).cloned(),
+                        )
+                        .as_deref()
+                        .and_then(emo_proto::sanitize_avatar_data_uri);
                 }
                 *self.contacts.lock().await = parsed.contacts;
             }
@@ -2897,7 +3057,7 @@ mod tests {
 
     #[test]
     fn validates_slack_avatar_data_uri_bounds_uniform_and_lru_cache() {
-        let valid_uri = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/SLACK".to_owned();
+        let valid_uri = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2w==".to_owned();
         assert!(validate_avatar_data_uri(&valid_uri));
         assert!(!validate_avatar_data_uri(""));
         assert!(!validate_avatar_data_uri(
@@ -2912,20 +3072,31 @@ mod tests {
         );
         assert!(!validate_avatar_data_uri(&oversized));
 
-        // Bounds clamping + Retina scale (24pt DM avatar at 2x = 48px)
+        // Bounds clamping + Retina scale (20pt DM avatar at 2x = 40px)
         let rect = compute_slack_avatar_crop_rect(2880, 1800, 2.0, 0.085, 0.750, 0.018)
             .expect("normal Slack DM row should produce valid crop rect");
-        assert!((48..=49).contains(&rect.width));
-        assert!((48..=49).contains(&rect.height));
+        assert!((40..=41).contains(&rect.width));
+        assert!((40..=41).contains(&rect.height));
         assert!(rect.x + rect.width <= 2880);
         assert!(rect.y + rect.height <= 1800);
         assert!(compute_slack_avatar_crop_rect(2880, 1800, 2.0, 0.01, 0.75, 0.018).is_none());
         assert!(compute_slack_avatar_crop_rect(2880, 1800, 2.0, 0.085, 0.998, 0.018).is_none());
 
-        // Uniform/blank rejection vs textured avatar acceptance
+        // Uniform/blank & vertical divider stripe rejection vs textured avatar acceptance
         let dim = AVATAR_OUTPUT_DIM;
         let blank = vec![54u8; dim * dim * 4];
         assert!(is_uniform_rgba_patch(&blank, dim));
+        let mut vertical_stripe = vec![26u8; dim * dim * 4];
+        for y in 0..dim {
+            for x in 0..20 {
+                let idx = (y * dim + x) * 4;
+                vertical_stripe[idx] = 68;
+                vertical_stripe[idx + 1] = 28;
+                vertical_stripe[idx + 2] = 74;
+                vertical_stripe[idx + 3] = 255;
+            }
+        }
+        assert!(is_uniform_rgba_patch(&vertical_stripe, dim));
         let mut dm_avatar = vec![54u8; dim * dim * 4];
         for y in 14..50 {
             for x in 14..50 {
@@ -2948,11 +3119,30 @@ mod tests {
         assert_eq!(cache.peek("Member 0"), None);
         assert!(cache.peek("Member 149").is_some());
 
-        // Parser propagates DM avatar, strips avatar OCR bleed & timestamps, skips `#` channel crop
+        // Parser propagates DM avatar, strips avatar OCR bleed & timestamps, skips channel crops,
+        // and filters Chinese/English sidebar section headers & UI action buttons cleanly.
         let snap = DesktopSnapshot {
             width: 2880,
             height: 1800,
             boxes: vec![
+                OcrBox {
+                    text: "t 已加星标".into(),
+                    x: 0.058,
+                    y: 0.24,
+                    w: 0.07,
+                    h: 0.018,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+                OcrBox {
+                    text: "将重要的内容拖放到此处".into(),
+                    x: 0.062,
+                    y: 0.28,
+                    w: 0.12,
+                    h: 0.018,
+                    confidence: 0.99,
+                    avatar: None,
+                },
                 OcrBox {
                     text: "Channels".into(),
                     x: 0.059,
@@ -2963,7 +3153,7 @@ mod tests {
                     avatar: None,
                 },
                 OcrBox {
-                    text: "# general".into(),
+                    text: "＃ general".into(),
                     x: 0.065,
                     y: 0.42,
                     w: 0.07,
@@ -2972,36 +3162,122 @@ mod tests {
                     avatar: Some(valid_uri.clone()),
                 },
                 OcrBox {
-                    text: "Direct messages".into(),
-                    x: 0.058,
-                    y: 0.68,
-                    w: 0.09,
+                    text: "凸 测试频道".into(),
+                    x: 0.065,
+                    y: 0.46,
+                    w: 0.07,
                     h: 0.020,
                     confidence: 0.99,
-                    avatar: None,
+                    avatar: Some(valid_uri.clone()),
                 },
                 OcrBox {
-                    text: "P.詹平 10:15 AM".into(),
-                    x: 0.085,
-                    y: 0.75,
+                    text: "+ 添加频道".into(),
+                    x: 0.062,
+                    y: 0.50,
                     w: 0.07,
                     h: 0.018,
                     confidence: 0.99,
                     avatar: Some(valid_uri.clone()),
                 },
+                OcrBox {
+                    text: "D 私信".into(),
+                    x: 0.058,
+                    y: 0.68,
+                    w: 0.06,
+                    h: 0.020,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+                OcrBox {
+                    text: "starcks 10:15 AM".into(),
+                    x: 0.085,
+                    y: 0.73,
+                    w: 0.07,
+                    h: 0.018,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+                OcrBox {
+                    text: "Pe 詹平 你".into(),
+                    x: 0.072,
+                    y: 0.77,
+                    w: 0.07,
+                    h: 0.018,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+                OcrBox {
+                    text: "+ 邀请人员".into(),
+                    x: 0.062,
+                    y: 0.81,
+                    w: 0.07,
+                    h: 0.018,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+                OcrBox {
+                    text: "8 应用".into(),
+                    x: 0.058,
+                    y: 0.85,
+                    w: 0.06,
+                    h: 0.018,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+                OcrBox {
+                    text: "Slack".into(),
+                    x: 0.085,
+                    y: 0.89,
+                    w: 0.05,
+                    h: 0.018,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+                OcrBox {
+                    text: "+ 关联应用".into(),
+                    x: 0.062,
+                    y: 0.93,
+                    w: 0.07,
+                    h: 0.018,
+                    confidence: 0.99,
+                    avatar: Some(valid_uri.clone()),
+                },
+                // Active right-pane DM header must dedupe cleanly against sidebar "Pe 詹平 你"
+                OcrBox {
+                    text: "詹平".into(),
+                    x: 0.229,
+                    y: 0.063,
+                    w: 0.05,
+                    h: 0.024,
+                    confidence: 0.99,
+                    avatar: None,
+                },
             ],
             ..DesktopSnapshot::default()
         };
         let parsed = parse_slack_snapshot(&snap);
-        assert_eq!(parsed.sidebar_rows.len(), 2);
+        assert_eq!(parsed.sidebar_rows.len(), 5);
+        assert_eq!(parsed.conversations.len(), 5);
         assert_eq!(parsed.sidebar_rows[0].title, "general");
         assert_eq!(parsed.sidebar_rows[0].avatar, None);
-        assert_eq!(parsed.sidebar_rows[1].title, "詹平");
+        assert_eq!(parsed.sidebar_rows[1].title, "测试频道");
+        assert_eq!(parsed.sidebar_rows[1].avatar, None);
+        assert_eq!(parsed.sidebar_rows[2].title, "starcks");
         assert_eq!(
-            parsed.sidebar_rows[1].avatar.as_deref(),
+            parsed.sidebar_rows[2].avatar.as_deref(),
             Some(valid_uri.as_str())
         );
-        let cid = contact_id_for_name("詹平");
+        assert_eq!(parsed.sidebar_rows[3].title, "詹平");
+        // Avatar-bleed row suppresses shifted rail crop rather than attaching garbage.
+        assert_eq!(parsed.sidebar_rows[3].avatar, None);
+        assert_eq!(parsed.sidebar_rows[4].title, "Slack");
+        assert_eq!(
+            parsed.sidebar_rows[4].avatar.as_deref(),
+            Some(valid_uri.as_str())
+        );
+        // Only human DMs populate contacts (not channels or apps).
+        assert_eq!(parsed.contacts.len(), 2);
+        let cid = contact_id_for_name("starcks");
         assert_eq!(
             parsed.contact_avatars.get(&cid).map(String::as_str),
             Some(valid_uri.as_str())

@@ -293,6 +293,37 @@ static BOOL emo_slack_avatar_patch_is_uniform(const uint8_t *rgba, size_t dim) {
     if (rms_std < 6.0) return YES;
 
     if (non_bg * 100 < count * 4) return YES;
+
+    // Reject pure vertical sidebar divider stripes (every row identical top-to-bottom)
+    // and pure horizontal separator lines (every column identical left-to-right).
+    double sum_dy = 0.0;
+    size_t dy_count = 0;
+    for (size_t y = y0 + 1; y < y1; y++) {
+        for (size_t x = x0; x < x1; x++) {
+            size_t idx = (y * dim + x) * 4;
+            size_t prev = ((y - 1) * dim + x) * 4;
+            sum_dy += (double)(abs((int)rgba[idx] - (int)rgba[prev])
+                + abs((int)rgba[idx + 1] - (int)rgba[prev + 1])
+                + abs((int)rgba[idx + 2] - (int)rgba[prev + 2]));
+            dy_count++;
+        }
+    }
+    if (dy_count > 0 && (sum_dy / (double)dy_count) < 1.8) return YES;
+
+    double sum_dx = 0.0;
+    size_t dx_count = 0;
+    for (size_t y = y0; y < y1; y++) {
+        for (size_t x = x0 + 1; x < x1; x++) {
+            size_t idx = (y * dim + x) * 4;
+            size_t prev = (y * dim + (x - 1)) * 4;
+            sum_dx += (double)(abs((int)rgba[idx] - (int)rgba[prev])
+                + abs((int)rgba[idx + 1] - (int)rgba[prev + 1])
+                + abs((int)rgba[idx + 2] - (int)rgba[prev + 2]));
+            dx_count++;
+        }
+    }
+    if (dx_count > 0 && (sum_dx / (double)dx_count) < 1.8) return YES;
+
     return NO;
 }
 
@@ -457,8 +488,8 @@ int32_t emo_slack_capture_and_ocr(
         }
 
         double scale = emo_slack_window_scale_factor(window_id, full_w);
-        double avatar_px = fmax(16.0, fmin(24.0 * scale, (double)full_w * 0.060));
-        double avatar_gap_px = 7.0 * scale;
+        double avatar_px = fmax(16.0, fmin(20.0 * scale, (double)full_w * 0.055));
+        double avatar_gap_px = 5.5 * scale;
         double min_avatar_x_px = (double)full_w * 0.042;
         int avatar_crops = 0;
 
