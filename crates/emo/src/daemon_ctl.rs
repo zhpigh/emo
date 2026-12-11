@@ -6,25 +6,127 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use emo_daemon::{EmoHome, IpcClient};
+use emo_daemon::{DaemonError, EmoHome, IpcClient, current_exe_sha256};
 use emo_proto::{Actor, IpcCommand};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::scripting::ScriptError;
 
 pub const LAUNCH_AGENT_LABEL: &str = "io.emo.daemon";
 
+/// Partial view of daemon `Status` JSON with `#[serde(default)]` so older daemons
+/// that predate `exe_sha256` deserialize cleanly without failing.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct DaemonStatusProbe {
+    #[serde(default)]
+    pid: Option<u32>,
+    #[serde(default)]
+    exe_sha256: Option<String>,
+}
+
+fn is_stale_ipc_probe_error(err: &DaemonError) -> bool {
+    match err {
+        DaemonError::Ipc { code, message } => {
+            code == "invalid_request"
+                || code == "unsupported_protocol_version"
+                || message.contains("malformed IPC request JSON")
+        }
+        _ => false,
+    }
+}
+
+fn is_running_daemon_stale(
+    probe: &DaemonStatusProbe,
+    current_sha256: Option<&str>,
+    responder_probe: Option<&Result<Value, DaemonError>>,
+) -> bool {
+    if let Some(expected_sha) = current_sha256
+        && probe.exe_sha256.as_deref() != Some(expected_sha)
+    {
+        return true;
+    }
+    if let Some(Err(err)) = responder_probe
+        && is_stale_ipc_probe_error(err)
+    {
+        return true;
+    }
+    false
+}
+
+async fn stop_stale_daemon(home: &EmoHome, known_pid: Option<u32>, timeout_ms: u64) {
+    let stop_timeout = timeout_ms.clamp(1_000, 8_000);
+    if daemon_stop(home, stop_timeout).await.is_ok() {
+        return;
+    }
+    let target_pid = known_pid.or_else(|| read_pid_file(&home.pid_path()));
+    if let Some(pid) = target_pid
+        && is_process_alive(pid)
+    {
+        send_sigterm(pid);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && is_process_alive(pid) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    if target_pid.is_none_or(|pid| !is_process_alive(pid)) {
+        let _ = fs::remove_file(home.socket_path());
+        let _ = fs::remove_file(home.pid_path());
+        let _ = fs::remove_file(home.meta_path());
+    }
+}
+
 pub async fn daemon_start(home: &EmoHome, timeout_ms: u64) -> Result<Value, ScriptError> {
     home.ensure_private_dirs()
         .map_err(ScriptError::from_daemon)?;
 
     let client = IpcClient::new(home.clone(), Actor::human());
-    if let Ok(mut status) = client.call(IpcCommand::DaemonStatus).await {
-        if let Some(obj) = status.as_object_mut() {
-            obj.insert("started".into(), json!(false));
-            obj.insert("already_running".into(), json!(true));
+    let current_sha = current_exe_sha256();
+    let mut upgraded = false;
+    let mut replaced_pid: Option<u32> = None;
+
+    match client.call(IpcCommand::DaemonStatus).await {
+        Ok(mut status) => {
+            let probe: DaemonStatusProbe =
+                serde_json::from_value(status.clone()).unwrap_or_default();
+            let sha_stale = is_running_daemon_stale(&probe, current_sha.as_deref(), None);
+            let responder_probe = if sha_stale {
+                None
+            } else {
+                Some(
+                    client
+                        .call(IpcCommand::ResponderList { channel: None })
+                        .await,
+                )
+            };
+            let stale =
+                is_running_daemon_stale(&probe, current_sha.as_deref(), responder_probe.as_ref());
+            if !stale {
+                if let Some(obj) = status.as_object_mut() {
+                    obj.insert("started".into(), json!(false));
+                    obj.insert("already_running".into(), json!(true));
+                    obj.insert("upgraded".into(), json!(false));
+                }
+                return Ok(status);
+            }
+            replaced_pid = probe.pid.or_else(|| read_pid_file(&home.pid_path()));
+            tracing::info!(
+                replaced_pid = ?replaced_pid,
+                "detected stale emo-daemon binary or IPC schema; restarting with current executable"
+            );
+            stop_stale_daemon(home, replaced_pid, timeout_ms).await;
+            upgraded = true;
         }
-        return Ok(status);
+        Err(ref err) if is_stale_ipc_probe_error(err) => {
+            replaced_pid = read_pid_file(&home.pid_path());
+            tracing::info!(
+                replaced_pid = ?replaced_pid,
+                "detected incompatible emo-daemon IPC response; restarting with current executable"
+            );
+            stop_stale_daemon(home, replaced_pid, timeout_ms).await;
+            upgraded = true;
+        }
+        Err(_) => {}
     }
 
     let current_exe = std::env::current_exe().map_err(|e| {
@@ -76,6 +178,10 @@ pub async fn daemon_start(home: &EmoHome, timeout_ms: u64) -> Result<Value, Scri
             if let Some(obj) = status.as_object_mut() {
                 obj.insert("started".into(), json!(true));
                 obj.insert("already_running".into(), json!(false));
+                obj.insert("upgraded".into(), json!(upgraded));
+                if let Some(old_pid) = replaced_pid {
+                    obj.insert("replaced_pid".into(), json!(old_pid));
+                }
             }
             return Ok(status);
         }
@@ -452,5 +558,43 @@ mod tests {
         let un = service_uninstall(Some(fake_home.clone()), false).unwrap();
         assert_eq!(un["status"], json!("removed"));
         assert!(!plist_path.exists());
+    }
+
+    #[test]
+    fn stale_daemon_detection_handles_old_status_sha_mismatch_and_malformed_ipc() {
+        // Older daemon JSON without `exe_sha256` must deserialize cleanly and be flagged stale.
+        let legacy_status = json!({ "running": true, "pid": 4242, "version": "0.2.0" });
+        let probe: DaemonStatusProbe = serde_json::from_value(legacy_status).unwrap();
+        assert_eq!(probe.pid, Some(4242));
+        assert_eq!(probe.exe_sha256, None);
+        assert!(is_running_daemon_stale(&probe, Some("abc123"), None));
+
+        // Matching SHA-256 + healthy ResponderList probe -> fresh (not stale).
+        let fresh_status = json!({ "running": true, "pid": 4243, "exe_sha256": "abc123" });
+        let fresh_probe: DaemonStatusProbe = serde_json::from_value(fresh_status).unwrap();
+        let ok_probe: Result<Value, DaemonError> = Ok(json!({ "rules": [] }));
+        assert!(!is_running_daemon_stale(
+            &fresh_probe,
+            Some("abc123"),
+            Some(&ok_probe)
+        ));
+
+        // Mismatched SHA-256 -> stale.
+        assert!(is_running_daemon_stale(
+            &fresh_probe,
+            Some("def456"),
+            Some(&ok_probe)
+        ));
+
+        // Matching SHA-256 but ResponderList failed with malformed IPC request JSON -> stale.
+        let malformed_err: Result<Value, DaemonError> = Err(DaemonError::Ipc {
+            code: "invalid_request".into(),
+            message: "malformed IPC request JSON".into(),
+        });
+        assert!(is_running_daemon_stale(
+            &fresh_probe,
+            Some("abc123"),
+            Some(&malformed_err)
+        ));
     }
 }

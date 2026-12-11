@@ -373,7 +373,61 @@ fi
 printf '    AppIcon.icns: %s bytes\n' "${ICON_BYTES}"
 printf '    Bundle disk:  %s KiB\n' "${BUNDLE_KB}"
 
+stop_pid_gracefully() {
+  local pid="$1"
+  [ -n "${pid}" ] || return 0
+  kill -0 "${pid}" 2>/dev/null || return 0
+  kill -TERM "${pid}" 2>/dev/null || true
+  local tries=0
+  while [ "${tries}" -lt 30 ]; do
+    kill -0 "${pid}" 2>/dev/null || return 0
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  kill -KILL "${pid}" 2>/dev/null || true
+}
+
+stop_running_emo_instances() {
+  local target_home="${EMO_HOME:-${HOME}/.emo}"
+  printf '==> Stopping running emo.app / Emo.app / stale emo daemon before install\n'
+
+  # 1. Stop any running emo-desktop / emo.app / Emo.app GUI processes cleanly.
+  local pid=""
+  for pid in $(ps -axo pid=,command= | awk -v self="$$" '
+    $1 == self || /awk/ { next }
+    /\/(emo|Emo)\.app\/Contents\/MacOS\/(emo-desktop|emo)([[:space:]]|$)/ { print $1; next }
+    /(^|\/)emo-desktop([[:space:]]|$)/ { print $1; next }
+  '); do
+    stop_pid_gracefully "${pid}"
+  done
+
+  # 2. Cleanly stop any running emo daemon for target_home (prevent zombie old daemons).
+  if [ -n "${BUNDLED_EMO_PATH}" ] && [ -x "${BUNDLED_EMO_PATH}" ]; then
+    EMO_HOME="${target_home}" "${BUNDLED_EMO_PATH}" daemon stop >/dev/null 2>&1 || true
+  elif [ -x "${target_home}/bin/emo" ]; then
+    EMO_HOME="${target_home}" "${target_home}/bin/emo" daemon stop >/dev/null 2>&1 || true
+  fi
+
+  local pid_file="${target_home}/run/daemon.pid"
+  if [ -f "${pid_file}" ]; then
+    local dpid=""
+    dpid="$(tr -d '[:space:]' < "${pid_file}" 2>/dev/null || true)"
+    if [ -n "${dpid}" ]; then
+      stop_pid_gracefully "${dpid}"
+    fi
+  fi
+
+  # 3. Catch any remaining daemon process bound to target_home.
+  for pid in $(ps -axo pid=,command= | awk -v self="$$" -v home="${target_home}" '
+    $1 == self || /awk/ { next }
+    $0 ~ /(^|\/)emo([[:space:]]|$)/ && $0 ~ /[[:space:]]daemon([[:space:]]|$)/ && (index($0, home) > 0 || index($0, "/.emo/bin/emo") > 0) { print $1 }
+  '); do
+    stop_pid_gracefully "${pid}"
+  done
+}
+
 if [ "${DO_INSTALL}" -eq 1 ]; then
+  stop_running_emo_instances
   mkdir -p "${INSTALL_DIR}"
   INSTALL_TARGET="${INSTALL_DIR}/${APP_NAME}"
   LEGACY_TARGET="${INSTALL_DIR}/Emo.app"

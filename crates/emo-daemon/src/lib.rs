@@ -23,7 +23,7 @@ pub use pairing::{
     ConsumedPairingSession, DEFAULT_PAIRING_ENDPOINT, DEFAULT_PAIRING_TTL_MS, PairingManager,
     PairingSessionOffer, compute_key_fingerprint, decode_base64url_nopad, encode_base64url_nopad,
 };
-pub use paths::EmoHome;
+pub use paths::{DaemonMeta, EmoHome, compute_file_sha256, current_exe_sha256};
 pub use plugin_host::{PluginAuthResponse, PluginHost};
 pub use plugin_mgmt::{
     disable_plugin, enable_plugin, install_plugin, list_installed_plugins, load_plugin_dir,

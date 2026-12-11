@@ -2,12 +2,15 @@
 //! stdout URL parsing, and RAII child process cleanup.
 
 use std::ffi::OsStr;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+
+use fs2::FileExt;
 
 use crate::security::{AllowedOrigin, parse_loopback_origin};
 
@@ -103,8 +106,59 @@ fn user_home_dir() -> Option<PathBuf> {
     }
 }
 
-/// Ensure the resident `emo daemon` is running (respecting inherited `EMO_HOME`).
-/// `emo daemon start` is idempotent and returns immediately when already running.
+/// Resolve `$EMO_HOME` (defaulting to `~/.emo`) for desktop lock & daemon coordination.
+pub fn resolve_emo_home() -> PathBuf {
+    if let Some(env_home) = std::env::var_os("EMO_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(env_home);
+    }
+    user_home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".emo")
+}
+
+/// Non-blocking single-instance file lock (`$EMO_HOME/run/desktop.lock`) held for the
+/// lifetime of a running `emo-desktop` window so double-clicking `emo.app` never spawns
+/// duplicate windows.
+#[derive(Debug)]
+pub struct DesktopInstanceLock {
+    _file: File,
+}
+
+impl DesktopInstanceLock {
+    /// Attempt to acquire an exclusive non-blocking lock at `<emo_home>/run/desktop.lock`.
+    /// Returns `Ok(Some(lock))` if acquired, `Ok(None)` if another instance already holds it.
+    pub fn try_acquire(emo_home: &Path) -> Result<Option<Self>, String> {
+        let run_dir = emo_home.join("run");
+        fs::create_dir_all(&run_dir)
+            .map_err(|e| format!("failed to create `{}`: {e}", run_dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&run_dir, fs::Permissions::from_mode(0o700));
+        }
+
+        let lock_path = run_dir.join("desktop.lock");
+        let file = File::options()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| format!("failed to open `{}`: {e}", lock_path.display()))?;
+
+        match file.try_lock_exclusive() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+/// Ensure the resident `emo daemon` is running and matches the resolved `emo` binary
+/// (respecting inherited `EMO_HOME`).
+/// `emo daemon start` automatically stops and upgrades any stale daemon whose `exe_sha256`
+/// is missing/mismatched or whose IPC schema is outdated; as a defense-in-depth fallback
+/// against older `emo` binaries, if `already_running` is returned without `exe_sha256`,
+/// we explicitly stop and restart once.
 pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
     let output = Command::new(emo_bin)
         .args(["daemon", "start"])
@@ -120,6 +174,42 @@ pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
         })?;
 
     if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Defense in depth: if an older daemon replied without `exe_sha256`, force a clean restart.
+        if stdout.contains("\"already_running\":true") && !stdout.contains("\"exe_sha256\"") {
+            let _ = Command::new(emo_bin)
+                .args(["daemon", "stop"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let retry = Command::new(emo_bin)
+                .args(["daemon", "start"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "failed to restart `{}` daemon start: {e}",
+                        emo_bin.display()
+                    )
+                })?;
+            if retry.status.success() {
+                return Ok(());
+            }
+            let stderr = String::from_utf8_lossy(&retry.stderr);
+            let retry_out = String::from_utf8_lossy(&retry.stdout);
+            let detail = if !stderr.trim().is_empty() {
+                stderr.trim()
+            } else {
+                retry_out.trim()
+            };
+            return Err(format!(
+                "`emo daemon start` (after stale upgrade) failed with status {}: {detail}",
+                retry.status
+            ));
+        }
         return Ok(());
     }
 
@@ -468,6 +558,26 @@ mod tests {
             .expect_err("silent child should time out");
         assert!(err.contains("timed out"), "unexpected error: {err}");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_instance_lock_blocks_duplicates_and_releases_on_drop() {
+        let root = make_temp_dir("single-instance");
+        let first = DesktopInstanceLock::try_acquire(&root)
+            .expect("first lock call succeeds")
+            .expect("first instance acquires lock");
+        let second = DesktopInstanceLock::try_acquire(&root).expect("second lock call succeeds");
+        assert!(
+            second.is_none(),
+            "second instance must not acquire desktop.lock while first holds it"
+        );
+        drop(first);
+
+        let third = DesktopInstanceLock::try_acquire(&root)
+            .expect("third lock call succeeds")
+            .expect("lock should be acquirable after first instance drops");
+        drop(third);
         let _ = fs::remove_dir_all(&root);
     }
 }

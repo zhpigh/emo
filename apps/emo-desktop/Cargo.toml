@@ -10,6 +10,7 @@ description = "Ultra-lightweight standalone native desktop window for emo (pure 
 
 [dependencies]
 ctrlc = { version = "3.5", features = ["termination"] }
+fs2 = "0.4"
 tao = "0.37"
 tray-icon = { version = "0.24", default-features = false }
 wry = "0.57"

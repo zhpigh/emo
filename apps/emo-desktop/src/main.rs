@@ -26,8 +26,8 @@ use wry::{NewWindowResponse, WebViewBuilder};
 use crate::cli::{CliAction, LaunchOptions, parse_args, usage_text};
 use crate::desktop_js::{build_init_script, current_platform, uses_native_titlebar};
 use crate::lifecycle::{
-    DEFAULT_UI_STARTUP_TIMEOUT, UiChildGuard, ensure_daemon_running, resolve_emo_binary,
-    spawn_emo_ui,
+    DEFAULT_UI_STARTUP_TIMEOUT, DesktopInstanceLock, UiChildGuard, ensure_daemon_running,
+    resolve_emo_binary, resolve_emo_home, spawn_emo_ui,
 };
 use crate::overlay::{ActiveOverlay, FlashRequest, parse_ipc_flash_message, spawn_overlay};
 use crate::security::{
@@ -178,6 +178,20 @@ fn run_flash_overlay(req: FlashRequest) -> Result<(), String> {
 }
 
 fn run_app(opts: LaunchOptions) -> Result<(), String> {
+    // Enforce single-instance desktop window via non-blocking file lock on
+    // `$EMO_HOME/run/desktop.lock` unless running short-lived smoke mode.
+    let _instance_lock = if opts.smoke_exit_ms.is_none() {
+        match DesktopInstanceLock::try_acquire(&resolve_emo_home())? {
+            Some(lock) => Some(lock),
+            None => {
+                eprintln!("emo-desktop is already running; skipping duplicate window");
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
+
     let (target_url, allowed_origin, child_guard): (String, AllowedOrigin, Option<UiChildGuard>) =
         match opts.url.clone() {
             Some(url) => {
@@ -357,7 +371,8 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
     ));
 
     event_loop.run(move |event, target, control_flow| {
-        // Keep window, webview, tray handle, and macOS menu alive for the loop duration.
+        // Keep window, webview, tray handle, single-instance lock, and macOS menu alive for the loop duration.
+        let _keep_lock = &_instance_lock;
         let _keep_window = &window;
         let _keep_webview = &_webview;
         #[cfg(target_os = "macos")]

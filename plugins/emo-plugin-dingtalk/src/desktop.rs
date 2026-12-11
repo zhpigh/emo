@@ -30,6 +30,7 @@ use crate::config::CHANNEL_ID;
 use crate::transport::now_unix_ms;
 
 pub const ENV_AUTO_LAUNCH: &str = "EMO_DINGTALK_AUTO_LAUNCH";
+pub const DESKTOP_CAPTURE_UNAVAILABLE_DETAIL: &str = "需要授予屏幕录制权限（或打开应用主窗口）";
 const DEFAULT_NAV_MAX_X: f64 = 0.130;
 const DEFAULT_DIVIDER_X: f64 = 0.320;
 const LIST_MIN_Y: f64 = 0.145;
@@ -1150,6 +1151,30 @@ pub async fn locate_dingtalk_target(
     }
 }
 
+/// Check whether macOS desktop capture can currently read DingTalk windows.
+/// Returns `Some(actionable_detail)` when Screen Recording permission is missing
+/// or no DingTalk main window is open; returns `None` when ready (or in offline mock / non-macOS).
+pub fn desktop_capture_unavailable_reason(offline_mock: bool) -> Option<String> {
+    if offline_mock {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let r = inspect_desktop_readiness();
+        if r.screen_locked {
+            return Some("macOS 屏幕已锁定，请解锁后读取钉钉桌面会话".to_owned());
+        }
+        if !r.screen_recording_granted || r.main_window_id.is_none() || r.window_count == 0 {
+            return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
+        }
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 pub struct DesktopAdapter {
     offline_mock: bool,
     conversations: Mutex<Vec<PluginConversation>>,
@@ -1181,19 +1206,34 @@ impl DesktopAdapter {
         }
     }
 
-    async fn refresh_live_snapshot(&self) {
+    async fn refresh_live_snapshot(&self) -> Option<String> {
         #[cfg(target_os = "macos")]
         if !self.offline_mock {
+            let readiness = tokio::task::spawn_blocking(inspect_desktop_readiness)
+                .await
+                .ok()?;
+            if readiness.screen_locked {
+                return Some("macOS 屏幕已锁定，请解锁后读取钉钉桌面会话".to_owned());
+            }
+            if !readiness.screen_recording_granted
+                || readiness.main_window_id.is_none()
+                || readiness.window_count == 0
+            {
+                self.conversations.lock().await.clear();
+                return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
+            }
             let snap = tokio::task::spawn_blocking(capture_macos_snapshot)
                 .await
                 .ok()
                 .flatten();
             let Some(snap) = snap else {
-                return;
+                self.conversations.lock().await.clear();
+                return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
             };
             let parsed = parse_dingtalk_snapshot(&snap);
             if parsed.login_screen_detected {
-                return;
+                self.conversations.lock().await.clear();
+                return Some("钉钉桌面版尚未登录，请先登录钉钉".to_owned());
             }
             let now = now_unix_ms();
 
@@ -1258,29 +1298,31 @@ impl DesktopAdapter {
                     self.messages.lock().await.insert(conv_id, views);
                 }
             }
+            return None;
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = self.offline_mock;
+            None
         }
+        #[cfg(target_os = "macos")]
+        None
     }
 
-    pub async fn list_conversations(&self, limit: Option<usize>) -> Vec<PluginConversation> {
-        self.refresh_live_snapshot().await;
+    pub async fn list_conversations_checked(
+        &self,
+        limit: Option<usize>,
+    ) -> (Vec<PluginConversation>, Option<String>) {
+        let warning = self.refresh_live_snapshot().await;
         let mut items = self.conversations.lock().await.clone();
-        if items.is_empty() {
-            items.push(PluginConversation {
-                conversation_id: "group:desktop_main".to_owned(),
-                title: "DingTalk Desktop".to_owned(),
-                kind: PluginConversationKind::Group,
-                unread_count: 0,
-                last_activity_ms: Some(now_unix_ms()),
-            });
-        }
         if let Some(max) = limit {
             items.truncate(max);
         }
-        items
+        (items, warning)
+    }
+
+    pub async fn list_conversations(&self, limit: Option<usize>) -> Vec<PluginConversation> {
+        self.list_conversations_checked(limit).await.0
     }
 
     pub async fn list_contacts(
@@ -1665,6 +1707,16 @@ mod tests {
                 .invoke_action("locate_target", &json!({}))
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn list_conversations_never_emits_fake_placeholder_when_empty() {
+        let adapter = DesktopAdapter::new_with_mode(true);
+        let convs = adapter.list_conversations(None).await;
+        assert!(
+            convs.is_empty(),
+            "desktop adapter must return 0 conversations instead of fake placeholder, got: {convs:?}"
         );
     }
 }

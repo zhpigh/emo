@@ -15,7 +15,10 @@ use crate::config::{
     CHANNEL_ID, DISPLAY_NAME, DingTalkConfig, DingTalkMode, ENV_CLIENT_ID, ENV_CLIENT_SECRET,
     ENV_MODE, ENV_UNION_ID, ENV_USER_ACCESS_TOKEN, PLUGIN_ID,
 };
-use crate::desktop::{DesktopAdapter, detect_local_desktop, locate_dingtalk_target};
+use crate::desktop::{
+    DesktopAdapter, desktop_capture_unavailable_reason, detect_local_desktop,
+    locate_dingtalk_target,
+};
 use crate::stream::{InboundItem, StreamStatusEvent, run_stream};
 use crate::transport::{Destination, DingTalkRestClient, parse_destinations};
 
@@ -259,13 +262,17 @@ pub async fn run_stdio() {
                             stream_task: None,
                             pump_task: None,
                         });
-                        set_status(
-                            &status,
-                            &writer,
-                            true,
-                            Some("connected (desktop: DingTalk)".into()),
-                        )
-                        .await;
+                        if let Some(warn) = desktop_capture_unavailable_reason(offline_mock) {
+                            set_status(&status, &writer, false, Some(warn)).await;
+                        } else {
+                            set_status(
+                                &status,
+                                &writer,
+                                true,
+                                Some("connected (desktop: DingTalk)".into()),
+                            )
+                            .await;
+                        }
                         continue;
                     }
                     if mode == DingTalkMode::Desktop {
@@ -503,8 +510,21 @@ pub async fn run_stdio() {
                     }
                     ActiveBackend::Desktop(desk) => {
                         let desk = Arc::clone(desk);
+                        let st_ref = Arc::clone(&status);
                         tokio::spawn(async move {
-                            let conversations = desk.list_conversations(limit).await;
+                            let (conversations, warning) =
+                                desk.list_conversations_checked(limit).await;
+                            if let Some(warn) = warning {
+                                set_status(&st_ref, &writer, false, Some(warn)).await;
+                            } else if !conversations.is_empty() {
+                                set_status(
+                                    &st_ref,
+                                    &writer,
+                                    true,
+                                    Some("connected (desktop: DingTalk)".into()),
+                                )
+                                .await;
+                            }
                             let _ = writer
                                 .emit(&PluginToHost::Conversations {
                                     request_id,

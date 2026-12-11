@@ -132,6 +132,14 @@ void emo_wx_inspect_readiness(EmoWxReadiness *out) {
                 continue;
             }
 
+            // Skip completely invisible/hidden helper windows (e.g., closed Qt6 windows after Cmd+W).
+            NSNumber *alphaNum = w[(id)kCGWindowAlpha];
+            if (alphaNum && alphaNum.doubleValue <= 0.01) {
+                continue;
+            }
+            NSNumber *onscreenNum = w[(id)kCGWindowIsOnscreen];
+            BOOL isOnscreen = onscreenNum ? onscreenNum.boolValue : NO;
+
             CGRect b = CGRectZero;
             CFDictionaryRef bDict = (__bridge CFDictionaryRef)w[(id)kCGWindowBounds];
             if (!bDict || !CGRectMakeWithDictionaryRepresentation(bDict, &b)) {
@@ -160,7 +168,9 @@ void emo_wx_inspect_readiness(EmoWxReadiness *out) {
                     out->main_w = b.size.width;
                     out->main_h = b.size.height;
                 }
-            } else if (b.size.width >= 240.0 && b.size.height >= 280.0) {
+            } else if (isOnscreen && b.size.width >= 240.0 && b.size.height >= 280.0) {
+                // Only classify a small window as a QR login prompt when it is genuinely onscreen;
+                // offscreen/closed WeChat windows after Cmd+W must NOT falsely report login required.
                 if (area > bestSmallArea) {
                     bestSmallArea = area;
                     smallWinId = wid;

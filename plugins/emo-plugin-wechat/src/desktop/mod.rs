@@ -31,6 +31,8 @@ pub mod service;
 pub mod windows;
 
 pub const MAX_TARGETS_PER_SEND: usize = 20;
+pub const WINDOW_CLOSED_DETAIL: &str =
+    "微信在后台运行但主窗口已关闭，请打开微信窗口（无需重新扫码）";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DesktopError {
@@ -42,7 +44,7 @@ pub enum DesktopError {
     ScreenLocked,
     #[error("required OS permissions are missing: {0}")]
     PermissionsMissing(String),
-    #[error("WeChat main window not found")]
+    #[error("微信在后台运行但主窗口已关闭，请打开微信窗口（无需重新扫码）")]
     WindowNotFound,
     #[error("in-memory window capture failed: {0}")]
     CaptureFailed(String),
@@ -114,7 +116,7 @@ impl DesktopReadiness {
             return "login_required: scan QR code in WeChat desktop".into();
         }
         if self.main_window_id.is_none() {
-            return "window_not_found: open WeChat main window".into();
+            return WINDOW_CLOSED_DETAIL.into();
         }
         format!(
             "connected (desktop:{}, pid={}, focused={}, windows={})",

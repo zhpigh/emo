@@ -19,7 +19,7 @@ use crate::desktop::parser::{locate_sidebar_row_rect, parse_window_snapshot};
 use crate::desktop::{
     CaptureOptions, DesktopError, DesktopReadiness, FrameFingerprint, LocatePrecision,
     LocateTargetKind, LocateTargetOutcome, ParsedChatPane, ParsedContact, ParsedConversation,
-    ParsedMessage, ScreenRect, WeChatDesktopBackend, contact_id_for_name,
+    ParsedMessage, ScreenRect, WINDOW_CLOSED_DETAIL, WeChatDesktopBackend, contact_id_for_name,
     conversation_id_for_title, header_matches_target, normalize_title, now_unix_ms,
     parse_send_targets, sender_hash, short_content_hash,
 };
@@ -290,6 +290,9 @@ impl DesktopWeChatService {
         }
         if readiness.login_required {
             return Err(DesktopError::LoginRequired);
+        }
+        if readiness.main_window_id.is_none() {
+            return Err(DesktopError::WindowNotFound);
         }
 
         let snap = self.backend.capture_snapshot(CaptureOptions {
@@ -577,6 +580,9 @@ impl DesktopWeChatService {
         }
         if readiness.login_required {
             return Err(DesktopError::LoginRequired);
+        }
+        if readiness.main_window_id.is_none() {
+            return Err(DesktopError::WindowNotFound);
         }
 
         let mut emitted = Vec::new();
@@ -1071,6 +1077,22 @@ impl DesktopWeChatService {
             );
         }
 
+        if !r.login_required && r.main_window_id.is_none() {
+            return (
+                PluginToHost::AuthChallenge {
+                    request_id,
+                    session_id,
+                    kind: AuthChallengeKind::Fields,
+                    status: Some("window_closed".into()),
+                    qr_url: None,
+                    oauth_url: None,
+                    fields: Vec::new(),
+                    detail: Some(WINDOW_CLOSED_DETAIL.into()),
+                },
+                false,
+            );
+        }
+
         let login_detected = r.login_required
             || self
                 .backend
@@ -1081,7 +1103,7 @@ impl DesktopWeChatService {
                 .map(|s| parse_window_snapshot(&s).login_screen_detected)
                 .unwrap_or(false);
 
-        if login_detected || r.main_window_id.is_none() {
+        if login_detected {
             return (
                 PluginToHost::AuthChallenge {
                     request_id,
@@ -1486,5 +1508,42 @@ mod tests {
         assert_eq!(res["rect"]["height"], 618.0);
         assert_eq!(mock.auto_launch_attempts(), 1);
         assert_eq!(mock.activate_locate_calls(), 1);
+    }
+
+    #[test]
+    fn closed_wechat_main_window_reports_honest_window_closed_not_login_required() {
+        let mock = Arc::new(MockWeChatBackend::new());
+        {
+            let state = mock.state();
+            let mut st = state.lock().unwrap();
+            st.readiness.wechat_running = true;
+            st.readiness.login_required = false;
+            st.readiness.main_window_id = None;
+            st.readiness.wechat_window_count = 0;
+        }
+        let svc = test_service(Arc::clone(&mock));
+
+        // Polling and listing report WindowNotFound with honest Chinese guidance (never LoginRequired).
+        let err = svc.poll_inbound_tick().unwrap_err();
+        assert_eq!(err, DesktopError::WindowNotFound);
+        assert_eq!(err.to_string(), WINDOW_CLOSED_DETAIL);
+        assert!(!err.to_string().contains("scan desktop QR code"));
+
+        assert_eq!(
+            svc.inspect_readiness().status_detail(),
+            WINDOW_CLOSED_DETAIL
+        );
+
+        // Auth flow also reports window_closed instead of falsely asking to scan QR code.
+        let (frame, done) = svc.evaluate_desktop_auth("r_closed".into(), "s_closed".into(), "mock");
+        assert!(!done);
+        assert!(matches!(
+            frame,
+            PluginToHost::AuthChallenge {
+                status: Some(ref s),
+                detail: Some(ref d),
+                ..
+            } if s == "window_closed" && d == WINDOW_CLOSED_DETAIL
+        ));
     }
 }
