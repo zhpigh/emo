@@ -170,23 +170,24 @@ macOS menu bar; full-color `#111417` / `#FFFFFF` / `#10B981` squircle for Window
 window/tray icons and OS bundles):
 
 ```sh
-# macOS (emo.app bundle with AppIcon.icns and stable io.emo.desktop codesign ID)
+# macOS (emo.app bundle -> emo-app-<ver>-macos-arm64.tar.gz via scripts/package-release.sh)
 /bin/bash scripts/package-desktop-app.sh --out-dir target/dist
 
-# Linux (emo-desktop-<ver>-<target>.tar.gz with Freedesktop .desktop + Plan-1 PNG/SVG icons)
+# Linux (emo-app-<ver>-linux-x64.tar.gz with Freedesktop .desktop + Plan-1 PNG/SVG icons)
 /bin/bash scripts/package-desktop-linux.sh --out-dir target/dist
 
-# Windows PowerShell (emo-desktop-<ver>-x86_64-pc-windows-msvc.zip with multi-size Plan-1 .ico)
+# Windows PowerShell (emo-app-<ver>-windows-x64.zip + full Windows 3-package release)
 pwsh -File scripts/package-desktop-windows.ps1 -OutDir target\dist
+pwsh -File scripts/package-release-windows.ps1 -Build -OutDir target\release-dist
 ```
 
 GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs `fmt`,
-`clippy --all-targets -- -D warnings`, and `cargo test` for `apps/emo-desktop` across
-`macos-latest`, `ubuntu-latest` (with GTK3 + WebKitGTK 4.1 + Ayatana AppIndicator headers),
-and `windows-latest`, and [`.github/workflows/release.yml`](../.github/workflows/release.yml)
-automatically publishes Linux (`emo-desktop-<ver>-x86_64-unknown-linux-gnu.tar.gz`) and
-Windows (`emo-desktop-<ver>-x86_64-pc-windows-msvc.zip`) desktop bundles alongside macOS
-`emo.app` with combined `SHA256SUMS`.
+`clippy --all-targets -- -D warnings`, and `cargo test` across `macos-latest`, `ubuntu-latest`
+(with GTK3 + WebKitGTK 4.1 + Ayatana AppIndicator headers), and `windows-latest` (core +
+desktop + all 8 standalone plugins + PowerShell script syntax), and
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) automatically publishes all
+three complete release bundles (`emo`, `emo-app`, `emo-plugins`) for macOS (`macos-arm64`),
+Windows (`windows-x64`), and Linux (`linux-x64`) with unified `SHA256SUMS`.
 
 ### Shared Rust Mobile Core (macOS / Linux)
 

@@ -9,12 +9,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use emo_proto::{
     AuthChallengeKind, AuthFieldSpec, Envelope, HostToPlugin, MessageKind, MessageView,
-    PROTOCOL_VERSION, PluginActionSpec, PluginContact, PluginContactKind, PluginConversation,
-    PluginConversationKind, PluginToHost,
+    PROTOCOL_VERSION, PluginActionSpec, PluginContact, PluginConversation, PluginToHost,
 };
-use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use emo_proto::{PluginContactKind, PluginConversationKind};
+#[cfg(unix)]
+use serde::Deserialize;
+#[cfg(unix)]
+use serde::Serialize;
 use serde_json::{Value, json};
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RecordedSend {
     request_id: String,
@@ -25,6 +30,7 @@ struct RecordedSend {
     timestamp_ms: i64,
 }
 
+#[cfg(unix)]
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum ControlCmd {
@@ -79,10 +85,12 @@ enum ControlCmd {
     },
 }
 
+#[cfg(unix)]
 fn default_conv_kind() -> PluginConversationKind {
     PluginConversationKind::Direct
 }
 
+#[cfg(unix)]
 fn default_contact_kind() -> PluginContactKind {
     PluginContactKind::Friend
 }
@@ -94,6 +102,7 @@ struct InMemoryDirectory {
     history: BTreeMap<String, Vec<MessageView>>,
 }
 
+#[cfg(unix)]
 fn default_sender() -> String {
     "sha256:loopback-user".to_string()
 }
@@ -297,11 +306,13 @@ struct LoopbackAuthState {
 fn main() {
     let plugin_id = infer_plugin_id();
     let stdout = Arc::new(Mutex::new(io::stdout()));
+    #[cfg(unix)]
     let sent: Arc<Mutex<Vec<RecordedSend>>> = Arc::new(Mutex::new(Vec::new()));
     let directory: Arc<Mutex<InMemoryDirectory>> =
         Arc::new(Mutex::new(InMemoryDirectory::default()));
     let seq = Arc::new(AtomicU64::new(0));
     let mut connected = false;
+    #[cfg(unix)]
     let mut control_started = false;
     let mut auth_state: Option<LoopbackAuthState> = None;
     let echo_mode = matches!(
@@ -405,6 +416,7 @@ fn main() {
                 let ts = now_ms();
                 let n = seq.fetch_add(1, Ordering::Relaxed) + 1;
                 let msg_id = format!("lb_out_{n}");
+                #[cfg(unix)]
                 sent.lock().expect("sent lock poisoned").push(RecordedSend {
                     request_id: request_id.clone(),
                     conversation_id: conversation_id.clone(),

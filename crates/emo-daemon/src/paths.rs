@@ -62,6 +62,7 @@ impl EmoHome {
             return Self::new(PathBuf::from(env_home));
         }
         let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         Self::new(home.join(".emo"))
@@ -81,6 +82,13 @@ impl EmoHome {
 
     pub fn socket_path(&self) -> PathBuf {
         self.run_dir().join("emo.sock")
+    }
+
+    /// Deterministic local Windows named-pipe path scoped to this `$EMO_HOME`.
+    /// Stored inside `$EMO_HOME/run/emo.sock` on Windows so daemon readiness
+    /// checks and cleanup follow the same lifecycle as Unix-domain sockets.
+    pub fn windows_pipe_name(&self) -> String {
+        windows_pipe_name_for_root(&self.root)
     }
 
     pub fn token_path(&self) -> PathBuf {
@@ -157,7 +165,35 @@ pub fn write_private_file_atomic(path: &Path, content: &[u8]) -> Result<(), Daem
     #[cfg(not(unix))]
     {
         fs::write(&tmp_path, content)?;
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
     }
     fs::rename(&tmp_path, path)?;
     Ok(())
+}
+
+/// Computes a deterministic local Windows named pipe path (`\\.\pipe\emo-<16hex>`)
+/// scoped to `root` without exposing filesystem paths in the pipe name.
+pub fn windows_pipe_name_for_root(root: &Path) -> String {
+    let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.to_string_lossy().as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    format!(r"\\.\pipe\emo-{}", &digest[..16])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_pipe_name_is_deterministic_and_local_only() {
+        let p = Path::new("/tmp/emo-test-home");
+        let a = windows_pipe_name_for_root(p);
+        let b = windows_pipe_name_for_root(p);
+        assert_eq!(a, b);
+        assert!(a.starts_with(r"\\.\pipe\emo-"));
+        assert_eq!(a.len(), r"\\.\pipe\emo-".len() + 16);
+    }
 }

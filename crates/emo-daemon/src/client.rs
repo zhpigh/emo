@@ -4,8 +4,16 @@ use emo_core::generate_hex_token;
 use emo_proto::{Actor, IpcCommand, IpcRequest, IpcResponse, MAX_FRAME_BYTES};
 use serde_json::Value;
 use tokio::io::{AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+#[cfg(unix)]
+use tokio::net::unix::{OwnedReadHalf as IpcReadHalf, OwnedWriteHalf as IpcWriteHalf};
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+#[cfg(windows)]
+type IpcReadHalf = tokio::io::ReadHalf<NamedPipeClient>;
+#[cfg(windows)]
+type IpcWriteHalf = tokio::io::WriteHalf<NamedPipeClient>;
 use zeroize::Zeroizing;
 
 use crate::plugin_host::read_bounded_line;
@@ -37,14 +45,14 @@ impl IpcClient {
     }
 }
 
-/// Persistent authenticated Unix-socket session with `emo-daemon`.
+/// Persistent authenticated local IPC session with `emo-daemon`.
 /// Reuses one connection and capability token across multiple `IpcCommand` frames
 /// for `emo batch` and `emo rpc`, enforcing a fixed `Actor` identity on every request.
 pub struct IpcSession {
     actor: Actor,
     token: Zeroizing<String>,
-    reader: BufReader<OwnedReadHalf>,
-    writer: OwnedWriteHalf,
+    reader: BufReader<IpcReadHalf>,
+    writer: IpcWriteHalf,
 }
 
 impl IpcSession {
@@ -60,17 +68,45 @@ impl IpcSession {
                 .to_string(),
         );
 
-        let stream = UnixStream::connect(&sock_path).await.map_err(|e| {
-            if e.kind() == std::io::ErrorKind::ConnectionRefused
-                || e.kind() == std::io::ErrorKind::NotFound
-            {
-                DaemonError::NotRunning(sock_path.display().to_string())
-            } else {
-                DaemonError::Io(e)
-            }
-        })?;
+        #[cfg(unix)]
+        let (reader, writer) = {
+            let stream = UnixStream::connect(&sock_path).await.map_err(|e| {
+                if e.kind() == std::io::ErrorKind::ConnectionRefused
+                    || e.kind() == std::io::ErrorKind::NotFound
+                {
+                    DaemonError::NotRunning(sock_path.display().to_string())
+                } else {
+                    DaemonError::Io(e)
+                }
+            })?;
+            stream.into_split()
+        };
 
-        let (reader, writer) = stream.into_split();
+        #[cfg(windows)]
+        let (reader, writer) = {
+            let pipe_name = fs::read_to_string(&sock_path)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| s.starts_with(r"\\.\pipe\emo-"))
+                .unwrap_or_else(|| home.windows_pipe_name());
+            const ERROR_PIPE_BUSY: i32 = 231;
+            let mut attempts = 0u32;
+            let client = loop {
+                match ClientOptions::new().open(&pipe_name) {
+                    Ok(c) => break c,
+                    Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 50 => {
+                        attempts += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(DaemonError::NotRunning(sock_path.display().to_string()));
+                    }
+                    Err(e) => return Err(DaemonError::Io(e)),
+                }
+            };
+            tokio::io::split(client)
+        };
+
         Ok(Self {
             actor,
             token,

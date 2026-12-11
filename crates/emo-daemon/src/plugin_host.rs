@@ -236,6 +236,21 @@ impl PluginHost {
                 cmd.env(base_var, val);
             }
         }
+        #[cfg(windows)]
+        for win_var in [
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "SYSTEMROOT",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "COMSPEC",
+        ] {
+            if let Ok(val) = std::env::var(win_var) {
+                cmd.env(win_var, val);
+            }
+        }
 
         // Strict per-plugin secret isolation: load ONLY `$EMO_HOME/secrets/<plugin_id>.json`.
         // Plugin A NEVER receives plugin B's secrets.
@@ -552,6 +567,21 @@ impl PluginHost {
         for base_var in ["HOME", "TMPDIR", "LANG", "LC_ALL"] {
             if let Ok(val) = std::env::var(base_var) {
                 cmd.env(base_var, val);
+            }
+        }
+        #[cfg(windows)]
+        for win_var in [
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "SYSTEMROOT",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "COMSPEC",
+        ] {
+            if let Ok(val) = std::env::var(win_var) {
+                cmd.env(win_var, val);
             }
         }
         // Strictly isolated: load ONLY this plugin's existing secrets if any.

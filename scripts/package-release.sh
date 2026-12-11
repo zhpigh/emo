@@ -30,15 +30,19 @@ usage() {
 Usage: scripts/package-release.sh [VERSION] [OPTIONS]
 
 Package emo v2 release artifacts:
-  - emo-<ver>-<target>.tar.gz
-  - emo-plugins-<ver>-<target>.tar.gz   (all 8 standalone plugins, including harness)
-  - emo-app-<ver>-<target>.tar.gz       (macOS standalone emo.app bundle)
+  - emo-<ver>-<platform>.tar.gz
+  - emo-plugins-<ver>-<platform>.tar.gz   (all 8 standalone plugins, including harness)
+  - emo-app-<ver>-<platform>.tar.gz       (macOS standalone emo.app bundle)
   - INSTALL.md
   - SHA256SUMS
 
+Clean platform slugs:
+  macos-arm64, macos-x64, linux-x64, linux-arm64, windows-x64, windows-arm64
+  (Raw Rust target triples passed to --target are automatically mapped.)
+
 Options:
   --version <ver>             Release version (default: workspace version in Cargo.toml; leading 'v' stripped)
-  --target <triple>           Target triple (default: rustc host triple)
+  --target <platform|triple>  Platform slug or Rust triple (default: host platform slug)
   --out-dir <dir>             Output directory (default: target/release-dist)
   --emo-bin <path>            Path to built emo binary (default: target/release/emo)
   --plugins-target-dir <dir>  Shared CARGO_TARGET_DIR for plugins (default: target/plugins)
@@ -46,7 +50,7 @@ Options:
   --app-bundle <path>         Prebuilt macOS emo.app bundle path (default: target/dist/emo.app on macOS)
   --skip-app                  Skip packaging macOS emo.app tarball
   --build                     Build release emo, all 8 plugins, and (on macOS) emo.app before packaging
-  --skip-build                Do not run cargo; require prebuilt binaries
+  --skip-build, --no-build    Do not run cargo; require prebuilt binaries
   -h, --help                  Show this help
 EOF
 }
@@ -69,12 +73,31 @@ read_workspace_version() {
   ' "${REPO_ROOT}/Cargo.toml"
 }
 
+normalize_platform_slug() {
+  case "$1" in
+    aarch64-apple-darwin|arm64-apple-darwin|macos-arm64)
+      printf 'macos-arm64\n' ;;
+    x86_64-apple-darwin|macos-x64)
+      printf 'macos-x64\n' ;;
+    x86_64-unknown-linux-gnu|x86_64-unknown-linux-musl|linux-x64)
+      printf 'linux-x64\n' ;;
+    aarch64-unknown-linux-gnu|aarch64-unknown-linux-musl|linux-arm64)
+      printf 'linux-arm64\n' ;;
+    x86_64-pc-windows-msvc|x86_64-pc-windows-gnu|windows-x64)
+      printf 'windows-x64\n' ;;
+    aarch64-pc-windows-msvc|aarch64-pc-windows-gnu|windows-arm64)
+      printf 'windows-arm64\n' ;;
+    *)
+      printf '%s\n' "$1" ;;
+  esac
+}
+
 detect_target() {
   if command -v rustc >/dev/null 2>&1; then
     local host
     host="$(rustc -vV | awk '/^host: / { h = $2 } END { if (h != "") print h }')"
     if [ -n "${host}" ]; then
-      printf '%s\n' "${host}"
+      normalize_platform_slug "${host}"
       return 0
     fi
   fi
@@ -82,11 +105,11 @@ detect_target() {
   arch="$(uname -m)"
   os="$(uname -s)"
   case "${os}:${arch}" in
-    Darwin:arm64|Darwin:aarch64) printf 'aarch64-apple-darwin\n' ;;
-    Darwin:x86_64)               printf 'x86_64-apple-darwin\n' ;;
-    Linux:x86_64)                printf 'x86_64-unknown-linux-gnu\n' ;;
-    Linux:aarch64|Linux:arm64)   printf 'aarch64-unknown-linux-gnu\n' ;;
-    *) die "unable to detect target triple for ${os}/${arch}; pass --target" ;;
+    Darwin:arm64|Darwin:aarch64) printf 'macos-arm64\n' ;;
+    Darwin:x86_64)               printf 'macos-x64\n' ;;
+    Linux:x86_64)                printf 'linux-x64\n' ;;
+    Linux:aarch64|Linux:arm64)   printf 'linux-arm64\n' ;;
+    *) die "unable to detect platform slug for ${os}/${arch}; pass --target" ;;
   esac
 }
 
@@ -138,22 +161,38 @@ write_install_md() {
   cat > "${dest}" <<EOF
 # Installing emo v${VERSION}
 
+## Release Assets
+
+| Platform | CLI + Daemon + MCP | Native Desktop App | 8 Standalone Plugins |
+| :--- | :--- | :--- | :--- |
+| **macOS (Apple Silicon)** | \`emo-${VERSION}-macos-arm64.tar.gz\` | \`emo-app-${VERSION}-macos-arm64.tar.gz\` | \`emo-plugins-${VERSION}-macos-arm64.tar.gz\` |
+| **Windows (x64)** | \`emo-${VERSION}-windows-x64.zip\` | \`emo-app-${VERSION}-windows-x64.zip\` | \`emo-plugins-${VERSION}-windows-x64.zip\` |
+| **Linux (x64)** | \`emo-${VERSION}-linux-x64.tar.gz\` | \`emo-app-${VERSION}-linux-x64.tar.gz\` | \`emo-plugins-${VERSION}-linux-x64.tar.gz\` |
+
 ## 1. Verify download checksums
 
 \`\`\`sh
 # macOS
-shasum -a 256 -c SHA256SUMS
+shasum -a 256 -c SHA256SUMS --ignore-missing
 
 # Linux
-sha256sum -c SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
+\`\`\`
+
+\`\`\`powershell
+# Windows (PowerShell)
+Get-FileHash emo-${VERSION}-windows-x64.zip -Algorithm SHA256
 \`\`\`
 
 ## 2. Install the \`emo\` single binary (CLI + daemon + MCP + UI)
 
+### macOS (\`macos-arm64\`) & Linux (\`linux-x64\`)
+
 \`\`\`sh
-tar -xzf emo-${VERSION}-<target>.tar.gz
+PLATFORM=macos-arm64   # or linux-x64
+tar -xzf "emo-${VERSION}-\${PLATFORM}.tar.gz"
 mkdir -p ~/.emo/bin
-install -m 0755 emo-${VERSION}-<target>/emo ~/.emo/bin/emo
+install -m 0755 "emo-${VERSION}-\${PLATFORM}/emo" ~/.emo/bin/emo
 
 # Register MCP & SKILL.md for installed AI harnesses (preview first)
 ~/.emo/bin/emo setup --dry-run
@@ -164,14 +203,30 @@ install -m 0755 emo-${VERSION}-<target>/emo ~/.emo/bin/emo
 ~/.emo/bin/emo doctor
 \`\`\`
 
+### Windows (\`windows-x64\`, PowerShell)
+
+\`\`\`powershell
+Expand-Archive emo-${VERSION}-windows-x64.zip -DestinationPath .
+New-Item -ItemType Directory -Force "\$env:USERPROFILE\\.emo\\bin" | Out-Null
+Copy-Item "emo-${VERSION}-windows-x64\\emo.exe" "\$env:USERPROFILE\\.emo\\bin\\emo.exe" -Force
+
+& "\$env:USERPROFILE\\.emo\\bin\\emo.exe" setup --dry-run
+& "\$env:USERPROFILE\\.emo\\bin\\emo.exe" setup
+& "\$env:USERPROFILE\\.emo\\bin\\emo.exe" daemon start
+& "\$env:USERPROFILE\\.emo\\bin\\emo.exe" doctor
+\`\`\`
+
 ## 3. Install standalone channel & AI Harness plugins (optional, disabled by default)
 
+### macOS & Linux
+
 \`\`\`sh
-tar -xzf emo-plugins-${VERSION}-<target>.tar.gz
+PLATFORM=macos-arm64   # or linux-x64
+tar -xzf "emo-plugins-${VERSION}-\${PLATFORM}.tar.gz"
 
 # Install any combination of: wechat whatsapp telegram feishu dingtalk slack email harness
 for id in wechat whatsapp telegram feishu dingtalk slack email harness; do
-  ~/.emo/bin/emo plugin install "emo-plugins-${VERSION}-<target>/\${id}"
+  ~/.emo/bin/emo plugin install "emo-plugins-${VERSION}-\${PLATFORM}/\${id}"
 done
 
 # Enable the channels you want to use
@@ -179,21 +234,50 @@ done
 ~/.emo/bin/emo plugin list
 \`\`\`
 
-## 4. Install macOS native desktop app (\`emo.app\`, macOS ARM64)
+### Windows (PowerShell)
+
+\`\`\`powershell
+Expand-Archive emo-plugins-${VERSION}-windows-x64.zip -DestinationPath .
+foreach (\$id in @("wechat","whatsapp","telegram","feishu","dingtalk","slack","email","harness")) {
+  & "\$env:USERPROFILE\\.emo\\bin\\emo.exe" plugin install "emo-plugins-${VERSION}-windows-x64\\\$id"
+}
+& "\$env:USERPROFILE\\.emo\\bin\\emo.exe" plugin enable feishu
+& "\$env:USERPROFILE\\.emo\\bin\\emo.exe" plugin list
+\`\`\`
+
+## 4. Install Native Desktop App (\`emo-app\`)
+
+### macOS (\`macos-arm64\`)
 
 \`\`\`sh
-tar -xzf emo-app-${VERSION}-aarch64-apple-darwin.tar.gz
-cp -R emo-app-${VERSION}-aarch64-apple-darwin/emo.app ~/Applications/emo.app
+tar -xzf emo-app-${VERSION}-macos-arm64.tar.gz
+cp -R emo-app-${VERSION}-macos-arm64/emo.app ~/Applications/emo.app
 open ~/Applications/emo.app
 \`\`\`
 
 - Bundle identifier: \`io.emo.desktop\` (ad-hoc signed with stable identifier).
 - For zero-focus desktop channels (WeChat, DingTalk, Slack) and source-app locate/highlight, grant **Accessibility** and **Screen Recording** to \`emo\` in macOS System Settings (accessible directly from \`emo.app\` Settings -> Permissions with 1-click relaunch).
 
+### Windows (\`windows-x64\`)
+
+\`\`\`powershell
+Expand-Archive emo-app-${VERSION}-windows-x64.zip -DestinationPath "\$env:LOCALAPPDATA\\Programs\\emo"
+Start-Process "\$env:LOCALAPPDATA\\Programs\\emo\\emo-app-${VERSION}-windows-x64\\emo-desktop.exe"
+\`\`\`
+
+### Linux (\`linux-x64\`)
+
+\`\`\`sh
+tar -xzf emo-app-${VERSION}-linux-x64.tar.gz
+cd emo-app-${VERSION}-linux-x64
+./install.sh
+~/.local/bin/emo-desktop
+\`\`\`
+
 ## Privacy & Security Guarantees
 
 - **Zero disk message bodies & avatars**: all message content and avatar images stay strictly in bounded RAM inside \`emo-daemon\` and are cleared on exit.
-- **Local-only**: Unix socket (\`0600\`) + \`127.0.0.1\` random-token loopback only; no public port, no relay, no telemetry.
+- **Local-only**: private Unix socket (\`0600\`) on macOS/Linux, local-only named pipe on Windows, and \`127.0.0.1\` random-token loopback only; no public port, no relay, no telemetry.
 - **Explicit human approval**: outbound sends require single-use human approval unless explicitly authorized per target with anti-loop circuit breaking.
 EOF
   chmod 0644 "${dest}"
@@ -244,7 +328,7 @@ while [ "$#" -gt 0 ]; do
       DO_BUILD=1
       shift
       ;;
-    --skip-build)
+    --skip-build|--no-build)
       SKIP_BUILD=1
       shift
       ;;
@@ -282,6 +366,8 @@ validate_token "version" "${VERSION}"
 
 if [ -z "${TARGET}" ]; then
   TARGET="$(detect_target)"
+else
+  TARGET="$(normalize_platform_slug "${TARGET}")"
 fi
 validate_token "target" "${TARGET}"
 

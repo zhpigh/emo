@@ -141,10 +141,10 @@ jobs:
           cargo clippy --manifest-path apps/emo-desktop/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path apps/emo-desktop/Cargo.toml
 
-  desktop-windows:
-    name: Desktop (windows-latest)
+  windows:
+    name: Windows (Core + Desktop + Plugins)
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -154,27 +154,48 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v2-desktop-windows
+          prefix-key: v2-windows-unified
           workspaces: |
+            . -> target
             apps/emo-desktop
+            plugins/emo-plugin-wechat -> target/plugins
+            plugins/emo-plugin-whatsapp
+            plugins/emo-plugin-telegram
+            plugins/emo-plugin-feishu
+            plugins/emo-plugin-dingtalk
+            plugins/emo-plugin-slack
+            plugins/emo-plugin-email
+            plugins/emo-plugin-harness
 
       - name: Validate Windows packaging script syntax
         shell: pwsh
         run: |
-          $errors = $null
-          $tokens = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path "scripts/package-desktop-windows.ps1").Path,
-            [ref]$tokens,
-            [ref]$errors
-          )
-          if ($errors -and $errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_.ToString() }
-            exit 1
+          foreach ($script in @("scripts/package-desktop-windows.ps1", "scripts/package-release-windows.ps1")) {
+            $errors = $null
+            $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $script).Path,
+              [ref]$tokens,
+              [ref]$errors
+            )
+            if ($errors -and $errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.ToString() }
+              exit 1
+            }
+            Write-Host "$script syntax OK"
           }
-          Write-Host "package-desktop-windows.ps1 syntax OK"
 
-      - name: Check formatting, clippy, and tests (Windows)
+      - name: Check core workspace (clippy + unit & architecture tests, Windows)
+        shell: pwsh
+        run: |
+          cargo check --workspace --bin emo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check emo-desktop (fmt, clippy, test, Windows)
         shell: pwsh
         run: |
           cargo fmt --manifest-path apps/emo-desktop/Cargo.toml -- --check
@@ -183,6 +204,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path apps/emo-desktop/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check all 8 standalone plugins (clippy, Windows)
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target\plugins
+        run: |
+          foreach ($id in @("wechat", "whatsapp", "telegram", "feishu", "dingtalk", "slack", "email", "harness")) {
+            $manifest = "plugins/emo-plugin-$id/Cargo.toml"
+            Write-Host "::group::Plugin $id (Windows)"
+            cargo clippy --manifest-path $manifest --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "::endgroup::"
+          }
 
   macos:
     # Single unified macOS job so GitHub Actions only ever needs 1 macOS runner

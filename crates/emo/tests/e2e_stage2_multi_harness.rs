@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Definitive Stage 2 Multi-Harness Acceptance E2E Test Suite.
 //!
 //! Spawns real processes against a fresh temporary `$EMO_HOME`:

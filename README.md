@@ -102,9 +102,9 @@
 
 | 类别 | 平台 | 实现路径与壳层 | 连接与安全机制 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **桌面 (1/4)** | **macOS** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WKWebView` + 原生系统托盘，`emo.app`） | 本机回环随机 Token + Unix Socket | **已本机打包并运行验证**（`4.05 MiB` / `2.20 MiB tar.gz`） |
-| **桌面 (2/4)** | **Windows** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebView2`） | 本机回环随机 Token + 本地 IPC | 共享桌面代码已就绪；待 Windows 工具链打包与真机验证 |
-| **桌面 (3/4)** | **Linux** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebKitGTK`） | 本机回环随机 Token + Unix Socket | 共享桌面代码已就绪；待 Linux 桌面环境打包与真机验证 |
+| **桌面 (1/4)** | **macOS (`macos-arm64`)** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WKWebView` + 原生系统托盘，`emo.app`） | 本机回环随机 Token + Unix Socket | **已本机打包并运行验证**（`emo-app-<ver>-macos-arm64.tar.gz`，`4.05 MiB` / `2.20 MiB tar.gz`） |
+| **桌面 (2/4)** | **Windows (`windows-x64`)** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebView2` + 原生 `.ico`） | 本机回环随机 Token + 本地 Named Pipe | **完整三套件自动化构建与打包已落地**（`emo` / `emo-app` / `emo-plugins` `windows-x64.zip`）；待真机签名验证 |
+| **桌面 (3/4)** | **Linux (`linux-x64`)** | [`apps/emo-desktop`](apps/emo-desktop/Cargo.toml)（纯 Rust `tao` + `wry` `WebKitGTK` + `.desktop`） | 本机回环随机 Token + Unix Socket | **完整三套件自动化构建与打包已落地**（`emo` / `emo-app` / `emo-plugins` `linux-x64.tar.gz`）；待真机桌面验证 |
 | **桌面 (4/4)** | **HarmonyOS PC (`2in1`)** | [`apps/emo-mobile/harmonyos`](apps/emo-mobile/harmonyos/AppScope/app.json5)（ArkTS + `ArkWeb` + Rust NAPI `libemo_mobile_core.so`，`>= 900px` 三栏桌面态与自由窗口） | `emo pair` E2EE 直连电脑 `emo-daemon` | 源码与 NAPI 桥接已落地；待 DevEco / 鸿蒙 SDK 签名构建 |
 | **手机 (1/3)** | **iOS** | [`apps/emo-mobile/tauri-mobile`](apps/emo-mobile/tauri-mobile/src-tauri/Cargo.toml)（Tauri v2 Mobile + `WKWebView` + 共享 Rust 核心） | `emo pair` E2EE（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） | 共享 Rust 核心（`508 KiB`）已编测；待 Xcode / 苹果证书真机构建 |
 | **手机 (2/3)** | **Android** | [`apps/emo-mobile/tauri-mobile`](apps/emo-mobile/tauri-mobile/src-tauri/Cargo.toml)（Tauri v2 Mobile + `Android WebView` + 共享 Rust 核心） | `emo pair` E2EE（X25519 + HKDF-SHA256 + ChaCha20-Poly1305） | 共享 Rust 核心已编测；待 Android NDK/SDK 真机签名构建 |
@@ -143,6 +143,37 @@
 ---
 
 ## 快速开始
+
+### 方式 A：直接下载预编译 Release（macOS / Windows / Linux 全三套件）
+
+每次版本发布都会在 [GitHub Releases](https://github.com/zhpigh/emo/releases) 提供统一的简洁命名下载包（附统一 `SHA256SUMS` 与 `INSTALL.md`）：
+
+| 平台 | 核心单二进制（CLI + Daemon + MCP + UI） | 独立原生桌面客户端 | 全部 8 个独立插件（含 AI Harness） |
+| :--- | :--- | :--- | :--- |
+| **macOS Apple Silicon (`macos-arm64`)** | `emo-<ver>-macos-arm64.tar.gz` | `emo-app-<ver>-macos-arm64.tar.gz` | `emo-plugins-<ver>-macos-arm64.tar.gz` |
+| **Windows 64-bit (`windows-x64`)** | `emo-<ver>-windows-x64.zip` | `emo-app-<ver>-windows-x64.zip` | `emo-plugins-<ver>-windows-x64.zip` |
+| **Linux 64-bit (`linux-x64`)** | `emo-<ver>-linux-x64.tar.gz` | `emo-app-<ver>-linux-x64.tar.gz` | `emo-plugins-<ver>-linux-x64.tar.gz` |
+
+```sh
+# macOS (macos-arm64) 示例
+tar -xzf emo-<ver>-macos-arm64.tar.gz
+install -m 0755 emo-<ver>-macos-arm64/emo ~/.emo/bin/emo
+tar -xzf emo-app-<ver>-macos-arm64.tar.gz && cp -R emo-app-<ver>-macos-arm64/emo.app ~/Applications/emo.app
+
+# Linux (linux-x64) 示例
+tar -xzf emo-<ver>-linux-x64.tar.gz
+install -m 0755 emo-<ver>-linux-x64/emo ~/.emo/bin/emo
+tar -xzf emo-app-<ver>-linux-x64.tar.gz && (cd emo-app-<ver>-linux-x64 && ./install.sh)
+```
+
+```powershell
+# Windows (windows-x64, PowerShell) 示例
+Expand-Archive emo-<ver>-windows-x64.zip -DestinationPath .
+Expand-Archive emo-app-<ver>-windows-x64.zip -DestinationPath "$env:LOCALAPPDATA\Programs\emo"
+Expand-Archive emo-plugins-<ver>-windows-x64.zip -DestinationPath .
+```
+
+### 方式 B：从源码构建
 
 需要 **Rust `1.89+`** 与 **`just`**。
 
@@ -231,7 +262,7 @@ emo/
 │       ├── tauri-mobile/   #   iOS & Android 薄壳
 │       └── harmonyos/      #   HarmonyOS NEXT 单 .hap 跨端壳（phone / tablet / 2in1）
 ├── examples/scripts/       # AI 自定义脚本范例（batch_multi_target.sh / triage_unread.py 等）
-├── scripts/                # 发布与 macOS emo.app 打包脚本（package-desktop-app.sh 等）
+├── scripts/                # 三端发布与桌面打包脚本（package-release.sh / package-release-windows.ps1 / package-desktop-*）
 └── docs/                   # 架构决策（ADR）、安全模型、插件契约与实机验证清单
 ```
 

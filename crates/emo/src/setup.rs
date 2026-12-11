@@ -66,7 +66,9 @@ pub fn run_setup(
     user_home_override: Option<PathBuf>,
     dry_run: bool,
 ) -> Result<SetupReport, String> {
-    let stable_bin = home.bin_dir().join("emo");
+    let stable_bin = home
+        .bin_dir()
+        .join(format!("emo{}", std::env::consts::EXE_SUFFIX));
     validate_stable_binary_path(&stable_bin)?;
 
     if !dry_run {
@@ -170,6 +172,10 @@ fn install_stable_binary(dest: &Path) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
             .map_err(|e| format!("failed to chmod stable binary: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
     }
     fs::rename(&tmp, dest).map_err(|e| format!("failed to rename stable binary: {e}"))?;
     Ok(())
@@ -310,6 +316,10 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
         f.sync_all()
             .map_err(|e| format!("failed to sync temp file: {e}"))?;
     }
+    #[cfg(not(unix))]
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
     fs::rename(&tmp_path, path)
         .map_err(|e| format!("failed to atomically replace {}: {e}", path.display()))?;
     Ok(())
@@ -323,7 +333,11 @@ mod tests {
     fn refuses_tmp_binary_path() {
         assert!(validate_stable_binary_path(Path::new("/tmp/emo/bin/emo")).is_err());
         assert!(validate_stable_binary_path(Path::new("/private/tmp/emo/bin/emo")).is_err());
-        assert!(validate_stable_binary_path(Path::new("/Users/tester/.emo/bin/emo")).is_ok());
+        #[cfg(windows)]
+        let valid = Path::new(r"C:\Users\tester\.emo\bin\emo.exe");
+        #[cfg(not(windows))]
+        let valid = Path::new("/Users/tester/.emo/bin/emo");
+        assert!(validate_stable_binary_path(valid).is_ok());
     }
 
     #[test]
@@ -351,11 +365,14 @@ mod tests {
                 .join(".gemini/config/skills/emo/SKILL.md")
                 .exists()
         );
-        assert!(!emo_home.bin_dir().join("emo").exists());
+        let expected_bin = emo_home
+            .bin_dir()
+            .join(format!("emo{}", std::env::consts::EXE_SUFFIX));
+        assert!(!expected_bin.exists());
 
         let applied = run_setup(&emo_home, Some(fake_user_home.clone()), false).unwrap();
         assert!(!applied.dry_run);
-        assert!(emo_home.bin_dir().join("emo").is_file());
+        assert!(expected_bin.is_file());
         assert_eq!(applied.skills.len(), 3);
         assert!(applied.skills.iter().all(|s| s.status == "written"));
 
@@ -378,7 +395,11 @@ mod tests {
 
         let codex = fs::read_to_string(fake_user_home.join(".codex/config.toml")).unwrap();
         assert!(codex.contains("[mcp_servers.emo]"));
-        assert!(codex.contains(&applied.stable_binary));
+        let codex_doc: DocumentMut = codex.parse().unwrap();
+        assert_eq!(
+            codex_doc["mcp_servers"]["emo"]["command"].as_str(),
+            Some(applied.stable_binary.as_str())
+        );
 
         let agy: Value = serde_json::from_str(
             &fs::read_to_string(fake_user_home.join(".gemini/config/mcp_config.json")).unwrap(),

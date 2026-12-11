@@ -1298,6 +1298,7 @@ fn read_process_cwd(_pid: i32) -> Option<PathBuf> {
     None
 }
 
+#[cfg(any(unix, test))]
 fn clean_bridge_session_title(harness: &str, stem: &str) -> String {
     let disp = default_display_name(harness);
     let slug = sanitize_slug(stem);
@@ -1591,6 +1592,7 @@ struct PsProcess {
     args: String,
 }
 
+#[cfg(any(unix, test))]
 fn extract_comm_from_args(args: &str) -> String {
     let trimmed = args.trim();
     if let Some(marker_idx) = trimmed.find(".app/Contents/MacOS/") {
@@ -1887,7 +1889,7 @@ fn infer_host_app(pid: i32, by_pid: &HashMap<i32, &PsProcess>) -> Option<String>
     None
 }
 
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 fn classify_harness_from_socket_stem(stem: &str) -> &'static str {
     let low = stem.to_ascii_lowercase();
     if low.contains("codex") {
