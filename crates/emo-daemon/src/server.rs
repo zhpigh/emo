@@ -120,16 +120,17 @@ struct CoreState {
 impl CoreState {
     /// Projects a ring message for `actor`, granting `SourceBody` when either:
     /// 1. Stage 2 `CollabEngine` grants `SourceBody`, OR
-    /// 2. The owner explicitly configured an `AutoReply` responder rule whose `harness`
-    ///    matches `actor.id` for `(channel, conversation_id)` and no other AI holds an
-    ///    active session on that conversation.
+    /// 2. The owner explicitly configured an `AutoReply` or `RequireApproval` responder rule
+    ///    whose `harness` matches `actor.id` for `(channel, conversation_id)` and no other AI
+    ///    holds an active session on that conversation.
     fn project_ring_message(&self, actor: &Actor, entry: &emo_core::RingEntry) -> MessageView {
         let mut view = self.collab.project_message(actor, entry);
         if view.text.is_none()
-            && self.auto_reply_grants_visibility(
+            && self.responder_grants_visibility(
                 actor,
                 &entry.envelope.source,
                 &entry.envelope.conversation_id,
+                Some(&entry.envelope.sender_hash),
             )
         {
             view.text = Some(entry.text.to_string());
@@ -141,10 +142,11 @@ impl CoreState {
         let orig_text = view.text.clone();
         let mut projected = self.collab.project_message_view(actor, view);
         if projected.text.is_none()
-            && self.auto_reply_grants_visibility(
+            && self.responder_grants_visibility(
                 actor,
                 &projected.envelope.source,
                 &projected.envelope.conversation_id,
+                Some(&projected.envelope.sender_hash),
             )
         {
             projected.text = orig_text;
@@ -152,11 +154,12 @@ impl CoreState {
         projected
     }
 
-    fn auto_reply_grants_visibility(
+    fn responder_grants_visibility(
         &self,
         actor: &Actor,
         channel: &str,
         conversation_id: &str,
+        contact_id: Option<&str>,
     ) -> bool {
         if actor.kind != ActorKind::Agent {
             return false;
@@ -170,8 +173,8 @@ impl CoreState {
         }
         let eff = self
             .responder
-            .resolve(Some(channel), Some(conversation_id), None, None);
-        eff.policy == ResponderPolicy::AutoReply
+            .resolve(Some(channel), Some(conversation_id), contact_id, None);
+        eff.policy != ResponderPolicy::ManualOnly
             && ResponderEngine::actor_matches_harness(&actor.id, &eff.harness)
     }
 }
@@ -186,12 +189,30 @@ fn persist_dispatch_outcome(
     if let Err(err) = store.upsert_goal(&outcome.goal) {
         tracing::warn!(error = %err, "failed to persist goal metadata");
     }
+    for receipt in &outcome.receipts {
+        if let Err(err) = store.record_step_receipt(receipt) {
+            tracing::warn!(error = %err, "failed to persist step receipt metadata");
+        }
+    }
     if let Some(ref receipt) = outcome.receipt
+        && !outcome
+            .receipts
+            .iter()
+            .any(|r| r.receipt_id == receipt.receipt_id)
         && let Err(err) = store.record_step_receipt(receipt)
     {
         tracing::warn!(error = %err, "failed to persist step receipt metadata");
     }
+    for approval in &outcome.pending_approvals {
+        if let Err(err) = store.upsert_approval(approval) {
+            tracing::warn!(error = %err, "failed to persist goal approval metadata");
+        }
+    }
     if let Some(ref approval) = outcome.pending_approval
+        && !outcome
+            .pending_approvals
+            .iter()
+            .any(|a| a.approval_id == approval.approval_id)
         && let Err(err) = store.upsert_approval(approval)
     {
         tracing::warn!(error = %err, "failed to persist goal approval metadata");
@@ -461,35 +482,69 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
 
     let core_for_cb = Arc::clone(&core);
     let notify_for_cb = Arc::clone(&inbound_notify);
-    let inbound_cb = Arc::new(move |envelope: emo_proto::Envelope, text: String| {
-        let mut guard = core_for_cb.lock().expect("core lock poisoned");
-        let fp_ts = if envelope.timestamp_ms > 0 {
-            envelope.timestamp_ms
-        } else {
-            now_unix_ms()
-        };
-        guard.responder.record_inbound_fingerprint(
-            &envelope.source,
-            &envelope.conversation_id,
-            &envelope.sender_hash,
-            &text,
-            fp_ts,
-        );
-        if let Some(seq) = guard.ring.push(envelope.clone(), text) {
-            if let Err(err) = guard.store.record_inbound(&envelope) {
-                tracing::warn!(error = %err, "failed to record inbound task_fact");
-            }
-            tracing::debug!(
-                seq = seq,
-                channel = %envelope.source,
-                conversation = %envelope.conversation_id,
-                message_id = %envelope.message_id,
-                size = envelope.size,
-                "ingested inbound message metadata"
+    let inbound_cb = Arc::new(
+        move |envelope: emo_proto::Envelope, text: String, channel_display_name: String| {
+            let mut guard = core_for_cb.lock().expect("core lock poisoned");
+            let fp_ts = if envelope.timestamp_ms > 0 {
+                envelope.timestamp_ms
+            } else {
+                now_unix_ms()
+            };
+            let known_ai_actors: Vec<String> = guard
+                .dispatch
+                .list_actors(fp_ts)
+                .into_iter()
+                .map(|a| a.actor_id)
+                .collect();
+            let routing = guard.responder.evaluate_inbound(
+                &envelope.source,
+                &envelope.conversation_id,
+                &envelope.message_id,
+                &envelope.sender_hash,
+                &text,
+                &known_ai_actors,
+                fp_ts,
             );
-            notify_for_cb.notify_waiters();
-        }
-    });
+            // HARD INVARIANT: Stage 2 Auto-Surface whenever cascading AI responder activates
+            // (`require_approval`, `auto_reply`, or `circuit_breaker_tripped`).
+            if routing.should_auto_surface
+                && let Some(ref identity) = routing.takeover_identity
+                && let Ok(entry) = guard.roster.surface_ai_takeover(
+                    &envelope.source,
+                    &channel_display_name,
+                    &envelope.conversation_id,
+                    None,
+                    None,
+                    None,
+                    identity,
+                    fp_ts,
+                )
+                && let Err(err) = guard.store.upsert_roster_entry(&entry)
+            {
+                tracing::warn!(
+                    error = %err,
+                    "failed to persist auto-surfaced inbound responder roster entry"
+                );
+            }
+            if let Some(seq) = guard.ring.push(envelope.clone(), text) {
+                if let Err(err) = guard.store.record_inbound(&envelope) {
+                    tracing::warn!(error = %err, "failed to record inbound task_fact");
+                }
+                tracing::debug!(
+                    seq = seq,
+                    channel = %envelope.source,
+                    conversation = %envelope.conversation_id,
+                    message_id = %envelope.message_id,
+                    size = envelope.size,
+                    responder_policy = routing.effective_policy.as_str(),
+                    auto_surfaced = routing.should_auto_surface,
+                    circuit_breaker_tripped = routing.circuit_breaker_tripped,
+                    "ingested inbound message metadata"
+                );
+                notify_for_cb.notify_waiters();
+            }
+        },
+    );
 
     let plugins = Arc::new(PluginHost::new(config.home.clone(), inbound_cb));
     plugins.reload().await?;
@@ -1536,6 +1591,11 @@ pub(crate) async fn dispatch_authenticated_command(
                         updated_meta.body_bytes,
                         sent.timestamp_ms,
                     );
+                    // Explicit human approval/send resets any active AI anti-loop circuit breaker
+                    // on this conversation.
+                    guard
+                        .responder
+                        .clear_circuit_breaker(&updated_meta.channel, &updated_meta.target);
                     let goal_closure = {
                         let CoreState {
                             dispatch, collab, ..
@@ -2420,6 +2480,61 @@ pub(crate) async fn dispatch_authenticated_command(
                 Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
             }
         }
+        IpcCommand::RunGoal { goal_id } => {
+            let channels = rt.plugins.list_channels().await.unwrap_or_default();
+            let declared_actions = rt
+                .plugins
+                .list_plugin_actions(None)
+                .await
+                .unwrap_or_default();
+            let action_reqs: HashMap<(String, String), bool> = declared_actions
+                .into_iter()
+                .map(|(ch, spec)| ((ch, spec.name), spec.requires_approval))
+                .collect();
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            let timed_out = guard.dispatch.check_timeouts(now_ms);
+            for g in &timed_out {
+                let _ = guard.store.upsert_goal(g);
+            }
+            let res = {
+                let CoreState {
+                    dispatch,
+                    collab,
+                    approvals,
+                    ..
+                } = &mut *guard;
+                dispatch.run_goal(
+                    &req.actor,
+                    &goal_id,
+                    &channels,
+                    &action_reqs,
+                    collab,
+                    approvals,
+                    now_ms,
+                )
+            };
+            match res {
+                Ok(outcome) => {
+                    let CoreState { store, roster, .. } = &mut *guard;
+                    persist_dispatch_outcome(store, roster, &channels, &outcome, now_ms);
+                    IpcResponse::ok(
+                        req_id,
+                        json!({
+                            "goal": outcome.goal,
+                            "topological_order": outcome.topological_order,
+                            "dispatched_steps": outcome.dispatched_steps,
+                            "receipts": outcome.receipts,
+                            "pending_approvals": outcome.pending_approvals,
+                            "handoffs": outcome.recorded_handoffs,
+                            "circuit_broken": outcome.circuit_broken,
+                            "routing_blocked": outcome.routing_blocked
+                        }),
+                    )
+                }
+                Err(err) => IpcResponse::err(req_id, err.code(), err.to_string()),
+            }
+        }
         IpcCommand::CancelGoal { goal_id } => {
             let now_ms = now_unix_ms();
             let mut guard = rt.core.lock().expect("core lock poisoned");
@@ -2550,6 +2665,7 @@ pub(crate) async fn dispatch_authenticated_command(
             contact_id,
             group_id,
         } => {
+            let now_ms = now_unix_ms();
             let guard = rt.core.lock().expect("core lock poisoned");
             let effective = guard.responder.resolve(
                 channel.as_deref(),
@@ -2587,12 +2703,17 @@ pub(crate) async fn dispatch_authenticated_command(
             } else {
                 None
             };
+            let circuit_breaker = match (channel.as_deref(), conversation_id.as_deref()) {
+                (Some(ch), Some(conv)) => guard.responder.active_breaker_for(ch, conv, now_ms),
+                _ => None,
+            };
             IpcResponse::ok(
                 req_id,
                 json!({
                     "effective": effective,
                     "direct_rule": direct_rule,
                     "global_rule": global_rule,
+                    "circuit_breaker": circuit_breaker,
                 }),
             )
         }
@@ -2682,6 +2803,30 @@ pub(crate) async fn dispatch_authenticated_command(
             let guard = rt.core.lock().expect("core lock poisoned");
             let rules = guard.responder.list(channel.as_deref());
             IpcResponse::ok(req_id, json!({ "rules": rules }))
+        }
+        IpcCommand::ResponderEvents {
+            channel,
+            conversation_id,
+            limit,
+        } => {
+            let now_ms = now_unix_ms();
+            let mut guard = rt.core.lock().expect("core lock poisoned");
+            let events =
+                guard
+                    .responder
+                    .list_events(channel.as_deref(), conversation_id.as_deref(), limit);
+            let active_breakers = guard.responder.active_circuit_breakers(
+                channel.as_deref(),
+                conversation_id.as_deref(),
+                now_ms,
+            );
+            IpcResponse::ok(
+                req_id,
+                json!({
+                    "events": events,
+                    "active_breakers": active_breakers,
+                }),
+            )
         }
     }
 }
