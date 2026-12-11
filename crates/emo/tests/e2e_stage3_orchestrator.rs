@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Stage 3 Autonomous Multi-AI Goal Execution Engine & Live Inbound Cascading Responder E2E Suite.
 //!
 //! Spawns real processes against a fresh temporary `$EMO_HOME`:

@@ -2831,11 +2831,10 @@ pub(crate) async fn dispatch_authenticated_command(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn augmented_path_preserves_existing_and_includes_standard_dirs() {
         let home = Path::new("/Users/tester");
