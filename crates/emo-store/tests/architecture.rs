@@ -9,7 +9,8 @@ use emo_proto::{
 use emo_store::{
     APPROVAL_FACT_COLUMNS, FactStore, GOAL_FACT_COLUMNS, GOAL_STEP_FACT_COLUMNS,
     HANDOFF_FACT_COLUMNS, RESPONDER_RULE_COLUMNS, ROSTER_FACT_COLUMNS, SESSION_FACT_COLUMNS,
-    STEP_RECEIPT_FACT_COLUMNS, TASK_FACT_COLUMNS,
+    STEP_RECEIPT_FACT_COLUMNS, SYNC_SCOPE_COLUMNS, SyncResourceType, SyncScope, SyncScopeMode,
+    TASK_FACT_COLUMNS,
 };
 
 #[test]
@@ -47,6 +48,7 @@ fn persisted_schema_matches_exact_metadata_only_allowlist() {
             "step_receipt_facts",
             STEP_RECEIPT_FACT_COLUMNS.iter().copied().collect(),
         ),
+        ("sync_scopes", SYNC_SCOPE_COLUMNS.iter().copied().collect()),
         ("task_facts", TASK_FACT_COLUMNS.iter().copied().collect()),
     ]);
 
@@ -363,6 +365,33 @@ fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
         store.upsert_responder_rule(&responder_rule).unwrap();
         let loaded_rules = store.load_responder_rules().unwrap();
         assert_eq!(loaded_rules, vec![responder_rule]);
+
+        let contact_scope = SyncScope {
+            resource_type: SyncResourceType::Contacts,
+            channel: "feishu".into(),
+            mode: SyncScopeMode::Selected,
+            selected_ids: vec!["ou_1".into(), "oc_grp_1".into(), "ou_1".into()],
+            updated_at_ms: 1_700_000_004_000,
+        };
+        store.upsert_sync_scope(&contact_scope).unwrap();
+        let loaded_scope = store
+            .get_sync_scope(SyncResourceType::Contacts, "feishu")
+            .unwrap()
+            .expect("contact scope persisted");
+        assert_eq!(loaded_scope.mode, SyncScopeMode::Selected);
+        assert_eq!(loaded_scope.selected_ids, vec!["ou_1", "oc_grp_1"]);
+
+        let conv_scope = SyncScope {
+            resource_type: SyncResourceType::Conversations,
+            channel: "feishu".into(),
+            mode: SyncScopeMode::All,
+            selected_ids: vec![],
+            updated_at_ms: 1_700_000_004_500,
+        };
+        store.upsert_sync_scope(&conv_scope).unwrap();
+        let all_scopes = store.load_sync_scopes(None).unwrap();
+        assert_eq!(all_scopes.len(), 2);
+
         store.checkpoint_truncate().unwrap();
     }
 

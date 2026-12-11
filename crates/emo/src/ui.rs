@@ -2,8 +2,8 @@
 //! 100% channel-agnostic, zero external HTTP framework dependencies, single
 //! embedded `ui.html` via `include_str!`.
 
-use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use emo_proto::{
     Actor, GoalBudget, GoalStepSpec, IpcCommand, PluginConversationKind, ResponderPolicy,
     ResponderScope, Visibility, sanitize_avatar_data_uri,
 };
+use emo_store::{FactStore, SyncResourceType, SyncScope, SyncScopeMode};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -628,6 +629,44 @@ async fn handle_http(
                 .map(|v| v["roster"].clone())
                 .unwrap_or_else(|_| json!([]));
             enrich_state_visuals_in_memory(&mut conversations, &mut contacts, &mut roster);
+            let known_channels =
+                collect_known_channels(&channels, &plugins, &[&conversations, &contacts, &roster]);
+            let contact_scopes_map = load_sync_scopes_map(home, SyncResourceType::Contacts);
+            let conversation_scopes_map =
+                load_sync_scopes_map(home, SyncResourceType::Conversations);
+            let scoped_contacts = deduplicate_and_scope_contacts(
+                &contacts,
+                &conversations,
+                &roster,
+                &sessions,
+                &contact_scopes_map,
+                false,
+                None,
+                None,
+                None,
+            );
+            let scoped_conversations = deduplicate_and_scope_conversations(
+                &conversations,
+                &roster,
+                &sessions,
+                &conversation_scopes_map,
+                false,
+                None,
+                None,
+                None,
+            );
+            let contact_scopes = build_scopes_json(
+                &contact_scopes_map,
+                &known_channels,
+                SyncResourceType::Contacts,
+            );
+            let conversation_scopes = build_scopes_json(
+                &conversation_scopes_map,
+                &known_channels,
+                SyncResourceType::Conversations,
+            );
+            let conversations = Value::Array(scoped_conversations);
+            let contacts = Value::Array(scoped_contacts);
             let responder_rules = client
                 .call(IpcCommand::ResponderList { channel: None })
                 .await
@@ -669,6 +708,8 @@ async fn handle_http(
                 "plugins": plugins,
                 "conversations": conversations,
                 "contacts": contacts,
+                "contact_scopes": contact_scopes,
+                "conversation_scopes": conversation_scopes,
                 "messages": messages,
                 "sessions": sessions,
                 "approvals": approvals,
@@ -1418,16 +1459,146 @@ async fn handle_http(
             }
         }
 
+        // ---- Per-Channel Opt-In Loading Scopes (Conversations & Contacts; metadata-only) ----
+        ("GET", "/api/contact-scope") => {
+            handle_get_sync_scope(
+                &mut write_half,
+                client,
+                home,
+                Some(SyncResourceType::Contacts),
+            )
+            .await
+        }
+        ("PUT", "/api/contact-scope") | ("POST", "/api/contact-scope") => {
+            handle_put_sync_scope(
+                &mut write_half,
+                client,
+                home,
+                sse_hub,
+                Some(SyncResourceType::Contacts),
+                &body_bytes,
+            )
+            .await
+        }
+        ("GET", "/api/conversation-scope") => {
+            handle_get_sync_scope(
+                &mut write_half,
+                client,
+                home,
+                Some(SyncResourceType::Conversations),
+            )
+            .await
+        }
+        ("PUT", "/api/conversation-scope") | ("POST", "/api/conversation-scope") => {
+            handle_put_sync_scope(
+                &mut write_half,
+                client,
+                home,
+                sse_hub,
+                Some(SyncResourceType::Conversations),
+                &body_bytes,
+            )
+            .await
+        }
+        ("GET", "/api/sync-scope") => {
+            let rt = query_params
+                .get("resource_type")
+                .and_then(|s| SyncResourceType::parse(s));
+            handle_get_sync_scope(&mut write_half, client, home, rt).await
+        }
+        ("PUT", "/api/sync-scope") | ("POST", "/api/sync-scope") => {
+            handle_put_sync_scope(&mut write_half, client, home, sse_hub, None, &body_bytes).await
+        }
+
         // ---- Conversations, Contacts, On-Demand History & Compose ----
         ("GET", "/api/conversations") => {
             let channel = query_params
                 .get("channel")
                 .cloned()
                 .filter(|s| !s.trim().is_empty());
-            forward_ipc(
+            let q = query_params
+                .get("query")
+                .cloned()
+                .filter(|s| !s.trim().is_empty());
+            let limit = query_params
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok());
+            let include_unscoped = query_params
+                .get("include_unscoped")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+            let mut conversations = match client
+                .call(IpcCommand::ListConversations {
+                    channel: channel.clone(),
+                })
+                .await
+            {
+                Ok(v) => v["conversations"].clone(),
+                Err(err) => return write_daemon_err(&mut write_half, err).await,
+            };
+            let mut contacts = client
+                .call(IpcCommand::ListContacts {
+                    channel: channel.clone(),
+                    query: None,
+                    limit: Some(250),
+                })
+                .await
+                .map(|v| v["contacts"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let mut roster = client
+                .call(IpcCommand::ListRoster {
+                    channel: channel.clone(),
+                    group_tag: None,
+                    ai_only: false,
+                })
+                .await
+                .map(|v| v["roster"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let sessions = client
+                .call(IpcCommand::ListSessions)
+                .await
+                .map(|v| v["sessions"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let channels_val = client
+                .call(IpcCommand::ListChannels)
+                .await
+                .map(|v| v["channels"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let plugins_val = client
+                .call(IpcCommand::ListPlugins)
+                .await
+                .map(|v| v["plugins"].clone())
+                .unwrap_or_else(|_| json!([]));
+
+            enrich_state_visuals_in_memory(&mut conversations, &mut contacts, &mut roster);
+            let scopes_map = load_sync_scopes_map(home, SyncResourceType::Conversations);
+            let known_channels = collect_known_channels(
+                &channels_val,
+                &plugins_val,
+                &[&conversations, &contacts, &roster],
+            );
+            let scoped = deduplicate_and_scope_conversations(
+                &conversations,
+                &roster,
+                &sessions,
+                &scopes_map,
+                include_unscoped,
+                channel.as_deref(),
+                q.as_deref(),
+                limit,
+            );
+            let scopes = build_scopes_json(
+                &scopes_map,
+                &known_channels,
+                SyncResourceType::Conversations,
+            );
+            write_json(
                 &mut write_half,
-                client,
-                IpcCommand::ListConversations { channel },
+                200,
+                &json!({
+                    "conversations": scoped,
+                    "scopes": scopes,
+                }),
             )
             .await
         }
@@ -1435,19 +1606,88 @@ async fn handle_http(
             let channel = query_params
                 .get("channel")
                 .cloned()
-                .filter(|s| !s.is_empty());
-            let q = query_params.get("query").cloned().filter(|s| !s.is_empty());
+                .filter(|s| !s.trim().is_empty());
+            let q = query_params
+                .get("query")
+                .cloned()
+                .filter(|s| !s.trim().is_empty());
             let limit = query_params
                 .get("limit")
                 .and_then(|s| s.parse::<usize>().ok());
-            forward_ipc(
+            let include_unscoped = query_params
+                .get("include_unscoped")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+            let mut contacts = match client
+                .call(IpcCommand::ListContacts {
+                    channel: channel.clone(),
+                    query: q.clone(),
+                    limit: Some(500),
+                })
+                .await
+            {
+                Ok(v) => v["contacts"].clone(),
+                Err(err) => return write_daemon_err(&mut write_half, err).await,
+            };
+            let mut conversations = client
+                .call(IpcCommand::ListConversations {
+                    channel: channel.clone(),
+                })
+                .await
+                .map(|v| v["conversations"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let mut roster = client
+                .call(IpcCommand::ListRoster {
+                    channel: channel.clone(),
+                    group_tag: None,
+                    ai_only: false,
+                })
+                .await
+                .map(|v| v["roster"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let sessions = client
+                .call(IpcCommand::ListSessions)
+                .await
+                .map(|v| v["sessions"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let channels_val = client
+                .call(IpcCommand::ListChannels)
+                .await
+                .map(|v| v["channels"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let plugins_val = client
+                .call(IpcCommand::ListPlugins)
+                .await
+                .map(|v| v["plugins"].clone())
+                .unwrap_or_else(|_| json!([]));
+
+            enrich_state_visuals_in_memory(&mut conversations, &mut contacts, &mut roster);
+            let scopes_map = load_sync_scopes_map(home, SyncResourceType::Contacts);
+            let known_channels = collect_known_channels(
+                &channels_val,
+                &plugins_val,
+                &[&conversations, &contacts, &roster],
+            );
+            let scoped = deduplicate_and_scope_contacts(
+                &contacts,
+                &conversations,
+                &roster,
+                &sessions,
+                &scopes_map,
+                include_unscoped,
+                channel.as_deref(),
+                q.as_deref(),
+                limit,
+            );
+            let scopes =
+                build_scopes_json(&scopes_map, &known_channels, SyncResourceType::Contacts);
+            write_json(
                 &mut write_half,
-                client,
-                IpcCommand::ListContacts {
-                    channel,
-                    query: q,
-                    limit,
-                },
+                200,
+                &json!({
+                    "contacts": scoped,
+                    "scopes": scopes,
+                }),
             )
             .await
         }
@@ -2414,6 +2654,820 @@ fn enrich_state_visuals_in_memory(
             }
         }
     }
+}
+
+fn load_sync_scopes_map(home: &EmoHome, rt: SyncResourceType) -> BTreeMap<String, SyncScope> {
+    let Ok(store) = FactStore::open(home.facts_db_path()) else {
+        return BTreeMap::new();
+    };
+    let Ok(rows) = store.load_sync_scopes(Some(rt)) else {
+        return BTreeMap::new();
+    };
+    rows.into_iter().map(|s| (s.channel.clone(), s)).collect()
+}
+
+fn collect_known_channels(
+    channels: &Value,
+    plugins: &Value,
+    extras: &[&Value],
+) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    if let Some(arr) = channels.as_array() {
+        for item in arr {
+            if let Some(ch) = item
+                .get("channel_id")
+                .or_else(|| item.get("channel"))
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                set.insert(ch.to_string());
+            }
+        }
+    }
+    if let Some(arr) = plugins.as_array() {
+        for item in arr {
+            if let Some(ch) = item
+                .get("channel_id")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                set.insert(ch.to_string());
+            }
+        }
+    }
+    for extra in extras {
+        if let Some(arr) = extra.as_array() {
+            for item in arr {
+                if let Some(ch) = item
+                    .get("channel")
+                    .or_else(|| item.get("channel_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    set.insert(ch.to_string());
+                }
+            }
+        }
+    }
+    set
+}
+
+fn scope_to_json(channel: &str, rt: SyncResourceType, scope: Option<&SyncScope>) -> Value {
+    match scope {
+        Some(s) => json!({
+            "channel": channel,
+            "resource_type": rt.as_str(),
+            "mode": s.mode.as_str(),
+            "selected_ids": s.selected_ids,
+            "updated_at_ms": s.updated_at_ms,
+        }),
+        None => json!({
+            "channel": channel,
+            "resource_type": rt.as_str(),
+            "mode": SyncScopeMode::Selected.as_str(),
+            "selected_ids": [],
+            "updated_at_ms": 0,
+        }),
+    }
+}
+
+fn build_scopes_json(
+    scopes_map: &BTreeMap<String, SyncScope>,
+    known_channels: &BTreeSet<String>,
+    rt: SyncResourceType,
+) -> Vec<Value> {
+    let mut all_channels = known_channels.clone();
+    for ch in scopes_map.keys() {
+        all_channels.insert(ch.clone());
+    }
+    all_channels
+        .into_iter()
+        .map(|ch| scope_to_json(&ch, rt, scopes_map.get(&ch)))
+        .collect()
+}
+
+fn collect_roster_and_active_keys(roster: &Value, sessions: &Value) -> BTreeSet<(String, String)> {
+    let mut keys = BTreeSet::new();
+    if let Some(arr) = roster.as_array() {
+        for item in arr {
+            if let (Some(ch), Some(cid)) = (
+                item.get("channel_id")
+                    .or_else(|| item.get("channel"))
+                    .and_then(Value::as_str),
+                item.get("conversation_id").and_then(Value::as_str),
+            ) {
+                keys.insert((ch.to_string(), cid.to_string()));
+            }
+        }
+    }
+    if let Some(arr) = sessions.as_array() {
+        for item in arr {
+            let state = item.get("state").and_then(Value::as_str).unwrap_or("");
+            if state == "resolved" {
+                continue;
+            }
+            if let (Some(ch), Some(cid)) = (
+                item.get("channel").and_then(Value::as_str),
+                item.get("conversation_id").and_then(Value::as_str),
+            ) {
+                keys.insert((ch.to_string(), cid.to_string()));
+            }
+        }
+    }
+    keys
+}
+
+#[derive(Debug, Clone)]
+struct ContactCandidate {
+    channel: String,
+    contact_id: String,
+    display_name: String,
+    kind: String,
+    handle: String,
+    avatar: Option<String>,
+    owner_name: Option<String>,
+    owner_avatar: Option<String>,
+    from_contacts: bool,
+    alias_ids: BTreeSet<String>,
+}
+
+fn normalize_contact_kind(raw: Option<&str>) -> String {
+    match raw.unwrap_or("direct").trim().to_ascii_lowercase().as_str() {
+        "group" | "channel" => "group".to_string(),
+        _ => "direct".to_string(),
+    }
+}
+
+fn merge_candidate_metadata(dst: &mut ContactCandidate, src: &ContactCandidate) {
+    if (dst.display_name.trim().is_empty() || dst.display_name == dst.contact_id)
+        && !src.display_name.trim().is_empty()
+    {
+        dst.display_name = src.display_name.clone();
+    }
+    if dst.kind != "group" && src.kind == "group" {
+        dst.kind = "group".to_string();
+    }
+    if dst.handle.trim().is_empty() && !src.handle.trim().is_empty() {
+        dst.handle = src.handle.clone();
+    }
+    if dst.avatar.is_none() && src.avatar.is_some() {
+        dst.avatar = src.avatar.clone();
+    }
+    if dst.owner_name.is_none() && src.owner_name.is_some() {
+        dst.owner_name = src.owner_name.clone();
+    }
+    if dst.owner_avatar.is_none() && src.owner_avatar.is_some() {
+        dst.owner_avatar = src.owner_avatar.clone();
+    }
+    dst.from_contacts = dst.from_contacts || src.from_contacts;
+    dst.alias_ids.insert(src.contact_id.clone());
+    for alias in &src.alias_ids {
+        dst.alias_ids.insert(alias.clone());
+    }
+}
+
+fn candidate_matches_selected(c: &ContactCandidate, scope: Option<&SyncScope>) -> bool {
+    let Some(s) = scope else {
+        return false;
+    };
+    s.selected_ids
+        .iter()
+        .any(|id| id == &c.contact_id || c.alias_ids.contains(id))
+}
+
+fn candidate_in_roster(c: &ContactCandidate, roster_keys: &BTreeSet<(String, String)>) -> bool {
+    roster_keys.contains(&(c.channel.clone(), c.contact_id.clone()))
+        || c.alias_ids
+            .iter()
+            .any(|id| roster_keys.contains(&(c.channel.clone(), id.clone())))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deduplicate_and_scope_contacts(
+    raw_contacts: &Value,
+    raw_conversations: &Value,
+    roster: &Value,
+    sessions: &Value,
+    scopes: &BTreeMap<String, SyncScope>,
+    include_unscoped: bool,
+    channel_filter: Option<&str>,
+    query: Option<&str>,
+    limit: Option<usize>,
+) -> Vec<Value> {
+    let roster_keys = collect_roster_and_active_keys(roster, sessions);
+    let mut by_id: BTreeMap<(String, String), ContactCandidate> = BTreeMap::new();
+
+    let mut ingest = |cand: ContactCandidate| {
+        if let Some(ch_f) = channel_filter
+            && cand.channel != ch_f
+        {
+            return;
+        }
+        let key = (cand.channel.clone(), cand.contact_id.clone());
+        if let Some(existing) = by_id.get_mut(&key) {
+            merge_candidate_metadata(existing, &cand);
+        } else {
+            by_id.insert(key, cand);
+        }
+    };
+
+    if let Some(arr) = raw_contacts.as_array() {
+        for item in arr {
+            let Some(ch) = item
+                .get("channel")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(cid) = item
+                .get("contact_id")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let display_name = item
+                .get("display_name")
+                .or_else(|| item.get("title"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(cid)
+                .to_string();
+            let kind = normalize_contact_kind(item.get("kind").and_then(Value::as_str));
+            let handle = item
+                .get("handle")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let avatar = item
+                .get("avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            let owner_name = item
+                .get("owner_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let owner_avatar = item
+                .get("owner_avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            ingest(ContactCandidate {
+                channel: ch.to_string(),
+                contact_id: cid.to_string(),
+                display_name,
+                kind,
+                handle,
+                avatar,
+                owner_name,
+                owner_avatar,
+                from_contacts: true,
+                alias_ids: BTreeSet::new(),
+            });
+        }
+    }
+
+    if let Some(arr) = raw_conversations.as_array() {
+        for item in arr {
+            let Some(ch) = item
+                .get("channel")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(cid) = item
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let display_name = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(cid)
+                .to_string();
+            let kind = normalize_contact_kind(item.get("kind").and_then(Value::as_str));
+            let avatar = item
+                .get("avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            let owner_name = item
+                .get("owner_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let owner_avatar = item
+                .get("owner_avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            ingest(ContactCandidate {
+                channel: ch.to_string(),
+                contact_id: cid.to_string(),
+                display_name,
+                kind,
+                handle: String::new(),
+                avatar,
+                owner_name,
+                owner_avatar,
+                from_contacts: false,
+                alias_ids: BTreeSet::new(),
+            });
+        }
+    }
+
+    if let Some(arr) = roster.as_array() {
+        for item in arr {
+            let Some(ch) = item
+                .get("channel_id")
+                .or_else(|| item.get("channel"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(cid) = item
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let display_name = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(cid)
+                .to_string();
+            let kind = normalize_contact_kind(item.get("kind").and_then(Value::as_str));
+            let avatar = item
+                .get("avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            let owner_name = item
+                .get("owner_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let owner_avatar = item
+                .get("owner_avatar")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            ingest(ContactCandidate {
+                channel: ch.to_string(),
+                contact_id: cid.to_string(),
+                display_name,
+                kind,
+                handle: String::new(),
+                avatar,
+                owner_name,
+                owner_avatar,
+                from_contacts: false,
+                alias_ids: BTreeSet::new(),
+            });
+        }
+    }
+
+    // Step 2: Collapse identical duplicate entries sharing `(channel, kind, trimmed_name, owner_name)`
+    // (e.g. Feishu user contact `ou_...` + DM conversation `oc_...`, or duplicate group records).
+    let mut by_identity: BTreeMap<(String, String, String, String), Vec<ContactCandidate>> =
+        BTreeMap::new();
+    for cand in by_id.into_values() {
+        let norm_name = cand.display_name.trim().to_lowercase();
+        let norm_owner = cand
+            .owner_name
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let dedup_key = if norm_name.is_empty() {
+            (
+                cand.channel.clone(),
+                cand.kind.clone(),
+                cand.contact_id.clone(),
+                norm_owner,
+            )
+        } else {
+            (
+                cand.channel.clone(),
+                cand.kind.clone(),
+                norm_name,
+                norm_owner,
+            )
+        };
+        by_identity.entry(dedup_key).or_default().push(cand);
+    }
+
+    let mut deduped: Vec<ContactCandidate> = Vec::with_capacity(by_identity.len());
+    for mut group in by_identity.into_values() {
+        group.sort_by(|a, b| {
+            let scope_a = scopes.get(&a.channel);
+            let scope_b = scopes.get(&b.channel);
+            let score = |c: &ContactCandidate, sc: Option<&SyncScope>| {
+                (
+                    candidate_matches_selected(c, sc),
+                    candidate_in_roster(c, &roster_keys),
+                    c.avatar.is_some(),
+                    c.owner_avatar.is_some(),
+                    c.owner_name.is_some(),
+                    !c.handle.is_empty(),
+                    if c.kind == "direct" {
+                        c.from_contacts
+                    } else {
+                        !c.from_contacts
+                    },
+                )
+            };
+            score(b, scope_b)
+                .cmp(&score(a, scope_a))
+                .then_with(|| a.contact_id.cmp(&b.contact_id))
+        });
+        let mut winner = group.remove(0);
+        for loser in group {
+            merge_candidate_metadata(&mut winner, &loser);
+        }
+        deduped.push(winner);
+    }
+
+    let q_lower = query
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+
+    let mut out: Vec<Value> = Vec::new();
+    deduped.sort_by(|a, b| {
+        a.display_name
+            .to_lowercase()
+            .cmp(&b.display_name.to_lowercase())
+            .then_with(|| a.channel.cmp(&b.channel))
+            .then_with(|| a.contact_id.cmp(&b.contact_id))
+    });
+
+    for cand in deduped {
+        if let Some(ref ql) = q_lower {
+            let hay = format!(
+                "{} {} {} {} {}",
+                cand.display_name,
+                cand.contact_id,
+                cand.handle,
+                cand.owner_name.as_deref().unwrap_or(""),
+                cand.channel
+            )
+            .to_lowercase();
+            if !hay.contains(ql) {
+                continue;
+            }
+        }
+
+        let scope = scopes.get(&cand.channel);
+        let mode = scope.map(|s| s.mode).unwrap_or(SyncScopeMode::Selected);
+        let is_selected = candidate_matches_selected(&cand, scope);
+        let in_roster = candidate_in_roster(&cand, &roster_keys);
+
+        if !include_unscoped && mode != SyncScopeMode::All && !is_selected && !in_roster {
+            continue;
+        }
+
+        let mut obj = serde_json::Map::new();
+        obj.insert("channel".into(), json!(cand.channel));
+        obj.insert("contact_id".into(), json!(cand.contact_id));
+        obj.insert("display_name".into(), json!(cand.display_name));
+        obj.insert("kind".into(), json!(cand.kind));
+        obj.insert("handle".into(), json!(cand.handle));
+        if let Some(av) = cand.avatar {
+            obj.insert("avatar".into(), json!(av));
+        }
+        if let Some(on) = cand.owner_name {
+            obj.insert("owner_name".into(), json!(on));
+        }
+        if let Some(oa) = cand.owner_avatar {
+            obj.insert("owner_avatar".into(), json!(oa));
+        }
+        if include_unscoped {
+            obj.insert("selected".into(), json!(is_selected));
+        }
+        obj.insert("in_roster".into(), json!(in_roster));
+        out.push(Value::Object(obj));
+        if let Some(lim) = limit
+            && out.len() >= lim
+        {
+            break;
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deduplicate_and_scope_conversations(
+    raw_conversations: &Value,
+    roster: &Value,
+    sessions: &Value,
+    scopes: &BTreeMap<String, SyncScope>,
+    include_unscoped: bool,
+    channel_filter: Option<&str>,
+    query: Option<&str>,
+    limit: Option<usize>,
+) -> Vec<Value> {
+    let roster_keys = collect_roster_and_active_keys(roster, sessions);
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let q_lower = query
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let mut out = Vec::new();
+
+    if let Some(arr) = raw_conversations.as_array() {
+        for item in arr {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(ch) = obj
+                .get("channel")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(cid) = obj
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if let Some(ch_f) = channel_filter
+                && ch != ch_f
+            {
+                continue;
+            }
+            if !seen.insert((ch.to_string(), cid.to_string())) {
+                continue;
+            }
+
+            if let Some(ref ql) = q_lower {
+                let title = obj.get("title").and_then(Value::as_str).unwrap_or("");
+                let owner = obj.get("owner_name").and_then(Value::as_str).unwrap_or("");
+                let hay = format!("{title} {cid} {owner} {ch}").to_lowercase();
+                if !hay.contains(ql) {
+                    continue;
+                }
+            }
+
+            let scope = scopes.get(ch);
+            let mode = scope.map(|s| s.mode).unwrap_or(SyncScopeMode::Selected);
+            let is_selected = scope
+                .map(|s| s.selected_ids.iter().any(|id| id == cid))
+                .unwrap_or(false);
+            let in_roster = roster_keys.contains(&(ch.to_string(), cid.to_string()));
+
+            if !include_unscoped && mode != SyncScopeMode::All && !is_selected && !in_roster {
+                continue;
+            }
+
+            let mut cloned = obj.clone();
+            if include_unscoped {
+                cloned.insert("selected".into(), json!(is_selected));
+                cloned.insert("in_roster".into(), json!(in_roster));
+            }
+            out.push(Value::Object(cloned));
+            if let Some(lim) = limit
+                && out.len() >= lim
+            {
+                break;
+            }
+        }
+    }
+    out
+}
+
+async fn handle_get_sync_scope<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    client: &IpcClient,
+    home: &EmoHome,
+    resource_type: Option<SyncResourceType>,
+) -> Result<(), String> {
+    let channels = client
+        .call(IpcCommand::ListChannels)
+        .await
+        .map(|v| v["channels"].clone())
+        .unwrap_or_else(|_| json!([]));
+    let plugins = client
+        .call(IpcCommand::ListPlugins)
+        .await
+        .map(|v| v["plugins"].clone())
+        .unwrap_or_else(|_| json!([]));
+    let known = collect_known_channels(&channels, &plugins, &[]);
+
+    if let Some(rt) = resource_type {
+        let map = load_sync_scopes_map(home, rt);
+        let scopes = build_scopes_json(&map, &known, rt);
+        write_json(
+            writer,
+            200,
+            &json!({
+                "resource_type": rt.as_str(),
+                "scopes": scopes,
+            }),
+        )
+        .await
+    } else {
+        let ct_map = load_sync_scopes_map(home, SyncResourceType::Contacts);
+        let cv_map = load_sync_scopes_map(home, SyncResourceType::Conversations);
+        write_json(
+            writer,
+            200,
+            &json!({
+                "contact_scopes": build_scopes_json(&ct_map, &known, SyncResourceType::Contacts),
+                "conversation_scopes": build_scopes_json(&cv_map, &known, SyncResourceType::Conversations),
+            }),
+        )
+        .await
+    }
+}
+
+async fn handle_put_sync_scope<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    client: &IpcClient,
+    home: &EmoHome,
+    sse_hub: &SseHub,
+    fixed_resource_type: Option<SyncResourceType>,
+    body_bytes: &[u8],
+) -> Result<(), String> {
+    let req_body: Value = match serde_json::from_slice(body_bytes) {
+        Ok(v) => v,
+        Err(_) => return write_json(writer, 400, &json!({"error": "invalid JSON"})).await,
+    };
+
+    let rt = match fixed_resource_type.or_else(|| {
+        req_body
+            .get("resource_type")
+            .and_then(Value::as_str)
+            .and_then(SyncResourceType::parse)
+    }) {
+        Some(rt) => rt,
+        None => {
+            return write_json(
+                writer,
+                400,
+                &json!({"error": "missing or invalid `resource_type` (expected `contacts` or `conversations`)"}),
+            )
+            .await;
+        }
+    };
+
+    let Some(channel) = req_body
+        .get("channel")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return write_json(writer, 400, &json!({"error": "missing `channel`"})).await;
+    };
+
+    let Some(mode) = req_body
+        .get("mode")
+        .and_then(Value::as_str)
+        .and_then(SyncScopeMode::parse)
+    else {
+        return write_json(
+            writer,
+            400,
+            &json!({"error": "invalid `mode` (expected `selected` or `all`)"}),
+        )
+        .await;
+    };
+
+    let store = match FactStore::open(home.facts_db_path()) {
+        Ok(s) => s,
+        Err(err) => {
+            return write_json(
+                writer,
+                500,
+                &json!({"error": format!("failed to open metadata store: {err}")}),
+            )
+            .await;
+        }
+    };
+
+    // Preserve previously picked selected_ids when toggling mode without passing selected_ids explicitly.
+    let selected_ids: Vec<String> = match req_body.get("selected_ids") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Some(Value::Null) | None => store
+            .get_sync_scope(rt, channel)
+            .ok()
+            .flatten()
+            .map(|s| s.selected_ids)
+            .unwrap_or_default(),
+        Some(_) => {
+            return write_json(
+                writer,
+                400,
+                &json!({"error": "`selected_ids` must be an array of strings"}),
+            )
+            .await;
+        }
+    };
+
+    let now_ms = now_unix_ms();
+    let scope = SyncScope {
+        resource_type: rt,
+        channel: channel.to_string(),
+        mode,
+        selected_ids,
+        updated_at_ms: i64::try_from(now_ms).unwrap_or(i64::MAX),
+    };
+
+    if let Err(err) = store.upsert_sync_scope(&scope) {
+        return write_json(
+            writer,
+            400,
+            &json!({"error": format!("failed to persist sync scope: {err}")}),
+        )
+        .await;
+    }
+
+    let persisted = store
+        .get_sync_scope(rt, channel)
+        .ok()
+        .flatten()
+        .unwrap_or(scope);
+    let channels = client
+        .call(IpcCommand::ListChannels)
+        .await
+        .map(|v| v["channels"].clone())
+        .unwrap_or_else(|_| json!([]));
+    let plugins = client
+        .call(IpcCommand::ListPlugins)
+        .await
+        .map(|v| v["plugins"].clone())
+        .unwrap_or_else(|_| json!([]));
+    let known = collect_known_channels(&channels, &plugins, &[]);
+    let scopes_map = load_sync_scopes_map(home, rt);
+    let scopes = build_scopes_json(&scopes_map, &known, rt);
+
+    let event_name = match rt {
+        SyncResourceType::Contacts => "contact_scope_updated",
+        SyncResourceType::Conversations => "conversation_scope_updated",
+    };
+    sse_hub.publish(
+        event_name,
+        &json!({
+            "ts_ms": now_ms,
+            "resource_type": rt.as_str(),
+            "channel": channel,
+            "mode": persisted.mode.as_str(),
+            "selected_count": persisted.selected_ids.len(),
+        }),
+    );
+    if rt == SyncResourceType::Conversations {
+        sse_hub.publish(
+            "conversations_updated",
+            &json!({
+                "ts_ms": now_ms,
+                "channel": channel,
+            }),
+        );
+    }
+
+    write_json(
+        writer,
+        200,
+        &json!({
+            "scope": scope_to_json(channel, rt, Some(&persisted)),
+            "scopes": scopes,
+        }),
+    )
+    .await
 }
 
 async fn forward_ipc<W: AsyncWriteExt + Unpin>(
@@ -3548,5 +4602,197 @@ mod tests {
             fallback["hint"],
             json!("授予辅助功能权限后可精准定位到具体联系人/会话行")
         );
+    }
+
+    #[test]
+    fn contact_dedup_collapses_duplicate_names_and_enforces_opt_in_default_scope() {
+        let avatar_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+        let raw_contacts = json!([
+            { "channel": "feishu", "contact_id": "ou_chen_1", "display_name": "陈大我", "kind": "direct", "handle": "chen@example.com", "avatar": avatar_uri },
+            { "channel": "feishu", "contact_id": "ou_chen_2", "display_name": " 陈大我 ", "kind": "direct", "handle": "" },
+            { "channel": "feishu", "contact_id": "ou_gu_1", "display_name": "顾玮君", "kind": "direct" }
+        ]);
+        let raw_convs = json!([
+            { "channel": "feishu", "conversation_id": "oc_dm_gu", "title": "顾玮君", "kind": "direct", "avatar": avatar_uri },
+            { "channel": "feishu", "conversation_id": "oc_grp_11_a", "title": "11", "kind": "group", "owner_name": "Frank" },
+            { "channel": "feishu", "conversation_id": "oc_grp_11_b", "title": "11", "kind": "group", "owner_name": "Frank", "avatar": avatar_uri }
+        ]);
+        let roster = json!([]);
+        let sessions = json!([]);
+        let empty_scopes = BTreeMap::new();
+
+        // 1. Default opt-in scope returns 0 unscoped contacts!
+        let default_scoped = deduplicate_and_scope_contacts(
+            &raw_contacts,
+            &raw_convs,
+            &roster,
+            &sessions,
+            &empty_scopes,
+            false,
+            None,
+            None,
+            None,
+        );
+        assert!(
+            default_scoped.is_empty(),
+            "default selected scope must not auto-dump unscoped contacts: {default_scoped:?}"
+        );
+
+        // 2. include_unscoped=true returns strictly deduplicated contacts + groups, preferring richer avatar rows.
+        let unscoped = deduplicate_and_scope_contacts(
+            &raw_contacts,
+            &raw_convs,
+            &roster,
+            &sessions,
+            &empty_scopes,
+            true,
+            Some("feishu"),
+            None,
+            None,
+        );
+        assert_eq!(unscoped.len(), 3, "duplicates must collapse: {unscoped:?}");
+        let grp11 = unscoped.iter().find(|c| c["display_name"] == "11").unwrap();
+        assert_eq!(grp11["contact_id"], "oc_grp_11_b");
+        assert_eq!(grp11["avatar"], avatar_uri);
+        assert_eq!(grp11["selected"], json!(false));
+
+        let chen = unscoped
+            .iter()
+            .find(|c| c["display_name"] == "陈大我")
+            .unwrap();
+        assert_eq!(chen["contact_id"], "ou_chen_1");
+        assert_eq!(chen["avatar"], avatar_uri);
+
+        // 3. Selected scope with specific ID returns ONLY that contact/group.
+        let mut selected_scopes = BTreeMap::new();
+        selected_scopes.insert(
+            "feishu".to_string(),
+            SyncScope {
+                resource_type: SyncResourceType::Contacts,
+                channel: "feishu".into(),
+                mode: SyncScopeMode::Selected,
+                selected_ids: vec!["ou_chen_1".into()],
+                updated_at_ms: 100,
+            },
+        );
+        let only_selected = deduplicate_and_scope_contacts(
+            &raw_contacts,
+            &raw_convs,
+            &roster,
+            &sessions,
+            &selected_scopes,
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(only_selected.len(), 1);
+        assert_eq!(only_selected[0]["contact_id"], "ou_chen_1");
+
+        // 4. Mode = All returns all 3 deduplicated entries for feishu.
+        let mut all_scopes = BTreeMap::new();
+        all_scopes.insert(
+            "feishu".to_string(),
+            SyncScope {
+                resource_type: SyncResourceType::Contacts,
+                channel: "feishu".into(),
+                mode: SyncScopeMode::All,
+                selected_ids: vec![],
+                updated_at_ms: 200,
+            },
+        );
+        let all_res = deduplicate_and_scope_contacts(
+            &raw_contacts,
+            &raw_convs,
+            &roster,
+            &sessions,
+            &all_scopes,
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(all_res.len(), 3);
+    }
+
+    #[test]
+    fn conversation_scope_defaults_to_opt_in_and_preserves_roster_entries() {
+        let raw_convs = json!([
+            { "channel": "feishu", "conversation_id": "oc_1", "title": "AIHOT", "kind": "group" },
+            { "channel": "feishu", "conversation_id": "oc_2", "title": "Team", "kind": "group" },
+            { "channel": "mail", "conversation_id": "mail_1", "title": "Inbox", "kind": "direct" }
+        ]);
+        let empty_roster = json!([]);
+        let sessions = json!([]);
+        let empty_scopes = BTreeMap::new();
+
+        // Default: 0 unscoped conversations dumped!
+        let default_out = deduplicate_and_scope_conversations(
+            &raw_convs,
+            &empty_roster,
+            &sessions,
+            &empty_scopes,
+            false,
+            None,
+            None,
+            None,
+        );
+        assert!(default_out.is_empty());
+
+        // Pinned roster entry still surfaces automatically even in default selected mode.
+        let pinned_roster = json!([
+            { "channel_id": "feishu", "conversation_id": "oc_2", "title": "Team", "pinned": true }
+        ]);
+        let with_roster = deduplicate_and_scope_conversations(
+            &raw_convs,
+            &pinned_roster,
+            &sessions,
+            &empty_scopes,
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(with_roster.len(), 1);
+        assert_eq!(with_roster[0]["conversation_id"], "oc_2");
+
+        // Selected IDs on feishu + All on mail.
+        let mut scopes = BTreeMap::new();
+        scopes.insert(
+            "feishu".into(),
+            SyncScope {
+                resource_type: SyncResourceType::Conversations,
+                channel: "feishu".into(),
+                mode: SyncScopeMode::Selected,
+                selected_ids: vec!["oc_1".into()],
+                updated_at_ms: 100,
+            },
+        );
+        scopes.insert(
+            "mail".into(),
+            SyncScope {
+                resource_type: SyncResourceType::Conversations,
+                channel: "mail".into(),
+                mode: SyncScopeMode::All,
+                selected_ids: vec![],
+                updated_at_ms: 100,
+            },
+        );
+        let scoped = deduplicate_and_scope_conversations(
+            &raw_convs,
+            &empty_roster,
+            &sessions,
+            &scopes,
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(scoped.len(), 2);
+        let ids: Vec<&str> = scoped
+            .iter()
+            .filter_map(|v| v["conversation_id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["oc_1", "mail_1"]);
     }
 }

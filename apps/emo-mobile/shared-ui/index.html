@@ -1689,7 +1689,7 @@
       bubble.className =
         "msg-bubble " + (m.direction === "outbound" ? "out" : "in") + (isGrouped ? " grouped" : "");
 
-      if (!isGrouped) {
+      if (!isGrouped && senderId && !isOpaqueMobileSenderHash(senderId)) {
         const sender = document.createElement("div");
         sender.className = "msg-sender";
         sender.textContent = senderId;
@@ -1724,15 +1724,77 @@
     }
   }
 
+  function isOpaqueMobileSenderHash(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return true;
+    if (/^sha256:/i.test(s)) return true;
+    if (/^[a-f0-9]{32,}$/i.test(s)) return true;
+    return false;
+  }
+
   function renderMobileRichText(raw) {
     const frag = document.createDocumentFragment();
     const str = raw == null ? "" : String(raw);
     const fenceRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
     let last = 0;
     let match;
+    const sanitizeUrl = (u) => {
+      try {
+        const parsed = new URL(u);
+        if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.href;
+      } catch (_) {}
+      return null;
+    };
+    const appendRichSegment = (parent, text) => {
+      const tokenRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>"'`]+)/g;
+      let li = 0;
+      let tm;
+      while ((tm = tokenRe.exec(text)) !== null) {
+        if (tm.index > li) parent.appendChild(document.createTextNode(text.slice(li, tm.index)));
+        if (tm[1] !== undefined && tm[2] !== undefined) {
+          const href = sanitizeUrl(tm[2]);
+          if (href) {
+            const a = document.createElement("a");
+            a.className = "msg-link";
+            a.href = href;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = tm[1];
+            parent.appendChild(a);
+          } else {
+            parent.appendChild(document.createTextNode(tm[0]));
+          }
+        } else if (tm[3] !== undefined) {
+          const strong = document.createElement("strong");
+          appendRichSegment(strong, tm[3]);
+          parent.appendChild(strong);
+        } else if (tm[4] !== undefined) {
+          let u = tm[4];
+          let trail = "";
+          while (u.length > 8 && /[.,);!?\]】）》」』]+$/.test(u)) {
+            trail = u.slice(-1) + trail;
+            u = u.slice(0, -1);
+          }
+          const href = sanitizeUrl(u);
+          if (href) {
+            const a = document.createElement("a");
+            a.className = "msg-link";
+            a.href = href;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = u;
+            parent.appendChild(a);
+          } else {
+            parent.appendChild(document.createTextNode(u));
+          }
+          if (trail) parent.appendChild(document.createTextNode(trail));
+        }
+        li = tm.index + tm[0].length;
+      }
+      if (li < text.length) parent.appendChild(document.createTextNode(text.slice(li)));
+    };
     const appendInline = (parent, s) => {
       const parts = s.split(/(`[^`\n]+`)/g);
-      const urlRe = /(https?:\/\/[^\s<>"'`]+)/g;
       for (const p of parts) {
         if (!p) continue;
         if (p.length >= 3 && p.startsWith("`") && p.endsWith("`")) {
@@ -1742,37 +1804,7 @@
           parent.appendChild(code);
           continue;
         }
-        let li = 0;
-        urlRe.lastIndex = 0;
-        let um;
-        while ((um = urlRe.exec(p)) !== null) {
-          if (um.index > li) parent.appendChild(document.createTextNode(p.slice(li, um.index)));
-          let u = um[1];
-          let trail = "";
-          while (u.length > 8 && /[.,);!?\]】）》」』]+$/.test(u)) {
-            trail = u.slice(-1) + trail;
-            u = u.slice(0, -1);
-          }
-          try {
-            const parsed = new URL(u);
-            if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-              const a = document.createElement("a");
-              a.className = "msg-link";
-              a.href = parsed.href;
-              a.target = "_blank";
-              a.rel = "noopener noreferrer";
-              a.textContent = u;
-              parent.appendChild(a);
-            } else {
-              parent.appendChild(document.createTextNode(u));
-            }
-          } catch (_) {
-            parent.appendChild(document.createTextNode(u));
-          }
-          if (trail) parent.appendChild(document.createTextNode(trail));
-          li = um.index + um[1].length;
-        }
-        if (li < p.length) parent.appendChild(document.createTextNode(p.slice(li)));
+        appendRichSegment(parent, p);
       }
     };
     while ((match = fenceRe.exec(str)) !== null) {

@@ -3112,12 +3112,308 @@
     color: var(--text);
     border-color: var(--border-control-hover);
   }
+
+  /* Native whole-window drag chrome regions */
+  [data-drag-region="true"] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* Rich message bold emphasis */
+  .bubble-text strong {
+    font-weight: 600;
+    color: inherit;
+  }
+
+  /* Apple Frosted Sync Scope Sheet (Chats & Contacts opt-in loading scope) */
+  .modal-sheet.scope-sheet {
+    width: min(680px, calc(100vw - 40px));
+    max-width: min(680px, calc(100vw - 40px));
+    max-height: min(84vh, 720px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg-elevated);
+    backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    border: 0.5px solid var(--border-popover);
+  }
+  .scope-sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 18px;
+    border-bottom: 0.5px solid var(--hairline);
+    flex-shrink: 0;
+  }
+  .scope-sheet-head-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .scope-sheet .modal-title {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .scope-sheet .seg-ctrl {
+    flex-shrink: 0;
+  }
+  .scope-sheet .seg-btn {
+    white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+    padding: 0 11px;
+  }
+  .scope-sheet-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+  }
+  .scope-sheet-sub {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--text-muted);
+    margin: 0;
+  }
+  .scope-channel-card {
+    background: var(--bg-surface);
+    border: 0.5px solid var(--hairline);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .scope-channel-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-bottom: 0.5px solid var(--hairline);
+  }
+  .scope-channel-row:last-child {
+    border-bottom: none;
+  }
+  .scope-channel-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+  .scope-channel-meta {
+    min-width: 0;
+  }
+  .scope-channel-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .scope-channel-status {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+  .scope-channel-status.all-mode {
+    color: var(--pill-active-text);
+  }
+  .scope-channel-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .scope-pick-btn {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 0.5px solid var(--border-control);
+    background: var(--bg-control);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    white-space: nowrap;
+  }
+  .scope-pick-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-control-hover);
+  }
+  .scope-pick-btn.open {
+    background: var(--bg-pill-active);
+    border-color: transparent;
+    color: var(--pill-active-text);
+  }
+  .scope-picker-panel {
+    background: var(--bg-workspace);
+    border-top: 0.5px solid var(--hairline);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .scope-picker-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .scope-picker-search {
+    flex: 1;
+    min-width: 170px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 0.5px solid var(--border-control);
+    background: var(--bg-control);
+    color: var(--text);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .scope-picker-search:focus {
+    border-color: var(--emerald);
+  }
+  .scope-picker-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .scope-picker-list {
+    max-height: 248px;
+    overflow-y: auto;
+    border-radius: 10px;
+    background: var(--bg-surface);
+    border: 0.5px solid var(--hairline);
+  }
+  .scope-item-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 11px;
+    cursor: pointer;
+    border-bottom: 0.5px solid var(--hairline);
+    transition: background 100ms ease;
+  }
+  .scope-item-row:last-child {
+    border-bottom: none;
+  }
+  .scope-item-row:hover {
+    background: var(--bg-row-hover);
+  }
+  .scope-item-row.checked {
+    background: var(--emerald-soft);
+  }
+  .scope-checkbox {
+    width: 18px;
+    height: 18px;
+    border-radius: 5.5px;
+    border: 1.5px solid var(--border-control);
+    background: var(--bg-control);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: #ffffff;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .scope-item-row.checked .scope-checkbox {
+    background: var(--emerald);
+    border-color: var(--emerald);
+  }
+  .scope-checkbox svg {
+    width: 12px;
+    height: 12px;
+    stroke-width: 2.6;
+  }
+  .scope-item-info {
+    min-width: 0;
+    flex: 1;
+  }
+  .scope-item-name {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .scope-item-sub {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .scope-sheet-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px;
+    border-top: 0.5px solid var(--hairline);
+    flex-shrink: 0;
+  }
+  .scope-foot-note {
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .scope-badge-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--bg-pill);
+    color: var(--text-muted);
+  }
+  .scope-badge-inline.all {
+    background: var(--bg-pill-active);
+    color: var(--pill-active-text);
+  }
+  .hdr-scope-pill {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 0.5px solid var(--border-control);
+    background: var(--bg-control);
+    color: var(--text-secondary, var(--text-muted));
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 2px;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .hdr-scope-pill:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+    border-color: var(--border-control-hover);
+  }
+  .hdr-scope-pill svg {
+    width: 13px;
+    height: 13px;
+  }
 </style>
 </head>
 <body>
 <div id="appShell" class="shell">
   <!-- ZONE 1: 68px TRANSLUCENT MACOS ICON RAIL -->
-  <aside class="rail">
+  <aside class="rail" data-drag-region="true" data-drag-dblclick="false">
     <nav class="rail-nav" id="railNav">
       <button class="rail-btn active" data-view="chats" title="Chats · 会话">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
@@ -3145,7 +3441,7 @@
 
   <!-- ZONE 2: NATIVE LIST SIDEBAR -->
   <section id="listSidebar" class="sidebar">
-    <div class="sb-head">
+    <div class="sb-head" data-drag-region="true">
       <h1 id="sbTitle" class="sb-title">Chats</h1>
       <div id="sbHeadActions" class="row-inline" style="gap:2px;"></div>
     </div>
@@ -3428,36 +3724,72 @@ function resolveActorDisplayName(actorId) {
 }
 
 // ---- Safe, XSS-Proof Rich Message Renderer (Zero innerHTML on untrusted text!) ----
+function isOpaqueSenderHash(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return true;
+  if (/^sha256:[a-f0-9]{16,}$/i.test(s) || /^sha256:/i.test(s)) return true;
+  if (/^[a-f0-9]{32,}$/i.test(s)) return true;
+  return false;
+}
+
+function sanitizeHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+  } catch (_) {}
+  return null;
+}
+
 function appendInlineRichNodes(container, text) {
   if (!text) return;
   const codeParts = text.split(/(`[^`\n]+`)/g);
-  const urlRe = /(https?:\/\/[^\s<>"'`]+)/g;
   for (const part of codeParts) {
     if (!part) continue;
     if (part.length >= 3 && part.startsWith("`") && part.endsWith("`")) {
       container.appendChild(el("code", "msg-inline-code", part.slice(1, -1)));
       continue;
     }
-    let lastIdx = 0;
-    urlRe.lastIndex = 0;
-    let m;
-    while ((m = urlRe.exec(part)) !== null) {
-      if (m.index > lastIdx) {
-        container.appendChild(document.createTextNode(part.slice(lastIdx, m.index)));
+    appendBoldAndLinks(container, part);
+  }
+}
+
+function appendBoldAndLinks(container, text) {
+  if (!text) return;
+  // Tokenize Markdown links `[label](https://...)`, `**bold**`, and bare `http(s)://...` URLs using safe DOM nodes only.
+  const tokenRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>"'`]+)/g;
+  let lastIdx = 0;
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > lastIdx) {
+      container.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
+    }
+    if (m[1] !== undefined && m[2] !== undefined) {
+      const safeHref = sanitizeHttpUrl(m[2]);
+      if (safeHref) {
+        const a = document.createElement("a");
+        a.className = "msg-link";
+        a.href = safeHref;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = m[1];
+        container.appendChild(a);
+      } else {
+        container.appendChild(document.createTextNode(m[0]));
       }
-      let rawUrl = m[1];
+    } else if (m[3] !== undefined) {
+      const strong = document.createElement("strong");
+      appendBoldAndLinks(strong, m[3]);
+      container.appendChild(strong);
+    } else if (m[4] !== undefined) {
+      let rawUrl = m[4];
       let trailing = "";
       while (rawUrl.length > 8 && /[.,);!?\]】）》」』]+$/.test(rawUrl)) {
         trailing = rawUrl.slice(-1) + trailing;
         rawUrl = rawUrl.slice(0, -1);
       }
-      let safeHref = null;
-      try {
-        const parsed = new URL(rawUrl);
-        if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-          safeHref = parsed.href;
-        }
-      } catch (_) {}
+      const safeHref = sanitizeHttpUrl(rawUrl);
       if (safeHref) {
         const a = document.createElement("a");
         a.className = "msg-link";
@@ -3472,11 +3804,11 @@ function appendInlineRichNodes(container, text) {
       if (trailing) {
         container.appendChild(document.createTextNode(trailing));
       }
-      lastIdx = m.index + m[1].length;
     }
-    if (lastIdx < part.length) {
-      container.appendChild(document.createTextNode(part.slice(lastIdx)));
-    }
+    lastIdx = m.index + m[0].length;
+  }
+  if (lastIdx < text.length) {
+    container.appendChild(document.createTextNode(text.slice(lastIdx)));
   }
 }
 
@@ -3579,6 +3911,8 @@ function connectSse() {
       resetFallbackPollTimer();
     };
     es.addEventListener("conversations_updated", () => scheduleSseRefresh(100));
+    es.addEventListener("contact_scope_updated", () => scheduleSseRefresh(80));
+    es.addEventListener("conversation_scope_updated", () => scheduleSseRefresh(80));
     es.addEventListener("approvals_updated", () => scheduleSseRefresh(80));
     es.addEventListener("plugins_updated", () => scheduleSseRefresh(140));
     es.addEventListener("goals_updated", () => scheduleSseRefresh(140));
@@ -4514,9 +4848,73 @@ function rosterEntryFor(channelId, convId) {
   ) || null;
 }
 
+function getChannelScope(resourceType, channelId) {
+  const list = resourceType === "conversations"
+    ? ((latestState && latestState.conversation_scopes) || [])
+    : ((latestState && latestState.contact_scopes) || []);
+  const found = list.find(s => s && s.channel === channelId);
+  if (found) {
+    return {
+      channel: channelId,
+      resource_type: resourceType,
+      mode: found.mode === "all" ? "all" : "selected",
+      selected_ids: Array.isArray(found.selected_ids) ? found.selected_ids : []
+    };
+  }
+  return { channel: channelId, resource_type: resourceType, mode: "selected", selected_ids: [] };
+}
+
+function listScopeChannels() {
+  const map = new Map();
+  for (const p of ((latestState && latestState.plugins) || [])) {
+    if (!p || !p.channel_id) continue;
+    map.set(p.channel_id, {
+      channel_id: p.channel_id,
+      display_name: p.display_name || p.id || p.channel_id,
+      enabled: !!p.enabled,
+      connected: !!p.connected
+    });
+  }
+  for (const c of ((latestState && latestState.channels) || [])) {
+    if (!c || !c.channel_id) continue;
+    if (!map.has(c.channel_id)) {
+      map.set(c.channel_id, {
+        channel_id: c.channel_id,
+        display_name: c.display_name || c.channel_id,
+        enabled: true,
+        connected: c.connected !== false
+      });
+    } else {
+      const existing = map.get(c.channel_id);
+      if (c.connected) existing.connected = true;
+      if (!existing.display_name && c.display_name) existing.display_name = c.display_name;
+    }
+  }
+  for (const sc of [
+    ...((latestState && latestState.contact_scopes) || []),
+    ...((latestState && latestState.conversation_scopes) || [])
+  ]) {
+    if (!sc || !sc.channel || map.has(sc.channel)) continue;
+    map.set(sc.channel, {
+      channel_id: sc.channel,
+      display_name: channelDisplayName(sc.channel),
+      enabled: true,
+      connected: true
+    });
+  }
+  return [...map.values()]
+    .filter(c => c.enabled || c.connected)
+    .sort((a, b) => {
+      const score = (x) => (x.enabled && x.connected ? 0 : (x.enabled ? 1 : 2));
+      return score(a) - score(b) || a.display_name.localeCompare(b.display_name);
+    });
+}
+
 function buildDirectoryItems() {
   if (!latestState) return [];
   const merged = new Map();
+  // Strictly use backend-scoped & deduplicated contacts + pinned/AI-taken-over roster entries.
+  // Never dump unscoped conversations into Contacts!
   for (const ct of (latestState.contacts || [])) {
     if (!ct || !ct.channel || !ct.contact_id) continue;
     const k = chatKey(ct.channel, ct.contact_id);
@@ -4524,35 +4922,13 @@ function buildDirectoryItems() {
       channel_id: ct.channel,
       conversation_id: ct.contact_id,
       title: ct.display_name || ct.contact_id,
-      kind: ct.kind === "group" ? "group" : "direct",
+      kind: ct.kind === "group" || ct.kind === "channel" ? "group" : "direct",
       handle: ct.handle || "",
       subtitle: ct.handle || ct.contact_id,
       avatar: isSafeAvatarDataUri(ct.avatar) ? ct.avatar : null,
       owner_name: ct.owner_name || null,
       owner_avatar: isSafeAvatarDataUri(ct.owner_avatar) ? ct.owner_avatar : null
     });
-  }
-  for (const cv of (latestState.conversations || [])) {
-    if (!cv || !cv.channel || !cv.conversation_id) continue;
-    const k = chatKey(cv.channel, cv.conversation_id);
-    const existing = merged.get(k);
-    if (!existing) {
-      merged.set(k, {
-        channel_id: cv.channel,
-        conversation_id: cv.conversation_id,
-        title: cv.title || cv.conversation_id,
-        kind: cv.kind === "group" || cv.kind === "channel" ? "group" : "direct",
-        handle: "",
-        subtitle: cv.conversation_id,
-        avatar: isSafeAvatarDataUri(cv.avatar) ? cv.avatar : null,
-        owner_name: cv.owner_name || null,
-        owner_avatar: isSafeAvatarDataUri(cv.owner_avatar) ? cv.owner_avatar : null
-      });
-    } else {
-      if (!existing.avatar && isSafeAvatarDataUri(cv.avatar)) existing.avatar = cv.avatar;
-      if (!existing.owner_name && cv.owner_name) existing.owner_name = cv.owner_name;
-      if (!existing.owner_avatar && isSafeAvatarDataUri(cv.owner_avatar)) existing.owner_avatar = cv.owner_avatar;
-    }
   }
   for (const r of (latestState.roster || [])) {
     if (!r || !r.channel_id || !r.conversation_id) continue;
@@ -4576,7 +4952,33 @@ function buildDirectoryItems() {
       if (!existing.owner_avatar && isSafeAvatarDataUri(r.owner_avatar)) existing.owner_avatar = r.owner_avatar;
     }
   }
-  return [...merged.values()].sort((a, b) => (a.title || a.conversation_id).localeCompare(b.title || b.conversation_id));
+  // Defense-in-depth dedup by (channel_id, kind, trimmed_title, owner_name), keeping richer metadata.
+  const byIdentity = new Map();
+  for (const item of merged.values()) {
+    const normTitle = String(item.title || "").trim().toLowerCase();
+    const normOwner = String(item.owner_name || "").trim().toLowerCase();
+    const idKey = normTitle
+      ? (item.channel_id + "\u0000" + item.kind + "\u0000" + normTitle + "\u0000" + normOwner)
+      : chatKey(item.channel_id, item.conversation_id);
+    const prev = byIdentity.get(idKey);
+    if (!prev) {
+      byIdentity.set(idKey, item);
+    } else {
+      const prevScore = (prev.avatar ? 4 : 0) + (prev.owner_avatar ? 2 : 0) + (prev.handle ? 1 : 0);
+      const itemScore = (item.avatar ? 4 : 0) + (item.owner_avatar ? 2 : 0) + (item.handle ? 1 : 0);
+      if (itemScore > prevScore) {
+        if (!item.avatar && prev.avatar) item.avatar = prev.avatar;
+        if (!item.owner_name && prev.owner_name) item.owner_name = prev.owner_name;
+        if (!item.owner_avatar && prev.owner_avatar) item.owner_avatar = prev.owner_avatar;
+        byIdentity.set(idKey, item);
+      } else {
+        if (!prev.avatar && item.avatar) prev.avatar = item.avatar;
+        if (!prev.owner_name && item.owner_name) prev.owner_name = item.owner_name;
+        if (!prev.owner_avatar && item.owner_avatar) prev.owner_avatar = item.owner_avatar;
+      }
+    }
+  }
+  return [...byIdentity.values()].sort((a, b) => (a.title || a.conversation_id).localeCompare(b.title || b.conversation_id));
 }
 
 function buildUnifiedChats() {
@@ -5489,6 +5891,430 @@ document.getElementById("modalBackdrop").onclick = (e) => {
   if (e.target === e.currentTarget) closeModal();
 };
 
+const SCOPE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>';
+
+async function openSyncScopeSheet(initialResource = "contacts", focusChannel = null) {
+  closePopover();
+  const bd = document.getElementById("modalBackdrop");
+  bd.replaceChildren();
+
+  let activeResource = initialResource === "conversations" ? "conversations" : "contacts";
+  let expandedChannel = focusChannel || null;
+  let pickerSearch = "";
+  let pickerKind = "all";
+  let saving = false;
+
+  // Local working drafts keyed by `resource:channel` -> { mode, selectedIds: Set<string>, dirty: bool }
+  const drafts = new Map();
+  // On-demand RAM picker cache keyed by `resource:channel` -> { loading, error, items }
+  const pickerCache = new Map();
+
+  function draftKey(res, ch) {
+    return res + "::" + ch;
+  }
+
+  function getDraft(res, ch) {
+    const k = draftKey(res, ch);
+    if (!drafts.has(k)) {
+      const saved = getChannelScope(res, ch);
+      drafts.set(k, {
+        mode: saved.mode === "all" ? "all" : "selected",
+        selectedIds: new Set(saved.selected_ids || []),
+        dirty: false
+      });
+    }
+    return drafts.get(k);
+  }
+
+  async function ensurePickerLoaded(res, ch, force = false) {
+    const k = draftKey(res, ch);
+    const cur = pickerCache.get(k);
+    if (!force && cur && (cur.loading || cur.items)) return;
+    pickerCache.set(k, { loading: true, error: null, items: cur ? cur.items : null });
+    renderSheet();
+    try {
+      const url = res === "conversations"
+        ? ("/api/conversations?include_unscoped=1&channel=" + encodeURIComponent(ch))
+        : ("/api/contacts?include_unscoped=1&channel=" + encodeURIComponent(ch));
+      const data = await api(url);
+      const raw = res === "conversations" ? (data.conversations || []) : (data.contacts || []);
+      const normalized = raw.map(item => ({
+        id: res === "conversations" ? item.conversation_id : item.contact_id,
+        title: (res === "conversations" ? item.title : item.display_name) || item.contact_id || item.conversation_id,
+        kind: (item.kind === "group" || item.kind === "channel") ? "group" : "direct",
+        handle: item.handle || "",
+        avatar: isSafeAvatarDataUri(item.avatar) ? item.avatar : null,
+        owner_name: item.owner_name || null,
+        in_roster: !!item.in_roster,
+        selected: !!item.selected
+      })).filter(x => !!x.id);
+      pickerCache.set(k, { loading: false, error: null, items: normalized });
+    } catch (err) {
+      pickerCache.set(k, { loading: false, error: err.message || "加载失败", items: [] });
+    }
+    renderSheet();
+  }
+
+  // Refresh latest scopes from backend silently on sheet open so multi-tab edits stay accurate.
+  api("/api/sync-scope").then(res => {
+    if (!latestState) return;
+    if (Array.isArray(res.contact_scopes)) latestState.contact_scopes = res.contact_scopes;
+    if (Array.isArray(res.conversation_scopes)) latestState.conversation_scopes = res.conversation_scopes;
+    for (const [k, d] of drafts.entries()) {
+      if (d.dirty) continue;
+      const [resType, ch] = k.split("::");
+      const fresh = getChannelScope(resType, ch);
+      d.mode = fresh.mode;
+      d.selectedIds = new Set(fresh.selected_ids || []);
+    }
+    if (bd.classList.contains("show")) renderSheet();
+  }).catch(() => {});
+
+  const sheet = el("div", "modal-sheet scope-sheet");
+  sheet.setAttribute("data-scope-sheet", "true");
+  bd.appendChild(sheet);
+  bd.classList.add("show");
+
+  function renderSheet() {
+    const prevScroll = sheet.querySelector(".scope-sheet-body")?.scrollTop || 0;
+    const prevListScroll = sheet.querySelector(".scope-picker-list")?.scrollTop || 0;
+    const hadSearchFocus = document.activeElement && document.activeElement.classList.contains("scope-picker-search");
+    const searchSelStart = hadSearchFocus ? document.activeElement.selectionStart : null;
+
+    sheet.replaceChildren();
+    const isChats = activeResource === "conversations";
+    const noun = isChats ? "会话" : "联系人 / 群组";
+    const nounShort = isChats ? "会话" : "联系人";
+
+    // Header
+    const head = el("div", "scope-sheet-head");
+    const hLeft = el("div", "scope-sheet-head-left");
+    hLeft.appendChild(el("h3", "modal-title", isChats ? "会话加载范围" : "联系人加载范围"));
+
+    const resSeg = el("div", "seg-ctrl sm");
+    resSeg.setAttribute("data-scope-resource-tabs", "true");
+    for (const [rv, rl] of [["conversations", "会话"], ["contacts", "联系人"]]) {
+      const b = el("button", "seg-btn" + (activeResource === rv ? " active" : ""), rl);
+      b.type = "button";
+      b.setAttribute("data-scope-tab", rv);
+      b.onclick = () => {
+        activeResource = rv;
+        pickerSearch = "";
+        pickerKind = "all";
+        if (expandedChannel) {
+          const dr = getDraft(activeResource, expandedChannel);
+          if (dr.mode === "selected") ensurePickerLoaded(activeResource, expandedChannel);
+        }
+        renderSheet();
+      };
+      resSeg.appendChild(b);
+    }
+    hLeft.appendChild(resSeg);
+    head.appendChild(hLeft);
+
+    const xBtn = el("button", "icon-btn");
+    xBtn.type = "button";
+    xBtn.title = "关闭";
+    xBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    xBtn.onclick = closeModal;
+    head.appendChild(xBtn);
+    sheet.appendChild(head);
+
+    // Body
+    const body = el("div", "scope-sheet-body");
+    body.appendChild(el(
+      "p",
+      "scope-sheet-sub",
+      isChats
+        ? "默认采用按需加载，不自动导入渠道全部会话。为每个渠道选择「仅指定」挑选关注的会话，或切换为「加载全部」。已纳入管理与 AI 接管中的会话始终保持可见。"
+        : "默认采用按需加载，不自动展示渠道全部联系人。为每个渠道选择「仅指定」挑选关注的联系人/群组，或切换为「加载全部」。"
+    ));
+
+    const channels = listScopeChannels();
+    const card = el("div", "scope-channel-card");
+
+    if (channels.length === 0) {
+      const emp = el("div", "empty-state");
+      emp.style.padding = "28px 16px";
+      emp.appendChild(el("h3", "", "暂无已配置渠道"));
+      emp.appendChild(el("p", "", "请先前往「设置 → 渠道连接」启用并连接渠道插件。"));
+      card.appendChild(emp);
+    } else {
+      for (const ch of channels) {
+        const draft = getDraft(activeResource, ch.channel_id);
+        const isAll = draft.mode === "all";
+        const isExpanded = expandedChannel === ch.channel_id && !isAll;
+        const wrap = el("div", "");
+        wrap.setAttribute("data-scope-channel", ch.channel_id);
+
+        const row = el("div", "scope-channel-row");
+        const left = el("div", "scope-channel-left");
+        left.appendChild(makeAvatar(ch.display_name, ch.channel_id, ch.channel_id, ch.display_name, "sm"));
+        const meta = el("div", "scope-channel-meta");
+        meta.appendChild(el("div", "scope-channel-name", ch.display_name));
+        const stText = isAll
+          ? ("全部" + nounShort + "已加载")
+          : (draft.selectedIds.size > 0
+            ? ("仅指定 · 已选 " + draft.selectedIds.size + " 项")
+            : "仅指定 · 暂未选择");
+        meta.appendChild(el("div", "scope-channel-status" + (isAll ? " all-mode" : ""), stText));
+        left.appendChild(meta);
+        row.appendChild(left);
+
+        const ctrls = el("div", "scope-channel-controls");
+        const modeSeg = el("div", "seg-ctrl sm");
+        for (const [mv, ml] of [["selected", "仅指定"], ["all", "加载全部"]]) {
+          const mb = el("button", "seg-btn" + (draft.mode === mv ? " active" : ""), ml);
+          mb.type = "button";
+          mb.setAttribute("data-scope-mode", ch.channel_id + ":" + mv);
+          mb.onclick = () => {
+            if (draft.mode !== mv) {
+              draft.mode = mv;
+              draft.dirty = true;
+            }
+            if (mv === "selected") {
+              expandedChannel = ch.channel_id;
+              pickerSearch = "";
+              pickerKind = "all";
+              ensurePickerLoaded(activeResource, ch.channel_id);
+            } else if (expandedChannel === ch.channel_id) {
+              expandedChannel = null;
+            }
+            renderSheet();
+          };
+          modeSeg.appendChild(mb);
+        }
+        ctrls.appendChild(modeSeg);
+
+        if (!isAll) {
+          const pickBtn = el(
+            "button",
+            "scope-pick-btn" + (isExpanded ? " open" : ""),
+            isExpanded ? "收起列表" : ("挑选" + noun)
+          );
+          pickBtn.type = "button";
+          pickBtn.setAttribute("data-scope-pick", ch.channel_id);
+          pickBtn.onclick = () => {
+            if (isExpanded) {
+              expandedChannel = null;
+            } else {
+              expandedChannel = ch.channel_id;
+              pickerSearch = "";
+              pickerKind = "all";
+              ensurePickerLoaded(activeResource, ch.channel_id);
+            }
+            renderSheet();
+          };
+          ctrls.appendChild(pickBtn);
+        }
+
+        row.appendChild(ctrls);
+        wrap.appendChild(row);
+
+        // On-demand inline checkbox picker panel for `selected` mode
+        if (isExpanded) {
+          const panel = el("div", "scope-picker-panel");
+          panel.setAttribute("data-scope-picker", ch.channel_id);
+          const cached = pickerCache.get(draftKey(activeResource, ch.channel_id));
+
+          const bar = el("div", "scope-picker-bar");
+          const sInp = el("input", "scope-picker-search");
+          sInp.type = "search";
+          sInp.placeholder = isChats ? "搜索此渠道会话..." : "搜索此渠道联系人或群组...";
+          sInp.value = pickerSearch;
+          sInp.oninput = (ev) => {
+            pickerSearch = ev.target.value;
+            renderSheet();
+          };
+          bar.appendChild(sInp);
+
+          const kSeg = el("div", "seg-ctrl sm");
+          for (const [kv, kl] of isChats
+            ? [["all", "全部"], ["direct", "私聊"], ["group", "群聊"]]
+            : [["all", "全部"], ["direct", "联系人"], ["group", "群聊"]]) {
+            const kb = el("button", "seg-btn" + (pickerKind === kv ? " active" : ""), kl);
+            kb.type = "button";
+            kb.onclick = () => { pickerKind = kv; renderSheet(); };
+            kSeg.appendChild(kb);
+          }
+          bar.appendChild(kSeg);
+          panel.appendChild(bar);
+
+          const allEntries = (cached && Array.isArray(cached.items)) ? cached.items : [];
+          const qLow = pickerSearch.trim().toLowerCase();
+          const visibleEntries = allEntries.filter(it => {
+            if (pickerKind !== "all" && it.kind !== pickerKind) return false;
+            if (qLow) {
+              const hay = [it.title, it.id, it.handle, it.owner_name].filter(Boolean).join(" ").toLowerCase();
+              if (!hay.includes(qLow)) return false;
+            }
+            return true;
+          });
+
+          const actRow = el("div", "scope-picker-actions");
+          actRow.appendChild(el(
+            "span",
+            "",
+            cached && cached.loading
+              ? "正在实时拉取（仅驻留内存，不落盘）..."
+              : ("已选 " + draft.selectedIds.size + " / 共 " + allEntries.length + " 项")
+          ));
+          const actBtns = el("div", "row-inline");
+          actBtns.style.gap = "6px";
+          const selAllBtn = el("button", "btn link sm", "全选当前");
+          selAllBtn.type = "button";
+          selAllBtn.disabled = visibleEntries.length === 0;
+          selAllBtn.onclick = () => {
+            for (const it of visibleEntries) draft.selectedIds.add(it.id);
+            draft.dirty = true;
+            renderSheet();
+          };
+          const clearBtn = el("button", "btn link sm", "清空");
+          clearBtn.type = "button";
+          clearBtn.disabled = draft.selectedIds.size === 0;
+          clearBtn.onclick = () => {
+            draft.selectedIds.clear();
+            draft.dirty = true;
+            renderSheet();
+          };
+          const reloadBtn = el("button", "btn link sm", "刷新");
+          reloadBtn.type = "button";
+          reloadBtn.onclick = () => ensurePickerLoaded(activeResource, ch.channel_id, true);
+          actBtns.appendChild(selAllBtn);
+          actBtns.appendChild(clearBtn);
+          actBtns.appendChild(reloadBtn);
+          actRow.appendChild(actBtns);
+          panel.appendChild(actRow);
+
+          const listBox = el("div", "scope-picker-list");
+          if (cached && cached.loading && allEntries.length === 0) {
+            const ld = el("div", "empty-state");
+            ld.style.padding = "20px 12px";
+            ld.appendChild(el("p", "", "正在从 " + ch.display_name + " 拉取实时列表..."));
+            listBox.appendChild(ld);
+          } else if (cached && cached.error) {
+            const er = el("div", "empty-state");
+            er.style.padding = "18px 12px";
+            er.appendChild(el("p", "", "拉取失败：" + cached.error));
+            listBox.appendChild(er);
+          } else if (visibleEntries.length === 0) {
+            const em = el("div", "empty-state");
+            em.style.padding = "18px 12px";
+            em.appendChild(el("p", "", allEntries.length === 0
+              ? (ch.display_name + " 暂无可发现的" + noun)
+              : "没有匹配的" + noun));
+            listBox.appendChild(em);
+          } else {
+            for (const it of visibleEntries) {
+              const checked = draft.selectedIds.has(it.id);
+              const r = el("div", "scope-item-row" + (checked ? " checked" : ""));
+              r.setAttribute("data-scope-item", it.id);
+
+              const cb = el("span", "scope-checkbox");
+              if (checked) {
+                cb.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+              }
+              r.appendChild(cb);
+              r.appendChild(makeAvatar(it.title, ch.channel_id + ":" + it.id, ch.channel_id, ch.display_name, "sm", it.avatar));
+
+              const info = el("div", "scope-item-info");
+              info.appendChild(el("div", "scope-item-name", it.title));
+              const subBits = [it.kind === "group" ? "群聊" : (isChats ? "私聊" : "联系人")];
+              if (it.owner_name) subBits.push("群主 · " + it.owner_name);
+              else if (it.handle) subBits.push(it.handle);
+              if (it.in_roster) subBits.push("已纳入");
+              info.appendChild(el("div", "scope-item-sub", subBits.join(" · ")));
+              r.appendChild(info);
+
+              r.onclick = () => {
+                if (draft.selectedIds.has(it.id)) draft.selectedIds.delete(it.id);
+                else draft.selectedIds.add(it.id);
+                draft.dirty = true;
+                renderSheet();
+              };
+              listBox.appendChild(r);
+            }
+          }
+          panel.appendChild(listBox);
+          wrap.appendChild(panel);
+        }
+
+        card.appendChild(wrap);
+      }
+    }
+    body.appendChild(card);
+    sheet.appendChild(body);
+
+    // Footer
+    const foot = el("div", "scope-sheet-foot");
+    foot.appendChild(el("span", "scope-foot-note", "仅存渠道范围与 ID 元数据 · 正文与头像 0 落盘"));
+    const footActs = el("div", "row-inline");
+    footActs.style.gap = "8px";
+    const cancelBtn = el("button", "btn sm pill", "取消");
+    cancelBtn.type = "button";
+    cancelBtn.onclick = closeModal;
+
+    const saveBtn = el("button", "btn primary sm pill", saving ? "保存中..." : "保存");
+    saveBtn.type = "button";
+    saveBtn.setAttribute("data-scope-save", "true");
+    saveBtn.disabled = saving;
+    saveBtn.onclick = async () => {
+      saving = true;
+      renderSheet();
+      try {
+        const dirtyEntries = [...drafts.entries()].filter(([, d]) => d.dirty);
+        for (const [k, d] of dirtyEntries) {
+          const [resType, chId] = k.split("::");
+          const endpoint = resType === "conversations" ? "/api/conversation-scope" : "/api/contact-scope";
+          await api(endpoint, "PUT", {
+            channel: chId,
+            mode: d.mode,
+            selected_ids: [...d.selectedIds]
+          });
+          d.dirty = false;
+        }
+        closeModal();
+        showToast(dirtyEntries.length > 0 ? "加载范围已更新" : "加载范围未变更");
+        selectedChat = null;
+        selectedContact = null;
+        await refresh(false);
+      } catch (err) {
+        saving = false;
+        renderSheet();
+        showToast("保存失败: " + err.message, true);
+      }
+    };
+
+    footActs.appendChild(cancelBtn);
+    footActs.appendChild(saveBtn);
+    foot.appendChild(footActs);
+    sheet.appendChild(foot);
+
+    // Restore scroll positions & search input focus seamlessly
+    const newBody = sheet.querySelector(".scope-sheet-body");
+    if (newBody) newBody.scrollTop = prevScroll;
+    const newList = sheet.querySelector(".scope-picker-list");
+    if (newList) newList.scrollTop = prevListScroll;
+    if (hadSearchFocus) {
+      const newSearch = sheet.querySelector(".scope-picker-search");
+      if (newSearch) {
+        newSearch.focus();
+        if (searchSelStart != null) {
+          try { newSearch.setSelectionRange(searchSelStart, searchSelStart); } catch (_) {}
+        }
+      }
+    }
+  }
+
+  if (expandedChannel) {
+    const dr = getDraft(activeResource, expandedChannel);
+    if (dr.mode === "selected") {
+      ensurePickerLoaded(activeResource, expandedChannel);
+    }
+  }
+  renderSheet();
+}
+
 function toggleInspector(forceState) {
   inspectorOpen = forceState !== undefined ? forceState : !inspectorOpen;
   syncInspectorShellClass();
@@ -5853,6 +6679,14 @@ function renderSidebar() {
     filters.style.display = "flex";
     searchInp.placeholder = "搜索";
 
+    const scopeBtn = el("button", "hdr-scope-pill");
+    scopeBtn.type = "button";
+    scopeBtn.setAttribute("data-open-scope", "conversations");
+    scopeBtn.title = "设置各渠道会话加载范围（仅指定 / 加载全部）";
+    scopeBtn.innerHTML = SCOPE_ICON_SVG + '<span>加载范围</span>';
+    scopeBtn.onclick = () => openSyncScopeSheet("conversations");
+    headActs.appendChild(scopeBtn);
+
     const addBtn = el("button", "icon-btn");
     addBtn.title = "手动添加会话";
     addBtn.innerHTML = PLUS_ICON_SVG;
@@ -5938,14 +6772,17 @@ function renderSidebar() {
     if (filtered.length === 0) {
       const emp = el("div", "empty-state");
       if (unifiedChats.length === 0) {
-        emp.appendChild(el("h3", "", "暂无会话"));
-        emp.appendChild(el("p", "", "在设置中启用渠道插件，或从联系人中添加好友与群聊。"));
-        const goSet = el("button", "btn primary sm pill", "查看渠道设置");
-        goSet.onclick = () => switchView("channels", "channels");
-        emp.appendChild(goSet);
+        emp.setAttribute("data-chats-empty-scope", "true");
+        emp.appendChild(el("h3", "", "按需加载会话"));
+        emp.appendChild(el("p", "", "选择为每个已连接渠道加载全部会话，或仅挑选指定会话（仅存元数据，正文与头像 0 落盘）"));
+        const chooseScope = el("button", "btn primary sm pill", "选择加载范围");
+        chooseScope.type = "button";
+        chooseScope.setAttribute("data-chats-choose-scope", "true");
+        chooseScope.onclick = () => openSyncScopeSheet("conversations");
+        emp.appendChild(chooseScope);
       } else if (rosterFilter.mode === "roster") {
         emp.appendChild(el("h3", "", "暂无已纳入会话"));
-        emp.appendChild(el("p", "", "可在「全部」中查看所有已连接的实时会话，并在右侧详情一键纳入。"));
+        emp.appendChild(el("p", "", "可在「全部」中查看所有已加载的会话，并在右侧详情一键纳入。"));
         const goAll = el("button", "btn primary sm pill", "查看全部会话");
         goAll.onclick = () => { rosterFilter.mode = "all"; renderSidebar(); };
         emp.appendChild(goAll);
@@ -6009,21 +6846,30 @@ function renderSidebar() {
     filters.style.display = "flex";
     searchInp.placeholder = "搜索联系人或群组";
 
+    const scopeBtn = el("button", "hdr-scope-pill");
+    scopeBtn.type = "button";
+    scopeBtn.setAttribute("data-open-scope", "contacts");
+    scopeBtn.title = "设置各渠道联系人加载范围（仅指定 / 加载全部）";
+    scopeBtn.innerHTML = SCOPE_ICON_SVG + '<span>加载范围</span>';
+    scopeBtn.onclick = () => openSyncScopeSheet("contacts");
+    headActs.appendChild(scopeBtn);
+
     const addManualBtn = el("button", "icon-btn");
-    addManualBtn.title = "手动添加会话";
+    addManualBtn.title = "挑选联系人或手动添加";
     addManualBtn.setAttribute("data-open-manual-add", "1");
     addManualBtn.innerHTML = PLUS_ICON_SVG;
-    addManualBtn.onclick = () => openManualAddModal();
+    addManualBtn.onclick = () => openSyncScopeSheet("contacts");
     headActs.appendChild(addManualBtn);
 
     const syncBtn = el("button", "icon-btn");
-    syncBtn.title = "同步通讯录";
+    syncBtn.title = "同步当前范围联系人";
     syncBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
     syncBtn.onclick = async () => {
       try {
         const q = searchText.trim();
         const res = await api("/api/contacts" + (q ? ("?query=" + encodeURIComponent(q)) : ""));
         latestState.contacts = res.contacts || [];
+        if (Array.isArray(res.scopes)) latestState.contact_scopes = res.scopes;
         renderSidebar();
         renderMain();
         showToast("已同步 " + latestState.contacts.length + " 条联系人");
@@ -6081,8 +6927,19 @@ function renderSidebar() {
 
     if (items.length === 0) {
       const emp = el("div", "empty-state");
-      emp.appendChild(el("h3", "", "暂无联系人"));
-      emp.appendChild(el("p", "", "在设置中启用渠道，或点击右上角 + 手动添加会话。"));
+      if (allItems.length === 0) {
+        emp.setAttribute("data-contacts-empty-scope", "true");
+        emp.appendChild(el("h3", "", "按需加载联系人与群组"));
+        emp.appendChild(el("p", "", "选择为每个已连接渠道加载全部联系人，或仅挑选指定联系人/群组（仅存元数据，正文与头像 0 落盘）"));
+        const chooseScope = el("button", "btn primary sm pill", "选择加载范围");
+        chooseScope.type = "button";
+        chooseScope.setAttribute("data-contacts-choose-scope", "true");
+        chooseScope.onclick = () => openSyncScopeSheet("contacts");
+        emp.appendChild(chooseScope);
+      } else {
+        emp.appendChild(el("h3", "", "没有匹配的联系人"));
+        emp.appendChild(el("p", "", "尝试清除搜索或切换渠道筛选条件。"));
+      }
       list.appendChild(emp);
       return;
     }
@@ -6487,13 +7344,44 @@ function renderAtAiPopoverInto(pop, chId, convId, ta) {
 
 function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = null) {
   if (!selectedChat) {
+    const hdr = el("div", "pane-header");
+    hdr.setAttribute("data-drag-region", "true");
+    hdr.appendChild(el("div", "hdr-name", "会话"));
+    const hdrActs = el("div", "hdr-actions");
+    const scBtn = el("button", "btn ghost sm pill", "选择加载范围");
+    scBtn.type = "button";
+    scBtn.onclick = () => openSyncScopeSheet("conversations");
+    hdrActs.appendChild(scBtn);
+    hdr.appendChild(hdrActs);
+    root.appendChild(hdr);
+
     const stage = el("div", "chat-stage");
     const emp = el("div", "empty-state");
     const ico = el("div", "empty-icon");
     ico.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>';
     emp.appendChild(ico);
-    emp.appendChild(el("h3", "", "选择一个会话"));
-    emp.appendChild(el("p", "", "从左侧选择任意会话开始交流，或按 ⌘K 瞬间跳转。消息仅驻留内存，所有 AI 起草回复均需你确认后才会发送。"));
+    const hasAnyChats = buildUnifiedChats().length > 0;
+    emp.appendChild(el("h3", "", hasAnyChats ? "选择一个会话" : "按需加载会话"));
+    emp.appendChild(el(
+      "p",
+      "",
+      hasAnyChats
+        ? "从左侧选择任意会话开始交流，或按 ⌘K 瞬间跳转。消息仅驻留内存，所有 AI 起草回复均需你确认后才会发送。"
+        : "选择为每个已连接渠道加载全部会话，或仅挑选指定会话（仅存元数据，正文与头像 0 落盘）。"
+    ));
+    if (!hasAnyChats) {
+      const btnRow = el("div", "row-inline");
+      btnRow.style.marginTop = "6px";
+      const pickBtn = el("button", "btn primary sm pill", "选择加载范围");
+      pickBtn.type = "button";
+      pickBtn.onclick = () => openSyncScopeSheet("conversations");
+      const setBtn = el("button", "btn sm pill", "渠道设置");
+      setBtn.type = "button";
+      setBtn.onclick = () => switchView("channels", "channels");
+      btnRow.appendChild(pickBtn);
+      btnRow.appendChild(setBtn);
+      emp.appendChild(btnRow);
+    }
     stage.appendChild(emp);
     root.appendChild(stage);
     return;
@@ -6511,6 +7399,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
 
   // 1. Unified 52px Translucent Frosted Header
   const hdr = el("div", "pane-header");
+  hdr.setAttribute("data-drag-region", "true");
   const left = el("div", "hdr-left");
   left.appendChild(
     makeAvatar(title, chId + ":" + convId, chId, chName, "hdr", entry && entry.avatar)
@@ -6693,13 +7582,15 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
       const rowEl = el("div", "bubble-row");
 
       // Subtle circular mini-avatar on group chats for incoming messages
+      const hideSenderHash = isOpaqueSenderHash(sender);
       if (!isOut && isGroup) {
         const miniAv = el("div", "bubble-mini-av" + (isGrouped ? " spacer" : ""));
         if (!isGrouped) {
-          const initial = (sender || "?").trim().slice(0, 1).toUpperCase();
+          const avSource = hideSenderHash ? (title || "群") : sender;
+          const initial = String(avSource || "?").trim().slice(0, 1).toUpperCase();
           miniAv.textContent = initial;
-          miniAv.style.background = SENDER_PALETTE[hashCode(sender || "g") % SENDER_PALETTE.length];
-          miniAv.title = sender;
+          miniAv.style.background = SENDER_PALETTE[hashCode(sender || title || "g") % SENDER_PALETTE.length];
+          if (!hideSenderHash) miniAv.title = sender;
         }
         rowEl.appendChild(miniAv);
       }
@@ -6708,7 +7599,7 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
 
       if (isAiOut && !isGrouped) {
         bub.appendChild(el("div", "bubble-ai-lbl", "AI · " + resolveActorDisplayName(sender)));
-      } else if (!isOut && isGroup && sender && !isGrouped) {
+      } else if (!isOut && isGroup && sender && !hideSenderHash && !isGrouped) {
         const sLbl = el("div", "bubble-sender", sender);
         sLbl.style.color = SENDER_PALETTE[hashCode(sender) % SENDER_PALETTE.length];
         bub.appendChild(sLbl);
@@ -7686,8 +8577,13 @@ function openHandoffPopover(sess, title) {
 // ---- TAB 2: Apple Native Contacts Profile View ----
 function renderDirectoryWorkspace(root) {
   const hdr = el("div", "pane-header");
+  hdr.setAttribute("data-drag-region", "true");
   hdr.appendChild(el("div", "hdr-name", "联系人详情"));
   const hdrActs = el("div", "hdr-actions");
+  const scopeHdrBtn = el("button", "btn ghost sm pill", "加载范围");
+  scopeHdrBtn.type = "button";
+  scopeHdrBtn.onclick = () => openSyncScopeSheet("contacts");
+  hdrActs.appendChild(scopeHdrBtn);
   const manualBtn = el("button", "btn ghost sm pill", "+ 手动添加会话");
   manualBtn.onclick = () => openManualAddModal();
   hdrActs.appendChild(manualBtn);
@@ -7715,16 +8611,18 @@ function renderDirectoryWorkspace(root) {
     const ico = el("div", "empty-icon");
     ico.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
     emp.appendChild(ico);
-    emp.appendChild(el("h3", "", "暂无已同步联系人"));
-    emp.appendChild(el("p", "", "在设置中启用渠道插件同步通讯录，或点击上方「手动添加会话」直接添加好友与群组。"));
+    emp.appendChild(el("h3", "", "按需加载联系人与群组"));
+    emp.appendChild(el("p", "", "选择为每个已连接渠道加载全部联系人，或仅挑选指定联系人/群组（仅存元数据，正文与头像 0 落盘）"));
     const btnRow = el("div", "row-inline");
     btnRow.style.marginTop = "6px";
-    const addB = el("button", "btn primary sm pill", "手动添加会话");
+    const scopeB = el("button", "btn primary sm pill", "选择加载范围");
+    scopeB.type = "button";
+    scopeB.onclick = () => openSyncScopeSheet("contacts");
+    const addB = el("button", "btn sm pill", "手动添加会话");
+    addB.type = "button";
     addB.onclick = () => openManualAddModal();
-    const setB = el("button", "btn sm pill", "前往渠道设置");
-    setB.onclick = () => switchView("channels", "channels");
+    btnRow.appendChild(scopeB);
     btnRow.appendChild(addB);
-    btnRow.appendChild(setB);
     emp.appendChild(btnRow);
     empCard.appendChild(emp);
     inner.appendChild(empCard);
@@ -7945,6 +8843,7 @@ function renderDirectoryWorkspace(root) {
 // ---- TAB 3: Approvals (Apple Inset Grouped) ----
 function renderApprovalsWorkspace(root) {
   const hdr = el("div", "pane-header");
+  hdr.setAttribute("data-drag-region", "true");
   const hLeft = el("div", "row-inline");
   hLeft.appendChild(el("div", "hdr-name", "待确认发送"));
   const aprsAll = (latestState.approvals || []).slice().sort((a, b) => {
@@ -8063,6 +8962,7 @@ function renderGoalsWorkspace(root) {
   const responderEvents = latestState.responder_events || [];
 
   const hdr = el("div", "pane-header");
+  hdr.setAttribute("data-drag-region", "true");
   hdr.appendChild(el("div", "hdr-name", "AI 任务编排"));
   hdr.appendChild(el("span", "muted", "Goals & Dispatch"));
   if (activeBreakers.length > 0) {
@@ -8409,6 +9309,7 @@ const SETTINGS_TITLES = {
 function renderChannelsWorkspace(root) {
   const secKey = SETTINGS_TITLES[settingsSection] ? settingsSection : "general";
   const hdr = el("div", "pane-header");
+  hdr.setAttribute("data-drag-region", "true");
   hdr.appendChild(el("div", "hdr-name", SETTINGS_TITLES[secKey]));
   const syncBtn = el("button", "icon-btn");
   syncBtn.title = "刷新状态";
@@ -8748,6 +9649,28 @@ function renderSettingsChannels(inner) {
 
       const rhs = el("div", "plugin-row-right");
       rhs.appendChild(buildStatusChip(p));
+
+      if (p.enabled) {
+        const chIdScope = p.channel_id || p.id;
+        const convSc = getChannelScope("conversations", chIdScope);
+        const ctSc = getChannelScope("contacts", chIdScope);
+        const convLbl = convSc.mode === "all"
+          ? "会话：全部"
+          : ("会话：仅指定 (" + (convSc.selected_ids || []).length + ")");
+        const ctLbl = ctSc.mode === "all"
+          ? "联系人：全部"
+          : ("联系人：仅指定 (" + (ctSc.selected_ids || []).length + ")");
+        const scopeWrap = el("div", "row-inline");
+        scopeWrap.style.gap = "5px";
+        scopeWrap.appendChild(el("span", "scope-badge-inline" + (convSc.mode === "all" ? " all" : ""), convLbl));
+        scopeWrap.appendChild(el("span", "scope-badge-inline" + (ctSc.mode === "all" ? " all" : ""), ctLbl));
+        const scLink = el("button", "btn link sm", "加载范围");
+        scLink.type = "button";
+        scLink.setAttribute("data-plugin-scope", chIdScope);
+        scLink.onclick = () => openSyncScopeSheet("contacts", chIdScope);
+        scopeWrap.appendChild(scLink);
+        info.appendChild(scopeWrap);
+      }
 
       const authCaps = pluginAuthCapabilities(p);
       if (p.enabled && authCaps.length > 0) {
@@ -9311,6 +10234,7 @@ async function refresh(isBackgroundPoll = false) {
     }
     if (convRes.status === "fulfilled" && convRes.value && Array.isArray(convRes.value.conversations)) {
       next.conversations = convRes.value.conversations;
+      if (Array.isArray(convRes.value.scopes)) next.conversation_scopes = convRes.value.scopes;
     }
     if (statusRes.status === "fulfilled" && statusRes.value) {
       next.daemon = Object.assign({}, next.daemon || {}, statusRes.value);
@@ -9334,6 +10258,7 @@ async function refresh(isBackgroundPoll = false) {
       }
       if (ctRes.status === "fulfilled" && ctRes.value && Array.isArray(ctRes.value.contacts)) {
         next.contacts = ctRes.value.contacts;
+        if (Array.isArray(ctRes.value.scopes)) next.contact_scopes = ctRes.value.scopes;
       }
       if (respRes.status === "fulfilled" && respRes.value && respRes.value.effective) {
         next.responder_global = respRes.value.effective;

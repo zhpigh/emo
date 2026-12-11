@@ -1373,11 +1373,30 @@ fn e2e_live_conversations_messages_exe_sha256_and_permissions_api() {
         assert!(status_json["macos_permissions"]["accessibility"].is_boolean());
     }
 
-    // 2. GET /api/roster is EMPTY while GET /api/conversations returns live conversations!
+    // 2. GET /api/roster is EMPTY; default opt-in scope returns 0 unscoped conversations until opted in.
     let (st_r, roster_raw) = http_request(ui_addr, "GET", "/api/roster", Some(ui_token), None);
     assert_eq!(st_r, 200);
     let roster_json: Value = serde_json::from_str(&roster_raw).unwrap();
     assert_eq!(roster_json["roster"].as_array().unwrap().len(), 0);
+
+    let (st_c0, conv0_raw) =
+        http_request(ui_addr, "GET", "/api/conversations", Some(ui_token), None);
+    assert_eq!(st_c0, 200, "GET /api/conversations failed: {conv0_raw}");
+    let conv0_json: Value = serde_json::from_str(&conv0_raw).unwrap();
+    assert_eq!(
+        conv0_json["conversations"].as_array().unwrap().len(),
+        0,
+        "default opt-in scope must not auto-dump unscoped conversations: {conv0_raw}"
+    );
+
+    let (st_sc, sc_raw) = http_request(
+        ui_addr,
+        "PUT",
+        "/api/conversation-scope",
+        Some(ui_token),
+        Some(r#"{"channel":"live-ch","mode":"all"}"#),
+    );
+    assert_eq!(st_sc, 200, "PUT /api/conversation-scope failed: {sc_raw}");
 
     let (st_c, conv_raw) = http_request(ui_addr, "GET", "/api/conversations", Some(ui_token), None);
     assert_eq!(st_c, 200, "GET /api/conversations failed: {conv_raw}");
@@ -1385,7 +1404,7 @@ fn e2e_live_conversations_messages_exe_sha256_and_permissions_api() {
     let convs = conv_json["conversations"].as_array().unwrap();
     assert!(
         !convs.is_empty(),
-        "GET /api/conversations must surface live conversations even when roster is empty: {conv_raw}"
+        "GET /api/conversations must surface live conversations when channel opted into all even with empty roster: {conv_raw}"
     );
     let first_conv_id = convs[0]["conversation_id"].as_str().unwrap();
 
@@ -1607,7 +1626,13 @@ fn e2e_avatars_and_group_owner_plumbing_is_strictly_in_memory() {
     let ui_addr = base.trim_start_matches("http://").trim_end_matches('/');
     let ui_token = query.trim();
 
-    let (st, conv_raw) = http_request(ui_addr, "GET", "/api/conversations", Some(ui_token), None);
+    let (st, conv_raw) = http_request(
+        ui_addr,
+        "GET",
+        "/api/conversations?include_unscoped=1",
+        Some(ui_token),
+        None,
+    );
     assert_eq!(st, 200);
     let conv_json: Value = serde_json::from_str(&conv_raw).unwrap();
     let convs = conv_json["conversations"].as_array().unwrap();
@@ -1629,7 +1654,13 @@ fn e2e_avatars_and_group_owner_plumbing_is_strictly_in_memory() {
         "external HTTP avatar URL must be rejected: {bad}"
     );
 
-    let (st_ct, ct_raw) = http_request(ui_addr, "GET", "/api/contacts", Some(ui_token), None);
+    let (st_ct, ct_raw) = http_request(
+        ui_addr,
+        "GET",
+        "/api/contacts?include_unscoped=1",
+        Some(ui_token),
+        None,
+    );
     assert_eq!(st_ct, 200);
     let ct_json: Value = serde_json::from_str(&ct_raw).unwrap();
     let alice = ct_json["contacts"]

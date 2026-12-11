@@ -50,6 +50,8 @@ pub enum DesktopIpcRequest {
     RequestScreenRecording { req_id: u64 },
     RequestAccessibility { req_id: u64 },
     RelaunchApp { req_id: u64 },
+    DragWindow,
+    ToggleMaximize,
 }
 
 /// Parse non-overlay `window.__EMO_DESKTOP__` IPC messages via the shared
@@ -67,6 +69,8 @@ pub fn parse_desktop_ipc_message(body: &str) -> Option<DesktopIpcRequest> {
         "request_screen_recording" => Some(DesktopIpcRequest::RequestScreenRecording { req_id }),
         "request_accessibility" => Some(DesktopIpcRequest::RequestAccessibility { req_id }),
         "relaunch_app" => Some(DesktopIpcRequest::RelaunchApp { req_id }),
+        "drag_window" => Some(DesktopIpcRequest::DragWindow),
+        "toggle_maximize" => Some(DesktopIpcRequest::ToggleMaximize),
         _ => None,
     }
 }
@@ -304,6 +308,14 @@ mod tests {
         assert_eq!(
             parse_desktop_ipc_message(r#"{"type":"relaunch_app","id":4}"#),
             Some(DesktopIpcRequest::RelaunchApp { req_id: 4 })
+        );
+        assert_eq!(
+            parse_desktop_ipc_message(r#"{"type":"drag_window"}"#),
+            Some(DesktopIpcRequest::DragWindow)
+        );
+        assert_eq!(
+            parse_desktop_ipc_message(r#"{"type":"toggle_maximize"}"#),
+            Some(DesktopIpcRequest::ToggleMaximize)
         );
         assert_eq!(
             parse_desktop_ipc_message(

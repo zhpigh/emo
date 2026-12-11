@@ -169,6 +169,15 @@ pub const RESPONDER_RULE_COLUMNS: &[&str] = &[
     "updated_at_ms",
 ];
 
+/// Allowlisted columns for `sync_scopes` (strictly per-channel opt-in loading scope IDs; zero bodies, zero avatars).
+pub const SYNC_SCOPE_COLUMNS: &[&str] = &[
+    "resource_type",
+    "channel",
+    "mode",
+    "selected_ids_json",
+    "updated_at_ms",
+];
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -313,7 +322,77 @@ CREATE TABLE IF NOT EXISTS responder_rules (
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (scope, channel, target_id)
 );
+
+CREATE TABLE IF NOT EXISTS sync_scopes (
+    resource_type TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    selected_ids_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (resource_type, channel)
+);
 "#;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncResourceType {
+    Conversations,
+    Contacts,
+}
+
+impl SyncResourceType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Conversations => "conversations",
+            Self::Contacts => "contacts",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "conversations" | "conversation" | "chats" | "chat" => Some(Self::Conversations),
+            "contacts" | "contact" => Some(Self::Contacts),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncScopeMode {
+    #[default]
+    Selected,
+    All,
+}
+
+impl SyncScopeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Selected => "selected",
+            Self::All => "all",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "selected" => Some(Self::Selected),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+}
+
+/// Metadata-only per-channel opt-in loading scope (`conversations` or `contacts`).
+/// Contains strictly resource type, channel ID, mode (`selected` | `all`),
+/// opaque ID allowlist, and update timestamp — zero bodies, zero avatars.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncScope {
+    pub resource_type: SyncResourceType,
+    pub channel: String,
+    pub mode: SyncScopeMode,
+    pub selected_ids: Vec<String>,
+    pub updated_at_ms: i64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskFact {
@@ -362,6 +441,7 @@ impl FactStore {
             }
         }
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         // Forward-compatible additive metadata column migrations for pre-existing facts.db files.
         let _ = conn.execute(
@@ -830,6 +910,122 @@ impl FactStore {
         Ok(count)
     }
 
+    pub fn upsert_sync_scope(&self, scope: &SyncScope) -> StoreResult<()> {
+        let channel = scope.channel.trim();
+        if channel.is_empty() {
+            return Err(StoreError::InvalidReference(
+                "sync scope channel must not be empty".into(),
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut cleaned_ids = Vec::with_capacity(scope.selected_ids.len());
+        for raw in &scope.selected_ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                cleaned_ids.push(trimmed.to_string());
+            }
+        }
+        let ids_json = encode_json_string_array(&cleaned_ids);
+        self.conn.execute(
+            "INSERT INTO sync_scopes
+             (resource_type, channel, mode, selected_ids_json, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(resource_type, channel) DO UPDATE SET
+               mode = excluded.mode,
+               selected_ids_json = excluded.selected_ids_json,
+               updated_at_ms = excluded.updated_at_ms",
+            params![
+                scope.resource_type.as_str(),
+                channel,
+                scope.mode.as_str(),
+                ids_json,
+                scope.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_sync_scopes(
+        &self,
+        resource_type: Option<SyncResourceType>,
+    ) -> StoreResult<Vec<SyncScope>> {
+        let map_row = |row: &rusqlite::Row<'_>| {
+            let rt_raw: String = row.get(0)?;
+            let channel: String = row.get(1)?;
+            let mode_raw: String = row.get(2)?;
+            let ids_raw: String = row.get(3)?;
+            let updated_at_ms: i64 = row.get(4)?;
+            let rt = SyncResourceType::parse(&rt_raw).unwrap_or(SyncResourceType::Contacts);
+            let mode = SyncScopeMode::parse(&mode_raw).unwrap_or(SyncScopeMode::Selected);
+            let selected_ids = decode_json_string_array(&ids_raw);
+            Ok(SyncScope {
+                resource_type: rt,
+                channel,
+                mode,
+                selected_ids,
+                updated_at_ms,
+            })
+        };
+
+        if let Some(rt) = resource_type {
+            let mut stmt = self.conn.prepare(
+                "SELECT resource_type, channel, mode, selected_ids_json, updated_at_ms
+                 FROM sync_scopes
+                 WHERE resource_type = ?1
+                 ORDER BY channel ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![rt.as_str()], map_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT resource_type, channel, mode, selected_ids_json, updated_at_ms
+                 FROM sync_scopes
+                 ORDER BY resource_type ASC, channel ASC",
+            )?;
+            let rows = stmt
+                .query_map([], map_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        }
+    }
+
+    pub fn get_sync_scope(
+        &self,
+        resource_type: SyncResourceType,
+        channel: &str,
+    ) -> StoreResult<Option<SyncScope>> {
+        let channel = channel.trim();
+        let row = self
+            .conn
+            .query_row(
+                "SELECT resource_type, channel, mode, selected_ids_json, updated_at_ms
+                 FROM sync_scopes
+                 WHERE resource_type = ?1 AND channel = ?2",
+                params![resource_type.as_str(), channel],
+                |row| {
+                    let rt_raw: String = row.get(0)?;
+                    let ch: String = row.get(1)?;
+                    let mode_raw: String = row.get(2)?;
+                    let ids_raw: String = row.get(3)?;
+                    let updated_at_ms: i64 = row.get(4)?;
+                    let rt = SyncResourceType::parse(&rt_raw).unwrap_or(SyncResourceType::Contacts);
+                    let mode = SyncScopeMode::parse(&mode_raw).unwrap_or(SyncScopeMode::Selected);
+                    let selected_ids = decode_json_string_array(&ids_raw);
+                    Ok(SyncScope {
+                        resource_type: rt,
+                        channel: ch,
+                        mode,
+                        selected_ids,
+                        updated_at_ms,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
     pub fn get_approval_state(&self, approval_id: &str) -> StoreResult<Option<String>> {
         let state = self
             .conn
@@ -976,4 +1172,120 @@ fn parse_roster_source(s: &str) -> RosterSource {
         "ai_takeover" => RosterSource::AiTakeover,
         _ => RosterSource::OwnerCurated,
     }
+}
+
+fn encode_json_string_array(items: &[String]) -> String {
+    let mut out = String::from("[");
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for ch in item.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    out.push_str(&format!("\\u{:04x}", c as u32));
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+fn decode_json_string_array(raw: &str) -> Vec<String> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let skip_ws = |idx: &mut usize| {
+        while *idx < bytes.len() && bytes[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+    };
+    skip_ws(&mut i);
+    if i >= bytes.len() || bytes[i] != b'[' {
+        return Vec::new();
+    }
+    i += 1;
+    let mut out = Vec::new();
+    loop {
+        skip_ws(&mut i);
+        if i >= bytes.len() || bytes[i] == b']' {
+            break;
+        }
+        if bytes[i] == b',' {
+            i += 1;
+            continue;
+        }
+        if bytes[i] != b'"' {
+            break;
+        }
+        i += 1;
+        let mut s = String::new();
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'"' {
+                i += 1;
+                break;
+            }
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                match bytes[i] {
+                    b'"' => {
+                        s.push('"');
+                        i += 1;
+                    }
+                    b'\\' => {
+                        s.push('\\');
+                        i += 1;
+                    }
+                    b'/' => {
+                        s.push('/');
+                        i += 1;
+                    }
+                    b'n' => {
+                        s.push('\n');
+                        i += 1;
+                    }
+                    b'r' => {
+                        s.push('\r');
+                        i += 1;
+                    }
+                    b't' => {
+                        s.push('\t');
+                        i += 1;
+                    }
+                    b'u' if i + 4 < bytes.len() => {
+                        if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 5])
+                            && let Ok(code) = u32::from_str_radix(hex_str, 16)
+                            && let Some(ch) = char::from_u32(code)
+                        {
+                            s.push(ch);
+                        }
+                        i += 5;
+                    }
+                    other => {
+                        s.push(other as char);
+                        i += 1;
+                    }
+                }
+            } else {
+                let rest = &raw[i..];
+                if let Some(ch) = rest.chars().next() {
+                    s.push(ch);
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+        }
+        out.push(s);
+    }
+    out
 }
