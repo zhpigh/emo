@@ -41,6 +41,8 @@ const DISCOVERY_TTL: Duration = Duration::from_millis(1500);
 #[derive(Debug, Default, Clone, Copy)]
 struct EmoHarnessWindowC {
     found: i32,
+    exact_match: i32,
+    accessibility_granted: i32,
     screen_locked: i32,
     app_pid: i32,
     window_id: u32,
@@ -52,7 +54,14 @@ struct EmoHarnessWindowC {
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
-    fn emo_harness_find_window(app_name: *const c_char, pid: i32, out: *mut EmoHarnessWindowC);
+    fn emo_harness_find_and_raise_window(
+        app_name: *const c_char,
+        pid: i32,
+        title_hint: *const c_char,
+        workspace_hint: *const c_char,
+        do_raise: i32,
+        out: *mut EmoHarnessWindowC,
+    );
     fn emo_harness_activate_app(app_name: *const c_char, pid: i32) -> i32;
 }
 
@@ -80,7 +89,8 @@ impl LocateTargetKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum LocatePrecision {
-    Window,
+    ExactWindow,
+    WindowFallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1247,7 +1257,7 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
 fn parse_locate_params(
     params: &Value,
 ) -> Result<(LocateTargetKind, Option<String>, Option<String>), String> {
-    let target_kind = match params.get("target_kind") {
+    let target_kind = match params.get("target_kind").or_else(|| params.get("kind")) {
         None | Some(Value::Null) => LocateTargetKind::Conversation,
         Some(v) => {
             let raw = v
@@ -1258,6 +1268,7 @@ fn parse_locate_params(
     };
     let target_id = params
         .get("target_id")
+        .or_else(|| params.get("conversation_id"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1274,16 +1285,54 @@ fn parse_locate_params(
     Ok((target_kind, target_id, display_name))
 }
 
+/// Extract a concise workspace/title match hint from a harness session title such as
+/// `"Codex · cerith (pid 555)"` -> `"cerith"`, or `"Claude Code · emo/coral"` -> `"coral"`.
+fn extract_workspace_hint(title: Option<&str>) -> Option<String> {
+    let raw = title?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let after_sep = raw
+        .rsplit_once('·')
+        .or_else(|| raw.rsplit_once(" - "))
+        .map(|(_, rhs)| rhs)
+        .unwrap_or(raw)
+        .trim();
+    let without_pid = after_sep.split("(pid").next().unwrap_or(after_sep).trim();
+    let base = without_pid.rsplit('/').next().unwrap_or(without_pid).trim();
+    if base.len() >= 2
+        && !matches!(
+            base.to_ascii_lowercase().as_str(),
+            "orca"
+                | "terminal"
+                | "iterm2"
+                | "cursor"
+                | "vscode"
+                | "visual studio code"
+                | "codex"
+                | "claude code"
+                | "gemini"
+                | "antigravity"
+        )
+    {
+        Some(base.to_owned())
+    } else {
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn locate_macos_host_window(
     preferred_app: Option<&str>,
     session_pid: Option<i32>,
-) -> Result<(String, ScreenRect), String> {
-    let mut candidates: Vec<&str> = Vec::new();
+    title_hint: Option<&str>,
+    workspace_hint: Option<&str>,
+) -> Result<(String, LocatePrecision, ScreenRect, Option<String>), String> {
+    let mut candidates: Vec<(&str, bool)> = Vec::new();
     if let Some(app) = preferred_app
         && !app.trim().is_empty()
     {
-        candidates.push(app.trim());
+        candidates.push((app.trim(), true));
     }
     for fallback in [
         "Orca",
@@ -1295,62 +1344,94 @@ fn locate_macos_host_window(
         "Ghostty",
         "WezTerm",
     ] {
-        if !candidates.contains(&fallback) {
-            candidates.push(fallback);
+        if !candidates
+            .iter()
+            .any(|(a, _)| a.eq_ignore_ascii_case(fallback))
+        {
+            candidates.push((fallback, false));
         }
     }
 
-    let mut chosen_app: Option<(String, EmoHarnessWindowC)> = None;
-    for app in &candidates {
+    let c_title = title_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| CString::new(s).ok());
+    let c_ws = workspace_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| CString::new(s).ok());
+    let title_ptr = c_title.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+    let ws_ptr = c_ws.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+
+    let mut chosen: Option<(String, bool, EmoHarnessWindowC)> = None;
+    for (app, is_preferred) in &candidates {
         let Ok(c_app) = CString::new(*app) else {
             continue;
         };
         let mut info = EmoHarnessWindowC::default();
-        unsafe { emo_harness_find_window(c_app.as_ptr(), session_pid.unwrap_or(0), &mut info) };
+        unsafe {
+            emo_harness_find_and_raise_window(
+                c_app.as_ptr(),
+                if *is_preferred {
+                    session_pid.unwrap_or(0)
+                } else {
+                    0
+                },
+                title_ptr,
+                ws_ptr,
+                1,
+                &mut info,
+            )
+        };
         if info.screen_locked != 0 {
             return Err(
                 "macOS screen is locked; unlock the host before locating Harness window".into(),
             );
         }
         if info.found != 0 && info.width > 0.0 && info.height > 0.0 {
-            chosen_app = Some(((*app).to_owned(), info));
+            chosen = Some(((*app).to_owned(), *is_preferred, info));
             break;
         }
     }
 
-    let (app_name, initial_info) = chosen_app
-        .ok_or_else(|| "no running host terminal, IDE, or Orca window found".to_owned())?;
+    let (app_name, is_preferred, info) =
+        chosen.ok_or_else(|| "no running host terminal, IDE, or Orca window found".to_owned())?;
 
-    // Explicitly bring the resolved host app forward ONLY on user-initiated `locate_target`.
-    let _ = Command::new("open")
-        .args(["-a", &app_name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if let Ok(c_app) = CString::new(app_name.as_str()) {
-        let _ = unsafe { emo_harness_activate_app(c_app.as_ptr(), initial_info.app_pid) };
-    }
-
-    // Re-query window bounds cleanly after activation.
-    let mut final_info = initial_info;
-    if let Ok(c_app) = CString::new(app_name.as_str()) {
-        let mut refreshed = EmoHarnessWindowC::default();
-        unsafe { emo_harness_find_window(c_app.as_ptr(), initial_info.app_pid, &mut refreshed) };
-        if refreshed.found != 0 && refreshed.width > 0.0 && refreshed.height > 0.0 {
-            final_info = refreshed;
+    // Ensure the owning app is foregrounded even if AX was unavailable.
+    if info.accessibility_granted == 0 {
+        let _ = Command::new("open")
+            .args(["-a", &app_name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if let Ok(c_app) = CString::new(app_name.as_str()) {
+            let _ = unsafe { emo_harness_activate_app(c_app.as_ptr(), info.app_pid) };
         }
     }
 
-    Ok((
-        app_name,
-        ScreenRect {
-            x: final_info.x.round(),
-            y: final_info.y.round(),
-            width: final_info.width.round().max(16.0),
-            height: final_info.height.round().max(16.0),
-        },
-    ))
+    let rect = ScreenRect {
+        x: info.x.round(),
+        y: info.y.round(),
+        width: info.width.round().max(16.0),
+        height: info.height.round().max(16.0),
+    };
+    let exact = info.exact_match != 0 && (is_preferred || workspace_hint.is_some());
+    let (precision, hint) = if exact {
+        (LocatePrecision::ExactWindow, None)
+    } else if info.accessibility_granted == 0 {
+        (
+            LocatePrecision::WindowFallback,
+            Some("授予辅助功能权限后可按标题/工作区精准置顶对应宿主窗口".into()),
+        )
+    } else {
+        (
+            LocatePrecision::WindowFallback,
+            Some("未能匹配具体工作区窗口标题，已定位至宿主应用主窗口".into()),
+        )
+    };
+
+    Ok((app_name, precision, rect, hint))
 }
 
 fn handle_locate_target(params: &Value, state: &Arc<Mutex<HarnessState>>) -> Result<Value, String> {
@@ -1372,6 +1453,12 @@ fn handle_locate_target(params: &Value, state: &Arc<Mutex<HarnessState>>) -> Res
             })
         });
     let session_pid = matched.as_ref().and_then(|s| s.pid);
+    let title_hint = matched
+        .as_ref()
+        .map(|s| s.title.clone())
+        .or_else(|| display_name.clone());
+    let workspace_hint = extract_workspace_hint(title_hint.as_deref())
+        .or_else(|| extract_workspace_hint(display_name.as_deref()));
 
     let mock_env = std::env::var("EMO_HARNESS_MOCK_LOCATE")
         .ok()
@@ -1408,33 +1495,59 @@ fn handle_locate_target(params: &Value, state: &Arc<Mutex<HarnessState>>) -> Res
                 .round()
                 .max(16.0),
         };
+        let precision = if matched.is_some() || workspace_hint.is_some() {
+            LocatePrecision::ExactWindow
+        } else {
+            LocatePrecision::WindowFallback
+        };
         return Ok(json!({
             "action": "locate_target",
             "located": true,
-            "precision": LocatePrecision::Window,
+            "precision": precision,
             "app": app_name,
             "target_kind": target_kind,
             "rect": rect,
-            "detail": format!("located local AI Harness host window ({app_name})"),
+            "detail": format!("raised matched AI Harness host window ({app_name})"),
+            "hint": Value::Null,
         }));
     }
 
     #[cfg(target_os = "macos")]
     {
-        let (app_name, rect) = locate_macos_host_window(preferred_app.as_deref(), session_pid)?;
+        let (app_name, precision, rect, hint) = locate_macos_host_window(
+            preferred_app.as_deref(),
+            session_pid,
+            title_hint.as_deref(),
+            workspace_hint.as_deref(),
+        )?;
+        let detail = match precision {
+            LocatePrecision::ExactWindow => {
+                format!("raised matched AI Harness host window ({app_name}) via AXRaise")
+            }
+            LocatePrecision::WindowFallback => {
+                format!("activated AI Harness host app window ({app_name})")
+            }
+        };
         Ok(json!({
             "action": "locate_target",
             "located": true,
-            "precision": LocatePrecision::Window,
+            "precision": precision,
             "app": app_name,
             "target_kind": target_kind,
             "rect": rect,
-            "detail": format!("located local AI Harness host window ({app_name})"),
+            "detail": detail,
+            "hint": hint,
         }))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (target_kind, preferred_app, session_pid);
+        let _ = (
+            target_kind,
+            preferred_app,
+            session_pid,
+            title_hint,
+            workspace_hint,
+        );
         Err(format!(
             "locate_target for Harness host window is not supported on {}",
             std::env::consts::OS
@@ -2536,9 +2649,17 @@ mod tests {
         )
         .expect("locate_target mock must succeed");
         assert_eq!(res["located"], json!(true));
-        assert_eq!(res["precision"], json!("window"));
+        assert_eq!(res["precision"], json!("exact_window"));
         assert_eq!(res["app"], json!("Orca"));
         assert_eq!(res["rect"]["width"], json!(1440.0));
+        assert_eq!(
+            extract_workspace_hint(Some("Codex · emo/cerith (pid 555)")).as_deref(),
+            Some("cerith")
+        );
+        assert_eq!(
+            extract_workspace_hint(Some("Claude Code · Orca (pid 555)")),
+            None
+        );
 
         assert!(handle_locate_target(&json!({ "target_kind": "invalid" }), &state).is_err());
         assert!(handle_locate_target(&json!({}), &state).is_err());

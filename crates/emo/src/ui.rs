@@ -901,23 +901,40 @@ async fn handle_http(
                 return write_json(&mut write_half, 400, &json!({"error": "missing channel"}))
                     .await;
             };
-            let target_kind = req_body
-                .get("target_kind")
+            let raw_conversation_id = req_body
+                .get("conversation_id")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("conversation");
-            let target_id = req_body
+                .map(ToOwned::to_owned);
+            let raw_target_id = req_body
                 .get("target_id")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let display_name = req_body
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let effective_target_id = raw_target_id
+                .clone()
+                .or_else(|| raw_conversation_id.clone());
+            let effective_conversation_id = raw_conversation_id
+                .clone()
+                .or_else(|| raw_target_id.clone());
+
+            let explicit_kind = req_body
+                .get("kind")
+                .or_else(|| req_body.get("target_kind"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let mut display_name = req_body
                 .get("display_name")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if target_id.is_none() && display_name.is_none() {
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+
+            if effective_target_id.is_none() && display_name.is_none() {
                 return write_json(
                     &mut write_half,
                     400,
@@ -926,13 +943,49 @@ async fn handle_http(
                 .await;
             }
 
+            // Auto-resolve missing display_name and/or kind from live conversations,
+            // contacts, or roster when the caller only passed `channel` + `conversation_id`/`target_id`.
+            let mut resolved_kind = explicit_kind.clone();
+            if let Some(ref tid) = effective_target_id
+                && (display_name.is_none() || resolved_kind.is_none())
+            {
+                resolve_locate_metadata(
+                    client,
+                    channel,
+                    tid,
+                    &mut display_name,
+                    &mut resolved_kind,
+                )
+                .await;
+            }
+
+            let kind_value = resolved_kind
+                .as_deref()
+                .unwrap_or("conversation")
+                .to_string();
+            let target_kind = normalize_locate_target_kind(&kind_value);
+
             let mut params = serde_json::Map::new();
             params.insert("target_kind".into(), json!(target_kind));
-            if let Some(tid) = target_id {
+            params.insert("kind".into(), json!(kind_value));
+            if let Some(ref cid) = effective_conversation_id {
+                params.insert("conversation_id".into(), json!(cid));
+            }
+            if let Some(ref tid) = effective_target_id {
                 params.insert("target_id".into(), json!(tid));
             }
-            if let Some(name) = display_name {
+            if let Some(ref name) = display_name {
                 params.insert("display_name".into(), json!(name));
+            }
+            for passthrough in ["message_id", "team_id", "subject"] {
+                if let Some(val) = req_body
+                    .get(passthrough)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    params.insert(passthrough.into(), json!(val));
+                }
             }
 
             match client
@@ -945,40 +998,12 @@ async fn handle_http(
                 .await
             {
                 Ok(resp) => {
-                    let data = resp.get("data").unwrap_or(&resp);
-                    let located = data.get("located").and_then(Value::as_bool).unwrap_or(true);
-                    let precision = data.get("precision").cloned().unwrap_or(Value::Null);
-                    let app = data.get("app").cloned().unwrap_or(Value::Null);
-                    let rect = data.get("rect").cloned().unwrap_or(Value::Null);
-                    let message = data
-                        .get("message")
-                        .or_else(|| data.get("detail"))
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .unwrap_or_else(|| {
-                            if located {
-                                if let Some(app_name) = app.as_str() {
-                                    format!("已在 {app_name} 中定位并高亮")
-                                } else {
-                                    "已在原应用中定位并高亮".to_string()
-                                }
-                            } else {
-                                format!("未能在 {channel} 中定位目标")
-                            }
-                        });
-                    write_json(
-                        &mut write_half,
-                        200,
-                        &json!({
-                            "ok": true,
-                            "located": located,
-                            "precision": precision,
-                            "app": app,
-                            "rect": rect,
-                            "message": message
-                        }),
-                    )
-                    .await
+                    let payload = build_locate_ok_response(
+                        channel,
+                        effective_conversation_id.as_deref(),
+                        &resp,
+                    );
+                    write_json(&mut write_half, 200, &payload).await
                 }
                 Err(emo_daemon::DaemonError::Ipc { code, message }) => {
                     let unsupported = code == "not_found"
@@ -989,16 +1014,24 @@ async fn handle_http(
                     } else {
                         message
                     };
+                    let hint = if unsupported {
+                        json!("该渠道插件未声明原应用定位动作")
+                    } else {
+                        Value::Null
+                    };
                     write_json(
                         &mut write_half,
                         200,
                         &json!({
                             "ok": true,
+                            "channel": channel,
+                            "conversation_id": effective_conversation_id,
                             "located": false,
-                            "precision": Value::Null,
+                            "precision": "unsupported",
                             "app": Value::Null,
                             "rect": Value::Null,
-                            "message": user_msg
+                            "message": user_msg,
+                            "hint": hint
                         }),
                     )
                     .await
@@ -1874,4 +1907,337 @@ async fn write_response<W: AsyncWriteExt + Unpin>(
         .map_err(|e| e.to_string())?;
     writer.write_all(body).await.map_err(|e| e.to_string())?;
     writer.flush().await.map_err(|e| e.to_string())
+}
+
+fn normalize_locate_target_kind(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "contact" | "friend" | "colleague" | "user" | "person" => "contact",
+        "group_owner" => "group_owner",
+        _ => "conversation",
+    }
+}
+
+fn match_locate_metadata_in_conversations(
+    resp: &Value,
+    target_id: &str,
+    display_name: &mut Option<String>,
+    resolved_kind: &mut Option<String>,
+) {
+    let items = resp
+        .get("conversations")
+        .or_else(|| resp.pointer("/data/conversations"))
+        .and_then(Value::as_array);
+    let Some(items) = items else {
+        return;
+    };
+    for item in items {
+        let cid = item
+            .get("conversation_id")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim);
+        if cid != Some(target_id) {
+            continue;
+        }
+        if display_name.is_none()
+            && let Some(title) = item
+                .get("title")
+                .or_else(|| item.get("display_name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            *display_name = Some(title.to_owned());
+        }
+        if resolved_kind.is_none() {
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("conversation");
+            *resolved_kind = Some(kind.to_owned());
+        }
+        return;
+    }
+}
+
+fn match_locate_metadata_in_contacts(
+    resp: &Value,
+    target_id: &str,
+    display_name: &mut Option<String>,
+    resolved_kind: &mut Option<String>,
+) {
+    let items = resp
+        .get("contacts")
+        .or_else(|| resp.pointer("/data/contacts"))
+        .and_then(Value::as_array);
+    let Some(items) = items else {
+        return;
+    };
+    for item in items {
+        let cid = item
+            .get("contact_id")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim);
+        let handle = item.get("handle").and_then(Value::as_str).map(str::trim);
+        if cid != Some(target_id) && handle != Some(target_id) {
+            continue;
+        }
+        if display_name.is_none()
+            && let Some(name) = item
+                .get("display_name")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            *display_name = Some(name.to_owned());
+        }
+        if resolved_kind.is_none() {
+            *resolved_kind = Some("contact".to_owned());
+        }
+        return;
+    }
+}
+
+fn match_locate_metadata_in_roster(
+    resp: &Value,
+    target_id: &str,
+    display_name: &mut Option<String>,
+    resolved_kind: &mut Option<String>,
+) {
+    let items = resp
+        .get("entries")
+        .or_else(|| resp.get("roster"))
+        .or_else(|| resp.pointer("/data/entries"))
+        .and_then(Value::as_array);
+    let Some(items) = items else {
+        return;
+    };
+    for item in items {
+        let tid = item
+            .get("target_id")
+            .or_else(|| item.get("conversation_id"))
+            .and_then(Value::as_str)
+            .map(str::trim);
+        let handle = item.get("handle").and_then(Value::as_str).map(str::trim);
+        if tid != Some(target_id) && handle != Some(target_id) {
+            continue;
+        }
+        if display_name.is_none()
+            && let Some(name) = item
+                .get("display_name")
+                .or_else(|| item.get("title"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            *display_name = Some(name.to_owned());
+        }
+        if resolved_kind.is_none() {
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("conversation");
+            *resolved_kind = Some(kind.to_owned());
+        }
+        return;
+    }
+}
+
+async fn resolve_locate_metadata(
+    client: &IpcClient,
+    channel: &str,
+    target_id: &str,
+    display_name: &mut Option<String>,
+    resolved_kind: &mut Option<String>,
+) {
+    let lookup_timeout = std::time::Duration::from_secs(2);
+    if let Ok(Ok(convs)) = tokio::time::timeout(
+        lookup_timeout,
+        client.call(IpcCommand::ListConversations {
+            channel: Some(channel.to_string()),
+        }),
+    )
+    .await
+    {
+        match_locate_metadata_in_conversations(&convs, target_id, display_name, resolved_kind);
+    }
+    if display_name.is_some() && resolved_kind.is_some() {
+        return;
+    }
+
+    if let Ok(Ok(contacts)) = tokio::time::timeout(
+        lookup_timeout,
+        client.call(IpcCommand::ListContacts {
+            channel: Some(channel.to_string()),
+            query: None,
+            limit: Some(200),
+        }),
+    )
+    .await
+    {
+        match_locate_metadata_in_contacts(&contacts, target_id, display_name, resolved_kind);
+    }
+    if display_name.is_some() && resolved_kind.is_some() {
+        return;
+    }
+
+    if let Ok(Ok(roster)) = tokio::time::timeout(
+        lookup_timeout,
+        client.call(IpcCommand::ListRoster {
+            channel: Some(channel.to_string()),
+            group_tag: None,
+            ai_only: false,
+        }),
+    )
+    .await
+    {
+        match_locate_metadata_in_roster(&roster, target_id, display_name, resolved_kind);
+    }
+}
+
+fn build_locate_ok_response(channel: &str, conversation_id: Option<&str>, resp: &Value) -> Value {
+    let data = resp.get("data").unwrap_or(resp);
+    let located = data.get("located").and_then(Value::as_bool).unwrap_or(true);
+    let precision = match data
+        .get("precision")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => json!(p),
+        None => {
+            if located {
+                json!("window_fallback")
+            } else {
+                json!("unsupported")
+            }
+        }
+    };
+    let app = data.get("app").cloned().unwrap_or(Value::Null);
+    let rect = data.get("rect").cloned().unwrap_or(Value::Null);
+    let hint = data.get("hint").cloned().unwrap_or(Value::Null);
+    let message = data
+        .get("message")
+        .or_else(|| data.get("detail"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            if located {
+                if let Some(app_name) = app.as_str() {
+                    format!("已在 {app_name} 中定位并高亮")
+                } else {
+                    "已在原应用中定位并高亮".to_string()
+                }
+            } else {
+                format!("未能在 {channel} 中定位目标")
+            }
+        });
+    json!({
+        "ok": true,
+        "channel": channel,
+        "conversation_id": conversation_id,
+        "located": located,
+        "precision": precision,
+        "app": app,
+        "rect": rect,
+        "message": message,
+        "hint": hint
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locate_metadata_auto_resolves_from_conversations_contacts_and_roster() {
+        let convs = json!({
+            "conversations": [
+                { "conversation_id": "oc_123", "title": "Core Eng", "kind": "group" }
+            ]
+        });
+        let mut name = None;
+        let mut kind = None;
+        match_locate_metadata_in_conversations(&convs, "oc_123", &mut name, &mut kind);
+        assert_eq!(name.as_deref(), Some("Core Eng"));
+        assert_eq!(kind.as_deref(), Some("group"));
+        assert_eq!(
+            normalize_locate_target_kind(kind.as_deref().unwrap()),
+            "conversation"
+        );
+
+        let contacts = json!({
+            "contacts": [
+                { "contact_id": "ou_alice", "display_name": "Alice", "handle": "alice@example.com" }
+            ]
+        });
+        let mut name2 = None;
+        let mut kind2 = None;
+        match_locate_metadata_in_contacts(&contacts, "alice@example.com", &mut name2, &mut kind2);
+        assert_eq!(name2.as_deref(), Some("Alice"));
+        assert_eq!(kind2.as_deref(), Some("contact"));
+        assert_eq!(
+            normalize_locate_target_kind(kind2.as_deref().unwrap()),
+            "contact"
+        );
+
+        let roster = json!({
+            "entries": [
+                { "target_id": "wx_conv_1", "display_name": "文件传输助手", "kind": "conversation" }
+            ]
+        });
+        let mut name3 = None;
+        let mut kind3 = None;
+        match_locate_metadata_in_roster(&roster, "wx_conv_1", &mut name3, &mut kind3);
+        assert_eq!(name3.as_deref(), Some("文件传输助手"));
+        assert_eq!(kind3.as_deref(), Some("conversation"));
+    }
+
+    #[test]
+    fn locate_ok_response_returns_structured_fields_and_preserves_precision() {
+        let resp = json!({
+            "data": {
+                "located": true,
+                "precision": "deep_link",
+                "app": "Lark",
+                "rect": { "x": 100.0, "y": 80.0, "width": 840.0, "height": 760.0 },
+                "detail": "opened Lark chat via deep link",
+                "hint": null
+            }
+        });
+        let out = build_locate_ok_response("feishu", Some("oc_abc"), &resp);
+        assert_eq!(out["ok"], json!(true));
+        assert_eq!(out["channel"], json!("feishu"));
+        assert_eq!(out["conversation_id"], json!("oc_abc"));
+        assert_eq!(out["located"], json!(true));
+        assert_eq!(out["precision"], json!("deep_link"));
+        assert_eq!(out["app"], json!("Lark"));
+        assert_eq!(out["message"], json!("opened Lark chat via deep link"));
+        assert!(out["hint"].is_null());
+
+        let fallback = build_locate_ok_response(
+            "wechat",
+            Some("wx_1"),
+            &json!({
+                "data": {
+                    "located": true,
+                    "precision": "window_fallback",
+                    "app": "WeChat",
+                    "rect": { "x": 10.0, "y": 20.0, "width": 900.0, "height": 640.0 },
+                    "hint": "授予辅助功能权限后可精准定位到具体联系人/会话行"
+                }
+            }),
+        );
+        assert_eq!(fallback["precision"], json!("window_fallback"));
+        assert_eq!(
+            fallback["hint"],
+            json!("授予辅助功能权限后可精准定位到具体联系人/会话行")
+        );
+    }
 }

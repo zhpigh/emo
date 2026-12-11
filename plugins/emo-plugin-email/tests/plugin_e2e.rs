@@ -1142,7 +1142,7 @@ async fn imap_idle_push_pull_capabilities_multi_cc_send_and_actions() {
             assert!(ok);
             let payload = data.expect("expected locate_target payload");
             assert_eq!(payload["located"], json!(true));
-            assert_eq!(payload["precision"], json!("window"));
+            assert_eq!(payload["precision"], json!("exact_message"));
             assert_eq!(payload["app"], json!("Mail"));
             assert_eq!(payload["rect"]["width"], json!(1180.0));
         }

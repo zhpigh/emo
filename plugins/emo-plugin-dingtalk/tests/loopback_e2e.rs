@@ -984,7 +984,7 @@ async fn dingtalk_personal_user_mode_zero_relogin_pull_multi_send_and_extensions
                 let payload = data.expect("expected data payload");
                 if act == "locate_target" {
                     assert_eq!(payload["located"], json!(true));
-                    assert_eq!(payload["precision"], json!("row"));
+                    assert_eq!(payload["precision"], json!("exact_row"));
                     assert_eq!(payload["app"], json!("DingTalk"));
                 }
             }

@@ -351,3 +351,218 @@ int32_t emo_feishu_activate_app(int32_t pid) {
         return ok ? 0 : -2;
     }
 }
+
+int32_t emo_feishu_post_click_to_pid(int32_t pid, double screen_x, double screen_y) {
+    if (pid <= 0) return -1;
+    @autoreleasepool {
+        CGPoint pt = CGPointMake(screen_x, screen_y);
+        CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, pt, kCGMouseButtonLeft);
+        CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, pt, kCGMouseButtonLeft);
+        if (!down || !up) {
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+            return -2;
+        }
+        CGEventPostToPid((pid_t)pid, down);
+        usleep(22000);
+        CGEventPostToPid((pid_t)pid, up);
+        CFRelease(down);
+        CFRelease(up);
+        return 0;
+    }
+}
+
+static NSString *emo_feishu_ax_copy_string(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef val = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &val) != kAXErrorSuccess || !val) {
+        return nil;
+    }
+    NSString *out = nil;
+    if (CFGetTypeID(val) == CFStringGetTypeID()) {
+        out = [(__bridge NSString *)val copy];
+    }
+    CFRelease(val);
+    return out;
+}
+
+static BOOL emo_feishu_ax_get_frame(AXUIElementRef el, CGRect *out_rect) {
+    CFTypeRef posVal = NULL;
+    CFTypeRef sizeVal = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXPositionAttribute, &posVal) != kAXErrorSuccess || !posVal) {
+        return NO;
+    }
+    if (AXUIElementCopyAttributeValue(el, kAXSizeAttribute, &sizeVal) != kAXErrorSuccess || !sizeVal) {
+        CFRelease(posVal);
+        return NO;
+    }
+    CGPoint pt = CGPointZero;
+    CGSize sz = CGSizeZero;
+    BOOL okPos = (CFGetTypeID(posVal) == AXValueGetTypeID()) &&
+                 AXValueGetValue((AXValueRef)posVal, kAXValueCGPointType, &pt);
+    BOOL okSz = (CFGetTypeID(sizeVal) == AXValueGetTypeID()) &&
+                AXValueGetValue((AXValueRef)sizeVal, kAXValueCGSizeType, &sz);
+    CFRelease(posVal);
+    CFRelease(sizeVal);
+    if (!okPos || !okSz || sz.width <= 1.0 || sz.height <= 1.0) {
+        return NO;
+    }
+    *out_rect = CGRectMake(pt.x, pt.y, sz.width, sz.height);
+    return YES;
+}
+
+static BOOL emo_feishu_text_matches(NSString *observed, NSString *needleLower) {
+    if (!observed || observed.length == 0 || !needleLower || needleLower.length == 0) return NO;
+    NSString *obs = [[observed stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if (obs.length == 0) return NO;
+    if ([obs isEqualToString:needleLower]) return YES;
+    if (needleLower.length >= 2 && [obs rangeOfString:needleLower].location != NSNotFound) {
+        return YES;
+    }
+    return NO;
+}
+
+// Search Feishu/Lark AX tree (enabling Electron AXManualAccessibility) for a sidebar row
+// matching `query`. Optionally presses/clicks it when `press != 0`.
+// Returns 0 on match, -10 if Accessibility is not granted, -1 if not found.
+int32_t emo_feishu_ax_locate_row(
+    int32_t pid,
+    const char *query,
+    int32_t press,
+    double *out_x,
+    double *out_y,
+    double *out_w,
+    double *out_h
+) {
+    if (out_x) *out_x = 0.0;
+    if (out_y) *out_y = 0.0;
+    if (out_w) *out_w = 0.0;
+    if (out_h) *out_h = 0.0;
+    if (!AXIsProcessTrusted()) return -10;
+    if (!query || query[0] == '\0') return -2;
+
+    @autoreleasepool {
+        NSRunningApplication *app = emo_feishu_find_running_app(pid, NULL);
+        if (!app) return -3;
+        pid_t targetPid = app.processIdentifier;
+        NSString *needle = [[[NSString stringWithUTF8String:query]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            lowercaseString];
+        if (!needle || needle.length == 0) return -2;
+
+        AXUIElementRef axApp = AXUIElementCreateApplication(targetPid);
+        if (!axApp) return -3;
+        AXUIElementSetAttributeValue(axApp, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+        AXUIElementSetAttributeValue(axApp, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (attempt > 0) {
+                usleep(220000);
+            }
+            CFTypeRef winsRef = NULL;
+            if (AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute, &winsRef) != kAXErrorSuccess || !winsRef) {
+                continue;
+            }
+            NSArray *wins = (__bridge_transfer NSArray *)winsRef;
+            if (wins.count == 0) continue;
+
+            AXUIElementRef mainWin = (__bridge AXUIElementRef)wins.firstObject;
+            CGRect winRect = CGRectZero;
+            if (!emo_feishu_ax_get_frame(mainWin, &winRect)) continue;
+            double sidebarMaxX = winRect.origin.x + winRect.size.width * 0.42;
+
+            NSMutableArray *queue = [NSMutableArray arrayWithObject:(__bridge id)mainWin];
+            NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
+            NSUInteger head = 0;
+            int visited = 0;
+            BOOL sawWebArea = NO;
+
+            while (head < queue.count && visited < 4000) {
+                AXUIElementRef el = (__bridge AXUIElementRef)queue[head];
+                int depth = depths[head].intValue;
+                head++;
+                visited++;
+
+                NSString *role = emo_feishu_ax_copy_string(el, kAXRoleAttribute);
+                if ([role isEqualToString:@"AXWebArea"]) sawWebArea = YES;
+
+                NSString *title = emo_feishu_ax_copy_string(el, kAXTitleAttribute);
+                NSString *desc = emo_feishu_ax_copy_string(el, kAXDescriptionAttribute);
+                NSString *val = emo_feishu_ax_copy_string(el, kAXValueAttribute);
+
+                BOOL textHit = emo_feishu_text_matches(title, needle) ||
+                               emo_feishu_text_matches(desc, needle) ||
+                               emo_feishu_text_matches(val, needle);
+                if (textHit) {
+                    CGRect r = CGRectZero;
+                    if (emo_feishu_ax_get_frame(el, &r) &&
+                        r.origin.x >= winRect.origin.x + 20.0 &&
+                        r.origin.x < sidebarMaxX &&
+                        r.origin.y >= winRect.origin.y + 36.0 &&
+                        r.size.width < winRect.size.width * 0.44 &&
+                        r.size.height >= 12.0 && r.size.height <= 140.0) {
+                        // Walk up briefly to a clean row-sized container if this is a small text leaf.
+                        AXUIElementRef chosen = (AXUIElementRef)CFRetain(el);
+                        CGRect chosenRect = r;
+                        AXUIElementRef cur = el;
+                        for (int up = 0; up < 4; up++) {
+                            CFTypeRef parentRef = NULL;
+                            if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &parentRef) != kAXErrorSuccess || !parentRef) {
+                                break;
+                            }
+                            AXUIElementRef parentEl = (AXUIElementRef)parentRef;
+                            CGRect pr = CGRectZero;
+                            if (emo_feishu_ax_get_frame(parentEl, &pr) &&
+                                pr.origin.x >= winRect.origin.x + 12.0 &&
+                                pr.origin.x < sidebarMaxX &&
+                                pr.size.width >= 90.0 && pr.size.width <= winRect.size.width * 0.42 &&
+                                pr.size.height >= 32.0 && pr.size.height <= 110.0) {
+                                CFRelease(chosen);
+                                chosen = (AXUIElementRef)CFRetain(parentEl);
+                                chosenRect = pr;
+                            }
+                            cur = parentEl;
+                            CFRelease(parentRef);
+                        }
+
+                        if (press != 0) {
+                            AXError pe = AXUIElementPerformAction(chosen, kAXPressAction);
+                            if (pe != kAXErrorSuccess) {
+                                emo_feishu_post_click_to_pid(
+                                    (int32_t)targetPid,
+                                    chosenRect.origin.x + chosenRect.size.width * 0.5,
+                                    chosenRect.origin.y + chosenRect.size.height * 0.5
+                                );
+                            }
+                        }
+
+                        if (out_x) *out_x = chosenRect.origin.x;
+                        if (out_y) *out_y = chosenRect.origin.y;
+                        if (out_w) *out_w = chosenRect.size.width;
+                        if (out_h) *out_h = chosenRect.size.height;
+                        CFRelease(chosen);
+                        CFRelease(axApp);
+                        return 0;
+                    }
+                }
+
+                if (depth < 18) {
+                    CFTypeRef kidsRef = NULL;
+                    if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &kidsRef) == kAXErrorSuccess && kidsRef) {
+                        NSArray *kids = (__bridge_transfer NSArray *)kidsRef;
+                        NSUInteger cap = MIN(kids.count, (NSUInteger)160);
+                        for (NSUInteger i = 0; i < cap; i++) {
+                            [queue addObject:kids[i]];
+                            [depths addObject:@(depth + 1)];
+                        }
+                    }
+                }
+            }
+            if (sawWebArea && visited > 180) {
+                break;
+            }
+        }
+
+        CFRelease(axApp);
+        return -1;
+    }
+}

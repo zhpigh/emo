@@ -26,7 +26,7 @@ use crate::desktop::parser::{extract_header_title, parse_moments_feed};
 use crate::desktop::{
     BubbleBg, CaptureOptions, DesktopError, DesktopNotification, DesktopReadiness, DesktopSnapshot,
     FrameFingerprint, MiniProgramOutcome, MomentsActionOutcome, MomentsBrowseResult, OcrBox,
-    WeChatDesktopBackend, now_unix_ms, short_content_hash,
+    ScreenRect, WeChatDesktopBackend, now_unix_ms, short_content_hash,
 };
 
 pub const WECHAT_APP_BUNDLE_PATH: &str = "/Applications/WeChat.app";
@@ -104,6 +104,14 @@ unsafe extern "C" {
     ) -> i32;
     fn emo_wx_clipboard_restore(prev_text: *const c_char) -> i32;
     fn emo_wx_activate_app(pid: i32) -> i32;
+    fn emo_wx_ax_locate_and_select(
+        pid: i32,
+        query: *const c_char,
+        out_x: *mut f64,
+        out_y: *mut f64,
+        out_w: *mut f64,
+        out_h: *mut f64,
+    ) -> i32;
 }
 
 #[derive(Deserialize)]
@@ -678,6 +686,62 @@ impl WeChatDesktopBackend for MacOsWeChatBackend {
             target_hash: short_content_hash(&["miniprogram", name]),
             detail: "dispatched MiniProgram lookup via WeChat desktop search".into(),
         })
+    }
+
+    fn ax_locate_and_select_row(&self, candidate_titles: &[String]) -> Option<ScreenRect> {
+        let r = self.inspect_readiness();
+        if !r.accessibility_granted {
+            return None;
+        }
+        let pid = r.wechat_pid?;
+        for title in candidate_titles {
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(c_query) = CString::new(trimmed) else {
+                continue;
+            };
+            let (mut x, mut y, mut w, mut h) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            let rc = unsafe {
+                emo_wx_ax_locate_and_select(pid, c_query.as_ptr(), &mut x, &mut y, &mut w, &mut h)
+            };
+            if rc == 0 && w > 8.0 && h > 8.0 {
+                return Some(ScreenRect {
+                    x: x.round(),
+                    y: y.round(),
+                    width: w.round().max(16.0),
+                    height: h.round().max(16.0),
+                });
+            }
+            if rc == -10 {
+                break;
+            }
+        }
+        None
+    }
+
+    fn click_sidebar_row(&self, rect: ScreenRect) -> Result<(), DesktopError> {
+        let _guard = self
+            .input_lock
+            .lock()
+            .map_err(|_| DesktopError::InputFailed("input mutex poisoned".into()))?;
+        let r = self.inspect_readiness();
+        if !r.accessibility_granted {
+            return Err(DesktopError::PermissionsMissing(
+                "accessibility permission is required to select a row".into(),
+            ));
+        }
+        let pid = r.wechat_pid.ok_or(DesktopError::WeChatNotRunning)?;
+        self.post_click(pid, rect.x + rect.width * 0.5, rect.y + rect.height * 0.5)?;
+        std::thread::sleep(Duration::from_millis(220));
+        Ok(())
+    }
+
+    fn dismiss_search_escape(&self) {
+        if let Some(pid) = self.inspect_readiness().wechat_pid {
+            let _ = self.post_key(pid, VK_ESCAPE, 0);
+        }
     }
 }
 

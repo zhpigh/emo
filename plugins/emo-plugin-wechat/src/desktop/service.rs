@@ -780,11 +780,13 @@ impl DesktopWeChatService {
         Ok((readiness, emitted))
     }
 
-    /// Explicitly activate/raise WeChat desktop and isolate screen coordinates
-    /// for a target conversation, contact, or group row.
+    /// Explicitly activate/raise WeChat desktop, navigate to the exact target conversation or
+    /// contact row (via AXUIElement `AXPress`/`AXSelected`, visible sidebar row click, or safe
+    /// read-only search + header verification), and return its exact screen coordinates.
     ///
-    /// Falls back gracefully to the WeChat main window rectangle (`precision: "window"`)
-    /// when exact sidebar row coordinates cannot be isolated.
+    /// Never fakes `exact_row`: falls back honestly to `window_fallback` with an actionable hint
+    /// when Accessibility permission is missing, WeChat is on the login screen, or the target
+    /// cannot be isolated at row level.
     pub fn locate_target(
         &self,
         _target_kind: LocateTargetKind,
@@ -821,9 +823,65 @@ impl DesktopWeChatService {
             height: readiness.window_height.round().max(16.0),
         };
 
-        // Attempt in-memory sidebar OCR capture to isolate exact row coordinates.
+        if readiness.login_required {
+            return Ok(LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::WindowFallback,
+                app: "WeChat".into(),
+                rect: window_rect,
+                detail: Some("WeChat is showing login window".into()),
+                hint: Some("请先在微信桌面端扫码登录后再精准定位具体联系人/会话".into()),
+            });
+        }
+
+        if !readiness.accessibility_granted {
+            return Ok(LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::WindowFallback,
+                app: "WeChat".into(),
+                rect: window_rect,
+                detail: Some(
+                    "accessibility permission missing; fell back to WeChat main window bounds"
+                        .into(),
+                ),
+                hint: Some("授予辅助功能权限后可精准定位到具体联系人/会话行".into()),
+            });
+        }
+
+        let mut candidates = Vec::new();
+        if let Some(name) = clean_display_name {
+            candidates.push(name.to_string());
+        }
+        if let Some(tid) = clean_target_id
+            && let Ok(idx) = self.index.lock()
+        {
+            if let Some(mapped) = idx.id_to_title.get(tid) {
+                if !candidates.iter().any(|c| c == mapped) {
+                    candidates.push(mapped.clone());
+                }
+            } else if !tid.starts_with("wx_conv_")
+                && !tid.starts_with("wx_contact_")
+                && let Ok(resolved) = idx.resolve_target_title(tid)
+                && !candidates.iter().any(|c| c == &resolved)
+            {
+                candidates.push(resolved);
+            }
+        }
+
+        // Step A: Try native AXUIElement sidebar search & AXPress/AXSelected first.
+        if let Some(ax_rect) = self.backend.ax_locate_and_select_row(&candidates) {
+            return Ok(LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::ExactRow,
+                app: "WeChat".into(),
+                rect: ax_rect,
+                detail: Some("selected target row in WeChat sidebar via AXPress".into()),
+                hint: None,
+            });
+        }
+
+        // Step B: In-memory OCR sidebar match + click exact row center to select it.
         if readiness.screen_recording_granted
-            && !readiness.login_required
             && let Ok(snap) = self.backend.capture_snapshot(CaptureOptions {
                 fast_ocr: self.cfg.fast_ocr,
                 roi: None,
@@ -832,11 +890,6 @@ impl DesktopWeChatService {
             let parsed = parse_window_snapshot(&snap);
             if !parsed.login_screen_detected {
                 let extra_contacts = self.backend.list_extra_contacts();
-                let mut candidates = Vec::new();
-                if let Some(name) = clean_display_name {
-                    candidates.push(name.to_string());
-                }
-
                 if let Ok(mut idx) = self.index.lock() {
                     for conv in &parsed.conversations {
                         idx.record_title(&conv.conversation_id, &conv.title);
@@ -853,11 +906,14 @@ impl DesktopWeChatService {
                     idx.ingest_active_chat(&parsed.active_chat);
 
                     if let Some(tid) = clean_target_id {
-                        if let Some(mapped) = idx.id_to_title.get(tid) {
+                        if let Some(mapped) = idx.id_to_title.get(tid)
+                            && !candidates.iter().any(|c| c == mapped)
+                        {
                             candidates.push(mapped.clone());
                         } else if !tid.starts_with("wx_conv_")
                             && !tid.starts_with("wx_contact_")
                             && let Ok(resolved) = idx.resolve_target_title(tid)
+                            && !candidates.iter().any(|c| c == &resolved)
                         {
                             candidates.push(resolved);
                         }
@@ -871,25 +927,86 @@ impl DesktopWeChatService {
                     clean_target_id,
                     &candidates,
                 ) {
+                    let _ = self.backend.click_sidebar_row(row_rect);
                     return Ok(LocateTargetOutcome {
                         located: true,
-                        precision: LocatePrecision::Row,
+                        precision: LocatePrecision::ExactRow,
                         app: "WeChat".into(),
                         rect: row_rect,
-                        detail: Some("matched target row in WeChat sidebar".into()),
+                        detail: Some("clicked and selected target row in WeChat sidebar".into()),
+                        hint: None,
                     });
+                }
+
+                // Step C: Target scrolled out of visible sidebar — safely search & select via
+                // Cmd+F (read/select ONLY, NEVER delivers a message) and verify active header.
+                if let Some(primary_title) = candidates
+                    .iter()
+                    .map(|c| normalize_title(c))
+                    .find(|c| !c.is_empty())
+                    && let Ok(Some(header)) = self.backend.select_conversation(&primary_title)
+                {
+                    let norm_hdr = normalize_title(&header).to_lowercase();
+                    let norm_want = primary_title.to_lowercase();
+                    let header_ok = !norm_hdr.is_empty()
+                        && (norm_hdr == norm_want
+                            || (norm_want.chars().count() >= 2
+                                && (norm_hdr.contains(&norm_want)
+                                    || norm_want.contains(&norm_hdr))));
+                    if header_ok {
+                        let rect = self
+                            .backend
+                            .capture_snapshot(CaptureOptions {
+                                fast_ocr: self.cfg.fast_ocr,
+                                roi: None,
+                            })
+                            .ok()
+                            .and_then(|snap2| {
+                                let p2 = parse_window_snapshot(&snap2);
+                                locate_sidebar_row_rect(
+                                    &snap2,
+                                    &p2,
+                                    &readiness,
+                                    clean_target_id,
+                                    &candidates,
+                                )
+                            })
+                            .unwrap_or(ScreenRect {
+                                x: (readiness.window_x + readiness.window_width * 0.30).round(),
+                                y: readiness.window_y.round(),
+                                width: (readiness.window_width * 0.70).round().max(16.0),
+                                height: (readiness.window_height * 0.085).round().max(32.0),
+                            });
+                        return Ok(LocateTargetOutcome {
+                            located: true,
+                            precision: LocatePrecision::ExactRow,
+                            app: "WeChat".into(),
+                            rect,
+                            detail: Some(
+                                "searched and selected target conversation in WeChat".into(),
+                            ),
+                            hint: None,
+                        });
+                    }
+                    self.backend.dismiss_search_escape();
                 }
             }
         }
 
+        let hint = if !readiness.screen_recording_granted {
+            Some("授予屏幕录制权限后可精准定位到微信侧边栏会话行".into())
+        } else {
+            Some("未能在微信侧边栏匹配该联系人/会话，已定位至微信主窗口".into())
+        };
         Ok(LocateTargetOutcome {
             located: true,
-            precision: LocatePrecision::Window,
+            precision: LocatePrecision::WindowFallback,
             app: "WeChat".into(),
             rect: window_rect,
             detail: Some(
                 "exact sidebar row not visible; fell back to WeChat main window bounds".into(),
             ),
+            hint,
         })
     }
 
@@ -962,7 +1079,7 @@ impl DesktopWeChatService {
                 }))
             }
             "locate_target" | "locate.target" => {
-                let target_kind = match params.get("target_kind") {
+                let target_kind = match params.get("target_kind").or_else(|| params.get("kind")) {
                     None | Some(Value::Null) => LocateTargetKind::Conversation,
                     Some(v) => {
                         let raw = v.as_str().ok_or_else(|| {
@@ -971,7 +1088,10 @@ impl DesktopWeChatService {
                         LocateTargetKind::parse(raw)?
                     }
                 };
-                let target_id = params.get("target_id").and_then(Value::as_str);
+                let target_id = params
+                    .get("target_id")
+                    .or_else(|| params.get("conversation_id"))
+                    .and_then(Value::as_str);
                 let display_name = params.get("display_name").and_then(Value::as_str);
                 let res = self.locate_target(target_kind, target_id, display_name)?;
                 Ok(json!({
@@ -982,6 +1102,7 @@ impl DesktopWeChatService {
                     "target_kind": target_kind,
                     "rect": res.rect,
                     "detail": res.detail,
+                    "hint": res.hint,
                 }))
             }
             other => Err(DesktopError::ActionUnavailable(format!(
@@ -1423,7 +1544,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(alice_res["located"], true);
-        assert_eq!(alice_res["precision"], "row");
+        assert_eq!(alice_res["precision"], "exact_row");
         assert_eq!(alice_res["app"], "WeChat");
         assert_eq!(mock.activate_locate_calls(), 1);
         assert!(mock.inspect_readiness().is_focused);
@@ -1448,12 +1569,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(eng_res["located"], true);
-        assert_eq!(eng_res["precision"], "row");
+        assert_eq!(eng_res["precision"], "exact_row");
         assert_eq!(eng_res["app"], "WeChat");
         assert!(eng_res["rect"]["y"].as_f64().unwrap() > ay);
 
-        // 3. Target not visible in sidebar (Carol is in extra_contacts only) -> graceful window fallback!
-        let fallback_res = svc
+        // 3. Target not visible in sidebar (Carol is in extra_contacts) -> searched & selected via safe search!
+        let carol_res = svc
             .invoke_action(
                 "locate_target",
                 &json!({
@@ -1462,13 +1583,45 @@ mod tests {
                 }),
             )
             .unwrap();
+        assert_eq!(carol_res["located"], true);
+        assert_eq!(carol_res["precision"], "exact_row");
+        assert_eq!(carol_res["app"], "WeChat");
+
+        // 3b. Non-existent target falls back honestly to window_fallback!
+        let fallback_res = svc
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "contact",
+                    "display_name": "NonexistentPersonXYZ"
+                }),
+            )
+            .unwrap();
         assert_eq!(fallback_res["located"], true);
-        assert_eq!(fallback_res["precision"], "window");
+        assert_eq!(fallback_res["precision"], "window_fallback");
         assert_eq!(fallback_res["app"], "WeChat");
         assert_eq!(fallback_res["rect"]["x"], 100.0);
         assert_eq!(fallback_res["rect"]["y"], 80.0);
         assert_eq!(fallback_res["rect"]["width"], 944.0);
         assert_eq!(fallback_res["rect"]["height"], 618.0);
+
+        // 3c. Missing Accessibility permission MUST NOT fake exact_row!
+        mock.state().lock().unwrap().readiness.accessibility_granted = false;
+        let no_ax_res = svc
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "display_name": "Alice"
+                }),
+            )
+            .unwrap();
+        assert_eq!(no_ax_res["precision"], "window_fallback");
+        assert_eq!(
+            no_ax_res["hint"],
+            "授予辅助功能权限后可精准定位到具体联系人/会话行"
+        );
+        mock.state().lock().unwrap().readiness.accessibility_granted = true;
 
         // 4. Missing both target_id and display_name or invalid target_kind fails closed.
         assert!(svc.invoke_action("locate_target", &json!({})).is_err());
@@ -1502,7 +1655,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(res["located"], true);
-        assert_eq!(res["precision"], "window");
+        assert_eq!(res["precision"], "window_fallback");
         assert_eq!(res["app"], "WeChat");
         assert_eq!(res["rect"]["width"], 944.0);
         assert_eq!(res["rect"]["height"], 618.0);

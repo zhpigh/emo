@@ -302,8 +302,8 @@ impl LocateTargetKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocatePrecision {
-    Row,
-    Window,
+    ExactRow,
+    WindowFallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -322,6 +322,8 @@ pub struct LocateTargetOutcome {
     pub rect: ScreenRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -475,6 +477,19 @@ pub trait WeChatDesktopBackend: Send + Sync {
     fn activate_for_locate(&self) -> Result<DesktopReadiness, DesktopError> {
         Ok(self.inspect_readiness())
     }
+
+    /// Attempt AXUIElement sidebar row lookup and selection (`AXPress`/`AXSelected`) on macOS.
+    fn ax_locate_and_select_row(&self, _candidate_titles: &[String]) -> Option<ScreenRect> {
+        None
+    }
+
+    /// Click the center of a matched sidebar row to navigate WeChat to that conversation.
+    fn click_sidebar_row(&self, _rect: ScreenRect) -> Result<(), DesktopError> {
+        Ok(())
+    }
+
+    /// Send Escape to dismiss an unsuccessful search popover without sending any message.
+    fn dismiss_search_escape(&self) {}
 }
 
 /// Normalize a WeChat conversation title for stable ID hashing and header matching:

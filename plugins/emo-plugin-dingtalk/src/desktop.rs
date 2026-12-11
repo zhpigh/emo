@@ -79,12 +79,28 @@ unsafe extern "C" {
         out_prev_text: *mut *mut c_char,
     ) -> i32;
     fn emo_dt_clipboard_restore(prev_text: *const c_char) -> i32;
+    fn emo_dt_ax_locate_and_select(
+        pid: i32,
+        query: *const c_char,
+        out_x: *mut f64,
+        out_y: *mut f64,
+        out_w: *mut f64,
+        out_h: *mut f64,
+    ) -> i32;
 }
 
+#[cfg(target_os = "macos")]
+const VK_ANSI_A: u16 = 0x00;
+#[cfg(target_os = "macos")]
+const VK_ANSI_F: u16 = 0x03;
 #[cfg(target_os = "macos")]
 const VK_ANSI_V: u16 = 0x09;
 #[cfg(target_os = "macos")]
 const VK_RETURN: u16 = 0x24;
+#[cfg(target_os = "macos")]
+const VK_DELETE: u16 = 0x33;
+#[cfg(target_os = "macos")]
+const VK_ESCAPE: u16 = 0x35;
 #[cfg(target_os = "macos")]
 const CG_FLAG_COMMAND: u64 = 1 << 20;
 
@@ -328,8 +344,9 @@ impl LocateTargetKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocatePrecision {
-    Row,
-    Window,
+    DeepLink,
+    ExactRow,
+    WindowFallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -348,6 +365,8 @@ pub struct LocateTargetOutcome {
     pub rect: ScreenRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1043,7 +1062,7 @@ pub fn parse_dingtalk_snapshot(snapshot: &DesktopSnapshot) -> ParsedDingTalkWind
 pub fn parse_locate_params(
     params: &Value,
 ) -> Result<(LocateTargetKind, Option<String>, Option<String>), String> {
-    let target_kind = match params.get("target_kind") {
+    let target_kind = match params.get("target_kind").or_else(|| params.get("kind")) {
         None | Some(Value::Null) => LocateTargetKind::Conversation,
         Some(v) => {
             let raw = v
@@ -1054,6 +1073,7 @@ pub fn parse_locate_params(
     };
     let target_id = params
         .get("target_id")
+        .or_else(|| params.get("conversation_id"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1068,6 +1088,88 @@ pub fn parse_locate_params(
         return Err("locate_target requires at least one of `target_id` or `display_name`".into());
     }
     Ok((target_kind, target_id, display_name))
+}
+
+/// Build an official DingTalk desktop deep link (`dingtalk://dingtalkclient/action/sendmsg?dingtalk_id=...`)
+/// when a non-opaque official DingTalk user/staff ID is provided.
+pub fn build_dingtalk_deep_link(target_id: Option<&str>) -> Option<String> {
+    let raw = target_id?.trim();
+    if raw.is_empty() || raw.starts_with("dt_conv_") || raw.starts_with("dt_contact_") {
+        return None;
+    }
+    if let Some(rest) = raw
+        .strip_prefix("user:")
+        .or_else(|| raw.strip_prefix("staff:"))
+        .or_else(|| raw.strip_prefix("dingtalk:"))
+    {
+        let clean = rest.trim();
+        if clean.len() >= 3
+            && clean.len() <= 128
+            && clean
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+        {
+            return Some(format!(
+                "dingtalk://dingtalkclient/action/sendmsg?dingtalk_id={clean}"
+            ));
+        }
+    }
+    None
+}
+
+fn dingtalk_chat_pane_rect(readiness: &DesktopReadiness) -> ScreenRect {
+    let pane_x = readiness.window_x + DEFAULT_DIVIDER_X * readiness.window_width;
+    let pane_w = ((1.0 - DEFAULT_DIVIDER_X) * readiness.window_width).max(16.0);
+    ScreenRect {
+        x: pane_x.round(),
+        y: readiness.window_y.round(),
+        width: pane_w.round(),
+        height: readiness.window_height.round().max(16.0),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn dingtalk_chat_header_rect(readiness: &DesktopReadiness) -> ScreenRect {
+    let pane_x = readiness.window_x + DEFAULT_DIVIDER_X * readiness.window_width;
+    let pane_w = ((1.0 - DEFAULT_DIVIDER_X) * readiness.window_width).max(16.0);
+    ScreenRect {
+        x: pane_x.round(),
+        y: readiness.window_y.round(),
+        width: pane_w.round(),
+        height: (readiness.window_height * HEADER_MAX_Y).round().max(32.0),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ax_locate_and_select_dingtalk_row(pid: i32, candidate_titles: &[String]) -> Option<ScreenRect> {
+    if pid <= 0 {
+        return None;
+    }
+    for title in candidate_titles {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(c_query) = CString::new(trimmed) else {
+            continue;
+        };
+        let (mut x, mut y, mut w, mut h) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let rc = unsafe {
+            emo_dt_ax_locate_and_select(pid, c_query.as_ptr(), &mut x, &mut y, &mut w, &mut h)
+        };
+        if rc == 0 && w > 8.0 && h > 8.0 {
+            return Some(ScreenRect {
+                x: x.round(),
+                y: y.round(),
+                width: w.round().max(16.0),
+                height: h.round().max(16.0),
+            });
+        }
+        if rc == -10 {
+            break;
+        }
+    }
+    None
 }
 
 fn title_matches_candidate(observed: &str, candidate: &str) -> bool {
@@ -1207,7 +1309,9 @@ fn activate_dingtalk_for_locate() -> Result<DesktopReadiness, String> {
     }
 }
 
-/// Locate a target in DingTalk desktop, matching sidebar OCR rows with main-window fallback.
+/// Locate a target in DingTalk desktop via official `dingtalk://` deep link when ID format
+/// allows, or via AXUIElement sidebar select / OCR click / safe Cmd+F search with honest
+/// main-window fallback.
 pub async fn locate_dingtalk_target(
     params: &Value,
     mut candidate_titles: Vec<String>,
@@ -1229,7 +1333,10 @@ pub async fn locate_dingtalk_target(
     if offline_mock || params.get("mock_window").is_some() {
         let readiness = DesktopReadiness {
             platform: "mock",
-            accessibility_granted: true,
+            accessibility_granted: params
+                .get("mock_accessibility")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             screen_recording_granted: true,
             screen_locked: false,
             app_running: true,
@@ -1272,30 +1379,55 @@ pub async fn locate_dingtalk_target(
             ..DesktopSnapshot::default()
         };
         let parsed = parse_dingtalk_snapshot(&snap);
-        let outcome = if let Some(row_rect) = locate_sidebar_row_rect(
+        let deep_link = build_dingtalk_deep_link(target_id.as_deref());
+        let row_rect = locate_sidebar_row_rect(
             &snap,
             &parsed,
             &readiness,
             target_id.as_deref(),
             &candidate_titles,
-        ) {
+        );
+        let outcome = if deep_link.is_some() {
             LocateTargetOutcome {
                 located: true,
-                precision: LocatePrecision::Row,
+                precision: LocatePrecision::DeepLink,
                 app: "DingTalk".into(),
-                rect: row_rect,
-                detail: Some("matched target row in DingTalk sidebar".into()),
+                rect: row_rect.unwrap_or_else(|| dingtalk_chat_pane_rect(&readiness)),
+                detail: Some("opened DingTalk target via native dingtalk:// deep link".into()),
+                hint: None,
+            }
+        } else if !readiness.accessibility_granted {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::WindowFallback,
+                app: "DingTalk".into(),
+                rect: window_rect,
+                detail: Some(
+                    "accessibility permission missing; fell back to DingTalk main window bounds"
+                        .into(),
+                ),
+                hint: Some("授予辅助功能权限后可精准定位到具体联系人/会话行".into()),
+            }
+        } else if let Some(rect) = row_rect {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::ExactRow,
+                app: "DingTalk".into(),
+                rect,
+                detail: Some("selected target row in DingTalk sidebar".into()),
+                hint: None,
             }
         } else {
             LocateTargetOutcome {
                 located: true,
-                precision: LocatePrecision::Window,
+                precision: LocatePrecision::WindowFallback,
                 app: "DingTalk".into(),
                 rect: window_rect,
                 detail: Some(
                     "exact sidebar row not visible; fell back to DingTalk main window bounds"
                         .into(),
                 ),
+                hint: Some("未能定位到精确会话行，已激活钉钉主窗口".into()),
             }
         };
         return Ok(json!({
@@ -1306,6 +1438,7 @@ pub async fn locate_dingtalk_target(
             "target_kind": target_kind,
             "rect": outcome.rect,
             "detail": outcome.detail,
+            "hint": outcome.hint,
         }));
     }
 
@@ -1313,6 +1446,34 @@ pub async fn locate_dingtalk_target(
     {
         let outcome =
             tokio::task::spawn_blocking(move || -> Result<LocateTargetOutcome, String> {
+                // 1. Prefer official `dingtalk://` deep link when ID format allows.
+                if let Some(deep_link_url) = build_dingtalk_deep_link(target_id.as_deref()) {
+                    let status = std::process::Command::new("open")
+                        .arg(&deep_link_url)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    if status.is_ok_and(|s| s.success()) {
+                        std::thread::sleep(Duration::from_millis(280));
+                        let readiness = activate_dingtalk_for_locate()?;
+                        if !readiness.login_required {
+                            return Ok(LocateTargetOutcome {
+                                located: true,
+                                precision: LocatePrecision::DeepLink,
+                                app: "DingTalk".into(),
+                                rect: dingtalk_chat_pane_rect(&readiness),
+                                detail: Some(
+                                    "navigated to DingTalk target via native dingtalk:// deep link"
+                                        .into(),
+                                ),
+                                hint: None,
+                            });
+                        }
+                    }
+                }
+
+                // 2. Activate DingTalk.app and navigate via AX / OCR click / safe Cmd+F search.
                 let readiness = activate_dingtalk_for_locate()?;
                 let window_rect = ScreenRect {
                     x: readiness.window_x.round(),
@@ -1320,11 +1481,62 @@ pub async fn locate_dingtalk_target(
                     width: readiness.window_width.round().max(16.0),
                     height: readiness.window_height.round().max(16.0),
                 };
+                if readiness.login_required {
+                    return Ok(LocateTargetOutcome {
+                        located: true,
+                        precision: LocatePrecision::WindowFallback,
+                        app: "DingTalk".into(),
+                        rect: window_rect,
+                        detail: Some("DingTalk is showing QR login window".into()),
+                        hint: Some("钉钉当前处于登录界面，请先扫码登录后再精准定位具体会话".into()),
+                    });
+                }
+                if !readiness.accessibility_granted {
+                    return Ok(LocateTargetOutcome {
+                        located: true,
+                        precision: LocatePrecision::WindowFallback,
+                        app: "DingTalk".into(),
+                        rect: window_rect,
+                        detail: Some(
+                            "accessibility permission missing; activated DingTalk main window"
+                                .into(),
+                        ),
+                        hint: Some("授予辅助功能权限后可精准定位到具体联系人/会话行".into()),
+                    });
+                }
+
+                let pid = readiness.app_pid.unwrap_or(0);
+
+                // Step A: AXUIElement sidebar search + AXPress/AXSelected.
+                if let Some(ax_rect) = ax_locate_and_select_dingtalk_row(pid, &candidate_titles) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    return Ok(LocateTargetOutcome {
+                        located: true,
+                        precision: LocatePrecision::ExactRow,
+                        app: "DingTalk".into(),
+                        rect: ax_rect,
+                        detail: Some("selected target row in DingTalk sidebar via AXPress".into()),
+                        hint: None,
+                    });
+                }
+
+                // Step B: In-memory OCR sidebar match + click row center to select it.
                 if readiness.screen_recording_granted
-                    && !readiness.login_required
                     && let Some(snap) = capture_macos_snapshot()
                 {
                     let parsed = parse_dingtalk_snapshot(&snap);
+                    if parsed.login_screen_detected {
+                        return Ok(LocateTargetOutcome {
+                            located: true,
+                            precision: LocatePrecision::WindowFallback,
+                            app: "DingTalk".into(),
+                            rect: window_rect,
+                            detail: Some("DingTalk is showing login window".into()),
+                            hint: Some(
+                                "钉钉当前处于登录界面，请先扫码登录后再精准定位具体会话".into(),
+                            ),
+                        });
+                    }
                     if let Some(row_rect) = locate_sidebar_row_rect(
                         &snap,
                         &parsed,
@@ -1332,24 +1544,88 @@ pub async fn locate_dingtalk_target(
                         target_id.as_deref(),
                         &candidate_titles,
                     ) {
+                        let _ = unsafe {
+                            emo_dt_post_click_to_pid(
+                                pid,
+                                row_rect.x + row_rect.width * 0.5,
+                                row_rect.y + row_rect.height * 0.5,
+                            )
+                        };
+                        std::thread::sleep(Duration::from_millis(240));
                         return Ok(LocateTargetOutcome {
                             located: true,
-                            precision: LocatePrecision::Row,
+                            precision: LocatePrecision::ExactRow,
                             app: "DingTalk".into(),
                             rect: row_rect,
-                            detail: Some("matched target row in DingTalk sidebar".into()),
+                            detail: Some(
+                                "clicked and selected target row in DingTalk sidebar".into(),
+                            ),
+                            hint: None,
                         });
                     }
                 }
+
+                // Step C: Safe read-only Cmd+F search for scrolled-off targets (NEVER sends).
+                if readiness.screen_recording_granted
+                    && let Some(primary_title) = candidate_titles
+                        .iter()
+                        .map(|c| normalize_title(c))
+                        .find(|c| !c.is_empty())
+                    && let Ok(_cb) = ClipboardGuard::save_and_set(&primary_title)
+                {
+                    let _ = unsafe { emo_dt_post_key_to_pid(pid, VK_ANSI_F, CG_FLAG_COMMAND) };
+                    std::thread::sleep(Duration::from_millis(220));
+                    let _ = unsafe { emo_dt_post_key_to_pid(pid, VK_ANSI_A, CG_FLAG_COMMAND) };
+                    std::thread::sleep(Duration::from_millis(40));
+                    let _ = unsafe { emo_dt_post_key_to_pid(pid, VK_DELETE, 0) };
+                    std::thread::sleep(Duration::from_millis(40));
+                    let _ = unsafe { emo_dt_post_key_to_pid(pid, VK_ANSI_V, CG_FLAG_COMMAND) };
+                    std::thread::sleep(Duration::from_millis(360));
+                    let _ = unsafe { emo_dt_post_key_to_pid(pid, VK_RETURN, 0) };
+                    std::thread::sleep(Duration::from_millis(300));
+                    drop(_cb);
+
+                    if let Some(snap2) = capture_macos_snapshot() {
+                        let p2 = parse_dingtalk_snapshot(&snap2);
+                        let matched_hdr = p2.active_header.as_deref().is_some_and(|hdr| {
+                            candidate_titles
+                                .iter()
+                                .any(|cand| header_matches_target(hdr, cand))
+                        });
+                        if matched_hdr {
+                            let rect = locate_sidebar_row_rect(
+                                &snap2,
+                                &p2,
+                                &readiness,
+                                target_id.as_deref(),
+                                &candidate_titles,
+                            )
+                            .unwrap_or_else(|| dingtalk_chat_header_rect(&readiness));
+                            return Ok(LocateTargetOutcome {
+                                located: true,
+                                precision: LocatePrecision::ExactRow,
+                                app: "DingTalk".into(),
+                                rect,
+                                detail: Some(
+                                    "searched and selected target conversation in DingTalk".into(),
+                                ),
+                                hint: None,
+                            });
+                        }
+                    }
+                    let _ = unsafe { emo_dt_post_key_to_pid(pid, VK_ESCAPE, 0) };
+                }
+
                 Ok(LocateTargetOutcome {
                     located: true,
-                    precision: LocatePrecision::Window,
+                    precision: LocatePrecision::WindowFallback,
                     app: "DingTalk".into(),
                     rect: window_rect,
                     detail: Some(
                         "exact sidebar row not visible; fell back to DingTalk main window bounds"
                             .into(),
                     ),
+                    hint: Some("未能在钉钉侧边栏定位该会话，已激活钉钉主窗口".into()),
                 })
             })
             .await
@@ -1363,6 +1639,7 @@ pub async fn locate_dingtalk_target(
             "target_kind": target_kind,
             "rect": outcome.rect,
             "detail": outcome.detail,
+            "hint": outcome.hint,
         }))
     }
     #[cfg(not(target_os = "macos"))]
@@ -1925,9 +2202,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn builds_dingtalk_deep_links_only_for_official_user_ids() {
+        assert_eq!(
+            build_dingtalk_deep_link(Some("user:staff_001")).as_deref(),
+            Some("dingtalk://dingtalkclient/action/sendmsg?dingtalk_id=staff_001")
+        );
+        assert_eq!(build_dingtalk_deep_link(Some("dt_conv_abc123")), None);
+        assert_eq!(build_dingtalk_deep_link(Some("dt_contact_abc123")), None);
+    }
+
     #[tokio::test]
-    async fn locate_target_mock_returns_row_and_window_fallback_and_validates_params() {
+    async fn locate_target_mock_returns_deep_link_exact_row_and_window_fallback() {
         let adapter = DesktopAdapter::new_with_mode(true);
+        let dl_res = adapter
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "contact",
+                    "target_id": "user:staff_42",
+                    "display_name": "Alice Chen",
+                    "mock_window": { "x": 100.0, "y": 60.0, "width": 1200.0, "height": 800.0 }
+                }),
+            )
+            .await
+            .expect("deep_link locate must succeed");
+        assert_eq!(dl_res["precision"], json!("deep_link"));
+
         let row_res = adapter
             .invoke_action(
                 "locate_target",
@@ -1943,9 +2244,30 @@ mod tests {
             .await
             .expect("row locate must succeed");
         assert_eq!(row_res["located"], json!(true));
-        assert_eq!(row_res["precision"], json!("row"));
+        assert_eq!(row_res["precision"], json!("exact_row"));
         assert_eq!(row_res["app"], json!("DingTalk"));
         assert!(row_res["rect"]["width"].as_f64().unwrap() < 450.0);
+
+        let no_ax_res = adapter
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "display_name": "Alice Chen",
+                    "mock_accessibility": false,
+                    "mock_window": { "x": 100.0, "y": 60.0, "width": 1200.0, "height": 800.0 },
+                    "mock_boxes": [
+                        { "text": "Alice Chen", "x": 0.177, "y": 0.214, "w": 0.06, "h": 0.02 }
+                    ]
+                }),
+            )
+            .await
+            .expect("missing AX must fall back honestly");
+        assert_eq!(no_ax_res["precision"], json!("window_fallback"));
+        assert_eq!(
+            no_ax_res["hint"],
+            json!("授予辅助功能权限后可精准定位到具体联系人/会话行")
+        );
 
         let win_res = adapter
             .invoke_action(
@@ -1958,7 +2280,7 @@ mod tests {
             .await
             .expect("window fallback must succeed");
         assert_eq!(win_res["located"], json!(true));
-        assert_eq!(win_res["precision"], json!("window"));
+        assert_eq!(win_res["precision"], json!("window_fallback"));
         assert_eq!(win_res["app"], json!("DingTalk"));
         assert_eq!(win_res["rect"]["width"], json!(1240.0));
 

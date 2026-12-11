@@ -155,8 +155,8 @@ impl LocateTargetKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocatePrecision {
-    Row,
-    Window,
+    ExactMessage,
+    WindowFallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -175,12 +175,22 @@ pub struct LocateTargetOutcome {
     pub rect: ScreenRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MailLocateHint {
+    pub native_id: Option<String>,
+    pub rfc_message_id: Option<String>,
+    pub subject: Option<String>,
+    pub sender_email: Option<String>,
 }
 
 pub fn parse_locate_params(
     params: &Value,
 ) -> Result<(LocateTargetKind, Option<String>, Option<String>), String> {
-    let target_kind = match params.get("target_kind") {
+    let target_kind = match params.get("target_kind").or_else(|| params.get("kind")) {
         None | Some(Value::Null) => LocateTargetKind::Conversation,
         Some(v) => {
             let raw = v
@@ -191,6 +201,7 @@ pub fn parse_locate_params(
     };
     let target_id = params
         .get("target_id")
+        .or_else(|| params.get("conversation_id"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -205,6 +216,52 @@ pub fn parse_locate_params(
         return Err("locate_target requires at least one of `target_id` or `display_name`".into());
     }
     Ok((target_kind, target_id, display_name))
+}
+
+/// Normalize an RFC-822 Message-ID or `message://` URI to the bare `<id@host>` form.
+pub fn normalize_rfc_message_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_prefix("message://")
+        .unwrap_or(trimmed)
+        .replace("%3C", "<")
+        .replace("%3c", "<")
+        .replace("%3E", ">")
+        .replace("%3e", ">")
+        .replace("%40", "@");
+    let inner = stripped.trim().trim_matches(['<', '>']).trim();
+    if inner.contains('@')
+        && inner.len() >= 3
+        && inner.len() <= 256
+        && !inner.chars().any(char::is_whitespace)
+    {
+        Some(inner.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Build an Apple Mail `message://` deep-link URL for an RFC-822 Message-ID.
+pub fn build_apple_mail_message_url(rfc_id: &str) -> Option<String> {
+    let bare = normalize_rfc_message_id(rfc_id)?;
+    Some(format!("message://%3C{bare}%3E"))
+}
+
+/// Parse delimiter-encoded result from `build_apple_mail_locate_message_script`:
+/// `"exact_message|l,t,r,b"` or `"window_fallback|l,t,r,b"`.
+pub fn parse_apple_mail_locate_result(raw: &str) -> Option<(LocatePrecision, ScreenRect)> {
+    let trimmed = raw.trim();
+    let (kind, bounds_str) = trimmed.split_once('|')?;
+    let rect = parse_applescript_bounds(bounds_str)?;
+    let precision = match kind.trim() {
+        "exact_message" => LocatePrecision::ExactMessage,
+        "window_fallback" => LocatePrecision::WindowFallback,
+        _ => return None,
+    };
+    Some((precision, rect))
 }
 
 /// Parse AppleScript `bounds of window` (`left, top, right, bottom`) into `ScreenRect`.
@@ -316,17 +373,252 @@ async fn activate_mail_app_for_locate(app_name: &str) -> Result<ScreenRect, Stri
     }
 }
 
-/// Locate the Mail desktop window, explicitly bringing it forward ONLY on this user-initiated action.
+/// Build the AppleScript used ONLY on explicit user-initiated `locate_target` to select and
+/// open an exact email message in Apple `Mail.app` by numeric ID, RFC-822 Message-ID, subject,
+/// or sender, then return `"exact_message|l,t,r,b"` or `"window_fallback|l,t,r,b"`.
+#[cfg(any(target_os = "macos", test))]
+pub fn build_apple_mail_locate_message_script() -> &'static str {
+    r#"on run argv
+    set targetNativeId to ""
+    set targetRfcId to ""
+    set targetSubj to ""
+    set targetSender to ""
+    if (count of argv) >= 1 then set targetNativeId to item 1 of argv
+    if (count of argv) >= 2 then set targetRfcId to item 2 of argv
+    if (count of argv) >= 3 then set targetSubj to item 3 of argv
+    if (count of argv) >= 4 then set targetSender to item 4 of argv
+
+    tell application "Mail"
+        set foundMsg to missing value
+
+        if targetNativeId is not "" then
+            try
+                set nid to targetNativeId as integer
+                set hits to (messages of inbox whose id is nid)
+                if (count of hits) > 0 then set foundMsg to item 1 of hits
+            end try
+            if foundMsg is missing value then
+                try
+                    set nid to targetNativeId as integer
+                    set hits to (messages of sent mailbox whose id is nid)
+                    if (count of hits) > 0 then set foundMsg to item 1 of hits
+                end try
+            end if
+        end if
+
+        if foundMsg is missing value and targetRfcId is not "" then
+            try
+                set hits to (messages of inbox whose message id is targetRfcId)
+                if (count of hits) > 0 then set foundMsg to item 1 of hits
+            end try
+            if foundMsg is missing value then
+                try
+                    set hits to (messages of sent mailbox whose message id is targetRfcId)
+                    if (count of hits) > 0 then set foundMsg to item 1 of hits
+                end try
+            end if
+        end if
+
+        if foundMsg is missing value and (targetSubj is not "" or targetSender is not "") then
+            set foundMsg to my findInMailbox(inbox, targetSubj, targetSender, 60)
+        end if
+        if foundMsg is missing value and (targetSubj is not "" or targetSender is not "") then
+            try
+                set foundMsg to my findInMailbox(sent mailbox, targetSubj, targetSender, 30)
+            end try
+        end if
+
+        activate
+
+        if foundMsg is not missing value then
+            try
+                if (count of message viewers) > 0 then
+                    set mv to front message viewer
+                    set selected mailboxes of mv to {mailbox of foundMsg}
+                    set selected messages of mv to {foundMsg}
+                end if
+            end try
+            try
+                open foundMsg
+            end try
+            delay 0.25
+            if (count of windows) > 0 then
+                set b to bounds of front window
+                return "exact_message|" & ((item 1 of b) as text) & "," & ((item 2 of b) as text) & "," & ((item 3 of b) as text) & "," & ((item 4 of b) as text)
+            end if
+        end if
+
+        delay 0.15
+        if (count of windows) > 0 then
+            set b to bounds of front window
+            return "window_fallback|" & ((item 1 of b) as text) & "," & ((item 2 of b) as text) & "," & ((item 3 of b) as text) & "," & ((item 4 of b) as text)
+        end if
+        return ""
+    end tell
+end run
+
+on findInMailbox(mb, subjNeedle, senderNeedle, maxScan)
+    tell application "Mail"
+        set totalCnt to count of messages of mb
+        if totalCnt = 0 then return missing value
+        set n to maxScan
+        if totalCnt < n then set n to totalCnt
+        set subjList to subject of messages 1 thru n of mb
+        set sndrList to sender of messages 1 thru n of mb
+        if subjNeedle is not "" then
+            repeat with i from 1 to n
+                set s to ""
+                try
+                    set s to (item i of subjList) as text
+                end try
+                if s contains subjNeedle then
+                    return message i of mb
+                end if
+            end repeat
+        end if
+        if senderNeedle is not "" then
+            repeat with i from 1 to n
+                set snd to ""
+                try
+                    set snd to (item i of sndrList) as text
+                end try
+                if snd contains senderNeedle then
+                    return message i of mb
+                end if
+            end repeat
+        end if
+    end tell
+    return missing value
+end findInMailbox"#
+}
+
+#[cfg(target_os = "macos")]
+async fn locate_apple_mail_message(
+    hint: &MailLocateHint,
+) -> Result<(LocatePrecision, ScreenRect), String> {
+    if !is_macos_process_running("Mail").await && !is_macos_app_installed("Mail") {
+        return Err("Mail.app is not running or installed".into());
+    }
+
+    let native_id = hint.native_id.as_deref().unwrap_or("");
+    let rfc_id = hint.rfc_message_id.as_deref().unwrap_or("");
+    let subject = hint.subject.as_deref().unwrap_or("");
+    let sender = hint.sender_email.as_deref().unwrap_or("");
+
+    let out = tokio::time::timeout(
+        READ_TIMEOUT,
+        Command::new("osascript")
+            .arg("-e")
+            .arg(build_apple_mail_locate_message_script())
+            .arg("--")
+            .arg(native_id)
+            .arg(rfc_id)
+            .arg(subject)
+            .arg(sender)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| "Mail.app locate AppleScript timed out".to_owned())?
+    .map_err(|e| format!("failed to spawn osascript for Mail.app locate: {e}"))?;
+
+    if out.status.success() {
+        let raw = String::from_utf8_lossy(&out.stdout);
+        if let Some((precision, rect)) = parse_apple_mail_locate_result(&raw) {
+            if precision == LocatePrecision::ExactMessage {
+                return Ok((precision, rect));
+            }
+            // If AppleScript fell back to main window AND we have an RFC-822 Message-ID,
+            // try opening the native `message://` URL directly as a second precision path.
+            if let Some(url) = build_apple_mail_message_url(rfc_id) {
+                let opened = tokio::time::timeout(
+                    CMD_TIMEOUT,
+                    Command::new("open")
+                        .arg(&url)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status(),
+                )
+                .await;
+                if matches!(opened, Ok(Ok(s)) if s.success()) {
+                    tokio::time::sleep(Duration::from_millis(260)).await;
+                    if let Some(msg_rect) = query_mail_app_window_bounds("Mail").await {
+                        return Ok((LocatePrecision::ExactMessage, msg_rect));
+                    }
+                }
+            }
+            return Ok((precision, rect));
+        }
+    }
+
+    // Fallback: activate Mail.app and query front window bounds.
+    let rect = activate_mail_app_for_locate("Mail").await?;
+    Ok((LocatePrecision::WindowFallback, rect))
+}
+
+/// Locate the Mail target, explicitly selecting/opening the exact message in Apple Mail.app
+/// when possible and falling back honestly to the Mail main window.
 pub async fn locate_mail_target(
     kind: LocalMailKind,
     params: &Value,
     offline_mock: bool,
 ) -> Result<Value, String> {
-    let (target_kind, _target_id, _display_name) = parse_locate_params(params)?;
+    locate_mail_target_with_hint(kind, params, MailLocateHint::default(), offline_mock).await
+}
+
+/// Locate the Mail target using optional resolved thread/message hints from `LocalMailAdapter`.
+pub async fn locate_mail_target_with_hint(
+    kind: LocalMailKind,
+    params: &Value,
+    mut hint: MailLocateHint,
+    offline_mock: bool,
+) -> Result<Value, String> {
+    let (target_kind, target_id, display_name) = parse_locate_params(params)?;
     let default_app = match kind {
         LocalMailKind::AppleMail | LocalMailKind::LarkCliMail => "Mail",
         LocalMailKind::MicrosoftOutlook => "Microsoft Outlook",
     };
+
+    if hint.rfc_message_id.is_none() {
+        hint.rfc_message_id = params
+            .get("message_id")
+            .and_then(Value::as_str)
+            .and_then(normalize_rfc_message_id)
+            .or_else(|| target_id.as_deref().and_then(normalize_rfc_message_id));
+    }
+    if hint.native_id.is_none()
+        && let Some(ref tid) = target_id
+        && tid.chars().all(|c| c.is_ascii_digit())
+    {
+        hint.native_id = Some(tid.clone());
+    }
+    if hint.sender_email.is_none()
+        && let Some(ref tid) = target_id
+    {
+        let clean = tid.strip_prefix("mailto:").unwrap_or(tid).trim();
+        if is_valid_email_address(&clean.to_ascii_lowercase()) {
+            hint.sender_email = Some(clean.to_ascii_lowercase());
+        }
+    }
+    if hint.subject.is_none() {
+        hint.subject = params
+            .get("subject")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_mail_subject)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                display_name
+                    .as_deref()
+                    .filter(|n| !is_valid_email_address(&n.to_ascii_lowercase()))
+                    .map(normalize_mail_subject)
+                    .filter(|s| !s.is_empty())
+            });
+    }
 
     if offline_mock || params.get("mock_window").is_some() {
         let app_name = params
@@ -359,12 +651,32 @@ pub async fn locate_mail_target(
                 .round()
                 .max(16.0),
         };
-        let outcome = LocateTargetOutcome {
-            located: true,
-            precision: LocatePrecision::Window,
-            app: app_name,
-            rect,
-            detail: Some("located Mail desktop main window bounds".into()),
+        let force_fallback = params
+            .get("mock_not_found")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let has_message_key = hint.native_id.is_some()
+            || hint.rfc_message_id.is_some()
+            || hint.subject.is_some()
+            || hint.sender_email.is_some();
+        let outcome = if !force_fallback && has_message_key && app_name == "Mail" {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::ExactMessage,
+                app: app_name,
+                rect,
+                detail: Some("selected and opened exact email message in Apple Mail.app".into()),
+                hint: None,
+            }
+        } else {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::WindowFallback,
+                app: app_name,
+                rect,
+                detail: Some("fell back to Mail desktop main window bounds".into()),
+                hint: Some("未在 Mail.app 中匹配到精确邮件，已定位至主窗口".into()),
+            }
         };
         return Ok(json!({
             "action": "locate_target",
@@ -374,18 +686,39 @@ pub async fn locate_mail_target(
             "target_kind": target_kind,
             "rect": outcome.rect,
             "detail": outcome.detail,
+            "hint": outcome.hint,
         }));
     }
 
     #[cfg(target_os = "macos")]
     {
-        let rect = activate_mail_app_for_locate(default_app).await?;
+        let (precision, rect) = if default_app == "Mail" {
+            locate_apple_mail_message(&hint).await?
+        } else {
+            let rect = activate_mail_app_for_locate(default_app).await?;
+            (LocatePrecision::WindowFallback, rect)
+        };
+        let (detail, user_hint) = match precision {
+            LocatePrecision::ExactMessage => (
+                Some(format!(
+                    "selected and opened exact email message in {default_app}"
+                )),
+                None,
+            ),
+            LocatePrecision::WindowFallback => (
+                Some(format!(
+                    "exact email message not matched; fell back to {default_app} main window bounds"
+                )),
+                Some("未在 Mail.app 中匹配到精确邮件，已定位至 Mail 主窗口".into()),
+            ),
+        };
         let outcome = LocateTargetOutcome {
             located: true,
-            precision: LocatePrecision::Window,
+            precision,
             app: default_app.to_owned(),
             rect,
-            detail: Some(format!("located {default_app} desktop main window bounds")),
+            detail,
+            hint: user_hint,
         };
         Ok(json!({
             "action": "locate_target",
@@ -395,11 +728,12 @@ pub async fn locate_mail_target(
             "target_kind": target_kind,
             "rect": outcome.rect,
             "detail": outcome.detail,
+            "hint": outcome.hint,
         }))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (target_kind, default_app);
+        let _ = (target_kind, default_app, hint);
         Err(format!(
             "locate_target for Mail desktop is not supported on {}",
             std::env::consts::OS
@@ -1742,7 +2076,67 @@ impl LocalMailAdapter {
                     "archived": true
                 }))
             }
-            "locate_target" => locate_mail_target(self.kind, params, self.offline_mock).await,
+            "locate_target" => {
+                if !self.offline_mock && self.state.lock().await.threads.is_empty() {
+                    self.refresh_if_stale(30).await;
+                }
+                let hint = {
+                    let st = self.state.lock().await;
+                    let tid = params
+                        .get("target_id")
+                        .or_else(|| params.get("conversation_id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let dname = params
+                        .get("display_name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+
+                    let matched_thread = tid.and_then(|id| st.threads.get(id)).or_else(|| {
+                        let needle = dname.map(|n| normalize_mail_subject(n).to_lowercase())?;
+                        st.threads.values().find(|t| {
+                            let subj = normalize_mail_subject(t.subject.as_str()).to_lowercase();
+                            !needle.is_empty() && (subj == needle || subj.contains(&needle))
+                        })
+                    });
+
+                    if let Some(meta) = matched_thread {
+                        MailLocateHint {
+                            native_id: meta.native_ids.first().cloned(),
+                            rfc_message_id: None,
+                            subject: Some(meta.subject.as_str().to_owned()),
+                            sender_email: meta
+                                .reply_address
+                                .as_ref()
+                                .map(|a| a.as_str().to_owned()),
+                        }
+                    } else {
+                        let sender_email = tid
+                            .and_then(|id| {
+                                st.contacts
+                                    .iter()
+                                    .find(|c| c.contact_id == id || c.handle.as_deref() == Some(id))
+                                    .and_then(|c| c.handle.clone())
+                            })
+                            .or_else(|| {
+                                let needle = dname?.to_lowercase();
+                                st.contacts
+                                    .iter()
+                                    .find(|c| c.display_name.to_lowercase() == needle)
+                                    .and_then(|c| c.handle.clone())
+                            });
+                        MailLocateHint {
+                            native_id: None,
+                            rfc_message_id: None,
+                            subject: None,
+                            sender_email,
+                        }
+                    }
+                };
+                locate_mail_target_with_hint(self.kind, params, hint, self.offline_mock).await
+            }
             other => Err(format!("unknown action `{other}`")),
         }
     }
@@ -1858,15 +2252,32 @@ mod tests {
         assert!(parse_applescript_bounds("500, 200, 100, 100").is_none());
     }
 
+    #[test]
+    fn parses_mail_locate_helpers_and_message_urls() {
+        assert_eq!(
+            normalize_rfc_message_id("message://%3Cabc123@example.com%3E").as_deref(),
+            Some("abc123@example.com")
+        );
+        assert_eq!(
+            build_apple_mail_message_url("<abc123@example.com>").as_deref(),
+            Some("message://%3Cabc123@example.com%3E")
+        );
+        let (prec, rect) =
+            parse_apple_mail_locate_result("exact_message|120, 64, 1020, 764").expect("exact");
+        assert_eq!(prec, LocatePrecision::ExactMessage);
+        assert_eq!(rect.width, 900.0);
+        assert_eq!(rect.height, 700.0);
+    }
+
     #[tokio::test]
-    async fn locate_target_mock_returns_window_rect_and_validates_params() {
+    async fn locate_target_mock_returns_exact_message_and_window_fallback_and_validates_params() {
         let adapter = LocalMailAdapter::new_with_options(LocalMailKind::AppleMail, true, vec![]);
         let res = adapter
             .invoke_action(
                 "locate_target",
                 &json!({
                     "target_kind": "conversation",
-                    "target_id": "mail:abc123",
+                    "conversation_id": "mail:abc123",
                     "display_name": "Weekly Sync",
                     "mock_window": { "x": 160.0, "y": 80.0, "width": 1100.0, "height": 740.0 }
                 }),
@@ -1874,10 +2285,25 @@ mod tests {
             .await
             .expect("mock mail locate must succeed");
         assert_eq!(res["located"], json!(true));
-        assert_eq!(res["precision"], json!("window"));
+        assert_eq!(res["precision"], json!("exact_message"));
         assert_eq!(res["app"], json!("Mail"));
         assert_eq!(res["rect"]["x"], json!(160.0));
         assert_eq!(res["rect"]["width"], json!(1100.0));
+
+        let fb = adapter
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "display_name": "Missing",
+                    "mock_not_found": true,
+                    "mock_window": { "x": 160.0, "y": 80.0, "width": 1100.0, "height": 740.0 }
+                }),
+            )
+            .await
+            .expect("mock mail fallback must succeed");
+        assert_eq!(fb["precision"], json!("window_fallback"));
+        assert!(fb["hint"].as_str().is_some());
 
         assert!(
             adapter
