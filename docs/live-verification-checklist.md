@@ -51,3 +51,18 @@
 | Forbidden body/text/content/payload columns | **`0`** | **PASS** |
 | Isolated `$EMO_HOME` files byte-scanned for live verification markers & canaries | All files scanned (`20` in 6-plugin live run, `5` in bridge audit) | **PASS** |
 | Message bodies matched anywhere on disk | **`0` hits (`disk_bodies=0`)** | **PASS** |
+
+---
+
+## 5. Live 6-Channel Precision Locate Verification (Read-Only, Owner-Self Targets Only)
+
+> Executed via live `POST /api/locate` (testing automatic `display_name`/`kind` metadata resolution from `conversation_id` alone) against freshly built `emo` + all 6 plugins inside an isolated temporary `$EMO_HOME` (`0700`). Zero messages sent; strictly restricted to owner-self targets (`詹平` / `文件传输助手` / owner's own `Mail.app` email / owner's local Orca harness session).
+
+| Channel | Anonymized Target | App | `precision` | Bounding `rect` (`x, y, w×h`) | `hint` | Latency | Verdict |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`feishu` (飞书)** | Owner self-DM (`oc_*` / `ou_*` auto-resolved) | `Feishu` | **`deep_link`** | `x=79, y=231, 367×47` | `null` | `4,825 ms` | **PASS** (native deep-link jump + exact row rect) |
+| **`email` (邮件)** | Owner self email (`mail:*` auto-resolved) | `Mail` | **`exact_message`** | `x=504, y=0, 936×900` | `null` | `1,183 ms` | **PASS** (selected & opened exact message in `Mail.app`) |
+| **`slack` (Slack)** | Owner self-DM (`sl_conv_*` auto-resolved) | `Slack` | **`exact_row`** | `x=69, y=573, 168×37` | `null` | `4,508 ms` | **PASS** (AX/sidebar select + exact row rect) |
+| **`wechat` (微信)** | `文件传输助手` (`wx_conv_*` auto-resolved) | `WeChat` | **`exact_row`** | `x=164, y=278, 238×58` | `null` | `3,696 ms` | **PASS** (sidebar row click-select + exact row rect) |
+| **`dingtalk` (钉钉)** | QR login screen state (signed-out client) | `DingTalk` | **`window_fallback`** | `x=480, y=131, 480×638` | `钉钉当前处于登录界面，请先扫码登录后再精准定位具体会话` | `1,539 ms` | **PASS** (honest fallback; zero fake `exact_row`) |
+| **`harness` (AI Harness)** | Owner local Orca session (`local:*` auto-resolved) | `Orca` | **`exact_window`** | `x=0, y=0, 1440×900` | `null` | `353 ms` | **PASS** (matched & raised exact host window via `AXRaise`) |

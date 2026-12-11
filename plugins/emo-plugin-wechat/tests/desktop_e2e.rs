@@ -456,7 +456,7 @@ async fn desktop_mock_full_protocol_e2e_capabilities_actions_and_zero_disk_leaka
             assert!(ok);
             let d = data.unwrap();
             assert_eq!(d["located"], true);
-            assert_eq!(d["precision"], "row");
+            assert_eq!(d["precision"], "exact_row");
             assert_eq!(d["app"], "WeChat");
             let rect = &d["rect"];
             assert!(rect["x"].as_f64().unwrap() >= 100.0);
@@ -474,7 +474,7 @@ async fn desktop_mock_full_protocol_e2e_capabilities_actions_and_zero_disk_leaka
         action: "locate_target".into(),
         params: json!({
             "target_kind": "contact",
-            "display_name": "Carol"
+            "display_name": "NonexistentContactXYZ"
         }),
     })
     .await;
@@ -489,7 +489,7 @@ async fn desktop_mock_full_protocol_e2e_capabilities_actions_and_zero_disk_leaka
             assert!(ok);
             let d = data.unwrap();
             assert_eq!(d["located"], true);
-            assert_eq!(d["precision"], "window");
+            assert_eq!(d["precision"], "window_fallback");
             assert_eq!(d["app"], "WeChat");
             assert_eq!(d["rect"]["x"], 100.0);
             assert_eq!(d["rect"]["y"], 80.0);

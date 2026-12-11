@@ -277,7 +277,7 @@ fn bidirectional_bridge_over_unix_socket_end_to_end() {
             assert!(ok);
             let payload = data.unwrap();
             assert_eq!(payload["located"], json!(true));
-            assert_eq!(payload["precision"], json!("window"));
+            assert_eq!(payload["precision"], json!("exact_window"));
             assert_eq!(payload["app"], json!("Orca"));
             assert_eq!(payload["rect"]["width"], json!(1400.0));
         }
@@ -512,7 +512,7 @@ fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() 
             assert!(ok);
             let payload = data.unwrap();
             assert_eq!(payload["located"], json!(true));
-            assert_eq!(payload["precision"], json!("window"));
+            assert_eq!(payload["precision"], json!("exact_window"));
             assert_eq!(payload["app"], json!("Orca"));
             assert!(payload["rect"]["width"].as_f64().unwrap() >= 16.0);
         }

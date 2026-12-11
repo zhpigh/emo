@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(target_os = "macos")]
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -71,6 +71,16 @@ unsafe extern "C" {
     ) -> i32;
     fn emo_feishu_free_string(ptr: *mut c_char);
     fn emo_feishu_activate_app(pid: i32) -> i32;
+    fn emo_feishu_post_click_to_pid(pid: i32, screen_x: f64, screen_y: f64) -> i32;
+    fn emo_feishu_ax_locate_row(
+        pid: i32,
+        query: *const c_char,
+        press: i32,
+        out_x: *mut f64,
+        out_y: *mut f64,
+        out_w: *mut f64,
+        out_h: *mut f64,
+    ) -> i32;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,8 +107,9 @@ impl LocateTargetKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocatePrecision {
-    Row,
-    Window,
+    DeepLink,
+    ExactRow,
+    WindowFallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -117,11 +128,14 @@ pub struct LocateTargetOutcome {
     pub rect: ScreenRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct FeishuDesktopReadiness {
     pub platform: &'static str,
+    pub accessibility_granted: bool,
     pub screen_recording_granted: bool,
     pub screen_locked: bool,
     pub app_running: bool,
@@ -162,7 +176,7 @@ pub struct FeishuDesktopSnapshot {
 pub fn parse_locate_params(
     params: &Value,
 ) -> Result<(LocateTargetKind, Option<String>, Option<String>), String> {
-    let target_kind = match params.get("target_kind") {
+    let target_kind = match params.get("target_kind").or_else(|| params.get("kind")) {
         None | Some(Value::Null) => LocateTargetKind::Conversation,
         Some(v) => {
             let raw = v
@@ -173,6 +187,7 @@ pub fn parse_locate_params(
     };
     let target_id = params
         .get("target_id")
+        .or_else(|| params.get("conversation_id"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -187,6 +202,53 @@ pub fn parse_locate_params(
         return Err("locate_target requires at least one of `target_id` or `display_name`".into());
     }
     Ok((target_kind, target_id, display_name))
+}
+
+/// Build an official Feishu / Lark desktop deep link for `oc_*` (chat) or `ou_*` (user) IDs.
+pub fn build_feishu_deep_link(target_id: Option<&str>, prefer_lark_scheme: bool) -> Option<String> {
+    let raw = target_id?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let clean = raw
+        .strip_prefix("chat:")
+        .or_else(|| raw.strip_prefix("group:"))
+        .or_else(|| raw.strip_prefix("dm:"))
+        .or_else(|| raw.strip_prefix("user:"))
+        .or_else(|| raw.strip_prefix("open_id:"))
+        .unwrap_or(raw)
+        .trim();
+    if clean.len() < 4
+        || clean.len() > 128
+        || !clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let scheme = if prefer_lark_scheme { "lark" } else { "feishu" };
+    if clean.starts_with("oc_") {
+        Some(format!(
+            "{scheme}://applink.feishu.cn/client/chat/open?openChatId={clean}"
+        ))
+    } else if clean.starts_with("ou_") {
+        Some(format!(
+            "{scheme}://applink.feishu.cn/client/chat/open?openId={clean}"
+        ))
+    } else {
+        None
+    }
+}
+
+fn feishu_chat_pane_rect(readiness: &FeishuDesktopReadiness) -> ScreenRect {
+    let pane_x = readiness.window_x + FEISHU_DEFAULT_DIVIDER_X * readiness.window_width;
+    let pane_w = ((1.0 - FEISHU_DEFAULT_DIVIDER_X) * readiness.window_width).max(16.0);
+    ScreenRect {
+        x: pane_x.round(),
+        y: readiness.window_y.round(),
+        width: pane_w.round(),
+        height: readiness.window_height.round().max(16.0),
+    }
 }
 
 fn normalize_locate_label(raw: &str) -> String {
@@ -319,6 +381,7 @@ fn inspect_feishu_desktop_readiness() -> FeishuDesktopReadiness {
     };
     FeishuDesktopReadiness {
         platform: "macos",
+        accessibility_granted: c.accessibility_granted != 0,
         screen_recording_granted: c.screen_recording_granted != 0,
         screen_locked: c.screen_locked != 0,
         app_running: c.app_running != 0,
@@ -418,8 +481,49 @@ fn activate_feishu_for_locate() -> Result<FeishuDesktopReadiness, String> {
     }
 }
 
-/// Locate a target in Feishu/Lark desktop, returning exact sidebar row coordinates when
-/// matched or gracefully falling back to the full main window rectangle.
+#[cfg(target_os = "macos")]
+fn ax_locate_feishu_row(pid: i32, candidate_titles: &[String], press: bool) -> Option<ScreenRect> {
+    if pid <= 0 {
+        return None;
+    }
+    for title in candidate_titles {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(c_query) = CString::new(trimmed) else {
+            continue;
+        };
+        let (mut x, mut y, mut w, mut h) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let rc = unsafe {
+            emo_feishu_ax_locate_row(
+                pid,
+                c_query.as_ptr(),
+                if press { 1 } else { 0 },
+                &mut x,
+                &mut y,
+                &mut w,
+                &mut h,
+            )
+        };
+        if rc == 0 && w > 8.0 && h > 8.0 {
+            return Some(ScreenRect {
+                x: x.round(),
+                y: y.round(),
+                width: w.round().max(16.0),
+                height: h.round().max(16.0),
+            });
+        }
+        if rc == -10 {
+            break;
+        }
+    }
+    None
+}
+
+/// Locate a target in Feishu/Lark desktop via native deep link (`lark://` / `feishu://`)
+/// for `oc_*` / `ou_*` IDs, or via AXUIElement / OCR sidebar selection with honest
+/// main-window fallback.
 pub async fn locate_feishu_target(
     params: &Value,
     mut candidate_titles: Vec<String>,
@@ -444,8 +548,13 @@ pub async fn locate_feishu_target(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("Feishu")
             .to_owned();
+        let prefer_lark = app_name.eq_ignore_ascii_case("lark");
         let readiness = FeishuDesktopReadiness {
             platform: "mock",
+            accessibility_granted: params
+                .get("mock_accessibility")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             screen_recording_granted: true,
             screen_locked: false,
             app_running: true,
@@ -484,27 +593,51 @@ pub async fn locate_feishu_target(
             height: readiness.window_height as i32,
             boxes: mock_boxes,
         };
-        let outcome =
-            if let Some(row_rect) = locate_sidebar_row_rect(&snap, &readiness, &candidate_titles) {
-                LocateTargetOutcome {
-                    located: true,
-                    precision: LocatePrecision::Row,
-                    app: app_name,
-                    rect: row_rect,
-                    detail: Some("matched target row in Feishu/Lark sidebar".into()),
-                }
-            } else {
-                LocateTargetOutcome {
+        let deep_link = build_feishu_deep_link(target_id.as_deref(), prefer_lark);
+        let row_rect = locate_sidebar_row_rect(&snap, &readiness, &candidate_titles);
+        let outcome = if deep_link.is_some() {
+            LocateTargetOutcome {
                 located: true,
-                precision: LocatePrecision::Window,
+                precision: LocatePrecision::DeepLink,
+                app: app_name,
+                rect: row_rect.unwrap_or_else(|| feishu_chat_pane_rect(&readiness)),
+                detail: Some("opened target chat in Feishu/Lark via native deep link".into()),
+                hint: None,
+            }
+        } else if !readiness.accessibility_granted {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::WindowFallback,
+                app: app_name,
+                rect: window_rect,
+                detail: Some(
+                    "accessibility permission missing; fell back to Feishu/Lark main window bounds"
+                        .into(),
+                ),
+                hint: Some("授予辅助功能权限后可精准定位到具体联系人/会话行".into()),
+            }
+        } else if let Some(rect) = row_rect {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::ExactRow,
+                app: app_name,
+                rect,
+                detail: Some("selected target row in Feishu/Lark sidebar".into()),
+                hint: None,
+            }
+        } else {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::WindowFallback,
                 app: app_name,
                 rect: window_rect,
                 detail: Some(
                     "exact sidebar row not visible; fell back to Feishu/Lark main window bounds"
                         .into(),
                 ),
+                hint: Some("未能定位到精确会话行，已激活 Feishu/Lark 主窗口".into()),
             }
-            };
+        };
         return Ok(json!({
             "action": "locate_target",
             "located": outcome.located,
@@ -513,6 +646,7 @@ pub async fn locate_feishu_target(
             "target_kind": target_kind,
             "rect": outcome.rect,
             "detail": outcome.detail,
+            "hint": outcome.hint,
         }));
     }
 
@@ -520,6 +654,61 @@ pub async fn locate_feishu_target(
     {
         let outcome =
             tokio::task::spawn_blocking(move || -> Result<LocateTargetOutcome, String> {
+                let initial = inspect_feishu_desktop_readiness();
+                if initial.screen_locked {
+                    return Err(
+                        "macOS screen is locked; unlock the host before locating Feishu/Lark"
+                            .into(),
+                    );
+                }
+                let prefer_lark = initial.app_name.eq_ignore_ascii_case("lark")
+                    || (is_macos_app_installed("Lark") && !is_macos_app_installed("Feishu"));
+
+                // 1. Prefer native Feishu/Lark deep link for `oc_*` / `ou_*` IDs.
+                if let Some(deep_link_url) =
+                    build_feishu_deep_link(target_id.as_deref(), prefer_lark)
+                {
+                    let status = std::process::Command::new("open")
+                        .arg(&deep_link_url)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    if status.is_ok_and(|s| s.success()) {
+                        std::thread::sleep(Duration::from_millis(280));
+                        let readiness = activate_feishu_for_locate()?;
+                        let pid = readiness.app_pid.unwrap_or(0);
+                        let row_rect = if readiness.accessibility_granted {
+                            ax_locate_feishu_row(pid, &candidate_titles, false)
+                        } else {
+                            None
+                        }
+                        .or_else(|| {
+                            if readiness.screen_recording_granted
+                                && let Some(win_id) = readiness.main_window_id
+                                && let Some(snap) = capture_feishu_snapshot(win_id)
+                            {
+                                locate_sidebar_row_rect(&snap, &readiness, &candidate_titles)
+                            } else {
+                                None
+                            }
+                        });
+                        let rect = row_rect.unwrap_or_else(|| feishu_chat_pane_rect(&readiness));
+                        return Ok(LocateTargetOutcome {
+                            located: true,
+                            precision: LocatePrecision::DeepLink,
+                            app: readiness.app_name,
+                            rect,
+                            detail: Some(
+                                "navigated directly to target chat in Feishu/Lark via native deep link"
+                                    .into(),
+                            ),
+                            hint: None,
+                        });
+                    }
+                }
+
+                // 2. Fallback to activating app and selecting sidebar row via AX / OCR.
                 let readiness = activate_feishu_for_locate()?;
                 let window_rect = ScreenRect {
                     x: readiness.window_x.round(),
@@ -527,30 +716,70 @@ pub async fn locate_feishu_target(
                     width: readiness.window_width.round().max(16.0),
                     height: readiness.window_height.round().max(16.0),
                 };
+                if !readiness.accessibility_granted {
+                    return Ok(LocateTargetOutcome {
+                        located: true,
+                        precision: LocatePrecision::WindowFallback,
+                        app: readiness.app_name,
+                        rect: window_rect,
+                        detail: Some(
+                            "accessibility permission missing; activated Feishu/Lark main window"
+                                .into(),
+                        ),
+                        hint: Some("授予辅助功能权限后可精准定位到具体联系人/会话行".into()),
+                    });
+                }
+
+                let pid = readiness.app_pid.unwrap_or(0);
+                if let Some(ax_rect) = ax_locate_feishu_row(pid, &candidate_titles, true) {
+                    std::thread::sleep(Duration::from_millis(180));
+                    return Ok(LocateTargetOutcome {
+                        located: true,
+                        precision: LocatePrecision::ExactRow,
+                        app: readiness.app_name,
+                        rect: ax_rect,
+                        detail: Some("selected target row in Feishu/Lark sidebar via AX".into()),
+                        hint: None,
+                    });
+                }
+
                 if readiness.screen_recording_granted
                     && let Some(win_id) = readiness.main_window_id
                     && let Some(snap) = capture_feishu_snapshot(win_id)
                     && let Some(row_rect) =
                         locate_sidebar_row_rect(&snap, &readiness, &candidate_titles)
                 {
+                    let _ = unsafe {
+                        emo_feishu_post_click_to_pid(
+                            pid,
+                            row_rect.x + row_rect.width * 0.5,
+                            row_rect.y + row_rect.height * 0.5,
+                        )
+                    };
+                    std::thread::sleep(Duration::from_millis(200));
                     return Ok(LocateTargetOutcome {
                         located: true,
-                        precision: LocatePrecision::Row,
+                        precision: LocatePrecision::ExactRow,
                         app: readiness.app_name,
                         rect: row_rect,
-                        detail: Some("matched target row in Feishu/Lark sidebar".into()),
+                        detail: Some(
+                            "selected target row in Feishu/Lark sidebar via OCR + click".into(),
+                        ),
+                        hint: None,
                     });
                 }
+
                 Ok(LocateTargetOutcome {
-                located: true,
-                precision: LocatePrecision::Window,
-                app: readiness.app_name,
-                rect: window_rect,
-                detail: Some(
-                    "exact sidebar row not visible; fell back to Feishu/Lark main window bounds"
-                        .into(),
-                ),
-            })
+                    located: true,
+                    precision: LocatePrecision::WindowFallback,
+                    app: readiness.app_name,
+                    rect: window_rect,
+                    detail: Some(
+                        "exact sidebar row not visible; fell back to Feishu/Lark main window bounds"
+                            .into(),
+                    ),
+                    hint: Some("当前侧边栏未见该会话行，已激活 Feishu/Lark 主窗口".into()),
+                })
             })
             .await
             .map_err(|e| format!("feishu locate task failed: {e}"))??;
@@ -563,11 +792,12 @@ pub async fn locate_feishu_target(
             "target_kind": target_kind,
             "rect": outcome.rect,
             "detail": outcome.detail,
+            "hint": outcome.hint,
         }))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (target_kind, candidate_titles);
+        let _ = (target_kind, target_id, candidate_titles);
         Err(format!(
             "locate_target for Feishu/Lark desktop is not supported on {}",
             std::env::consts::OS
@@ -1574,12 +1804,14 @@ impl LocalFeishuAdapter {
             }
             "locate_target" => {
                 let mut candidates = Vec::new();
-                if let Some(tid) = params
+                let mut resolved_params = params.clone();
+                let input_tid = params
                     .get("target_id")
+                    .or_else(|| params.get("conversation_id"))
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                    .filter(|s| !s.is_empty());
+                if let Some(tid) = input_tid {
                     if let Some(conv) = self
                         .conversations
                         .lock()
@@ -1601,8 +1833,37 @@ impl LocalFeishuAdapter {
                     if let Some(name) = self.p2p_names.lock().await.get(tid) {
                         candidates.push(name.clone());
                     }
+                } else if let Some(dname) = params
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let needle = dname.to_lowercase();
+                    let matched_id = self
+                        .conversations
+                        .lock()
+                        .await
+                        .iter()
+                        .find(|c| c.title.trim().to_lowercase() == needle)
+                        .map(|c| c.conversation_id.clone());
+                    let matched_id = match matched_id {
+                        Some(id) => Some(id),
+                        None => self
+                            .contacts
+                            .lock()
+                            .await
+                            .iter()
+                            .find(|c| c.display_name.trim().to_lowercase() == needle)
+                            .map(|c| c.contact_id.clone()),
+                    };
+                    if let Some(id) = matched_id
+                        && let Some(obj) = resolved_params.as_object_mut()
+                    {
+                        obj.insert("target_id".into(), json!(id));
+                    }
                 }
-                locate_feishu_target(params, candidates, self.offline_mock).await
+                locate_feishu_target(&resolved_params, candidates, self.offline_mock).await
             }
             other => Err(format!("unknown action `{other}`")),
         }
@@ -1703,6 +1964,7 @@ mod tests {
     fn locate_sidebar_row_rect_matches_feishu_row_and_falls_back_on_miss() {
         let readiness = FeishuDesktopReadiness {
             platform: "mock",
+            accessibility_granted: true,
             screen_recording_granted: true,
             screen_locked: false,
             app_running: true,
@@ -1746,15 +2008,29 @@ mod tests {
         assert!(locate_sidebar_row_rect(&snap, &readiness, &["Nonexistent".to_owned()]).is_none());
     }
 
+    #[test]
+    fn builds_feishu_and_lark_deep_links_for_chat_and_user_ids() {
+        assert_eq!(
+            build_feishu_deep_link(Some("oc_abc123"), true).as_deref(),
+            Some("lark://applink.feishu.cn/client/chat/open?openChatId=oc_abc123")
+        );
+        assert_eq!(
+            build_feishu_deep_link(Some("user:ou_xyz789"), false).as_deref(),
+            Some("feishu://applink.feishu.cn/client/chat/open?openId=ou_xyz789")
+        );
+        assert_eq!(build_feishu_deep_link(Some("plain-name"), true), None);
+        assert_eq!(build_feishu_deep_link(Some("oc_bad space"), true), None);
+    }
+
     #[tokio::test]
-    async fn locate_target_mock_returns_row_and_window_fallback_and_validates_params() {
+    async fn locate_target_mock_returns_deep_link_exact_row_and_window_fallback() {
         let adapter = LocalFeishuAdapter::new(LocalFeishuKind::DesktopApp, true);
-        let row_res = adapter
+        let dl_res = adapter
             .invoke_action(
                 "locate_target",
                 &json!({
                     "target_kind": "conversation",
-                    "target_id": "oc_123",
+                    "conversation_id": "oc_123456",
                     "display_name": "Alice",
                     "mock_app": "Lark",
                     "mock_window": { "x": 200.0, "y": 100.0, "width": 1000.0, "height": 700.0 },
@@ -1764,11 +2040,28 @@ mod tests {
                 }),
             )
             .await
-            .expect("row locate must succeed");
-        assert_eq!(row_res["located"], json!(true));
-        assert_eq!(row_res["precision"], json!("row"));
-        assert_eq!(row_res["app"], json!("Lark"));
-        assert!(row_res["rect"]["width"].as_f64().unwrap() < 400.0);
+            .expect("deep_link locate must succeed");
+        assert_eq!(dl_res["located"], json!(true));
+        assert_eq!(dl_res["precision"], json!("deep_link"));
+        assert_eq!(dl_res["app"], json!("Lark"));
+        assert!(dl_res["rect"]["width"].as_f64().unwrap() < 400.0);
+
+        let row_res = adapter
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "display_name": "Alice",
+                    "mock_app": "Feishu",
+                    "mock_window": { "x": 200.0, "y": 100.0, "width": 1000.0, "height": 700.0 },
+                    "mock_boxes": [
+                        { "text": "Alice", "x": 0.10, "y": 0.22, "w": 0.08, "h": 0.022 }
+                    ]
+                }),
+            )
+            .await
+            .expect("exact_row locate must succeed");
+        assert_eq!(row_res["precision"], json!("exact_row"));
 
         let win_res = adapter
             .invoke_action(
@@ -1779,9 +2072,9 @@ mod tests {
                 }),
             )
             .await
-            .expect("window fallback must succeed");
+            .expect("window_fallback must succeed");
         assert_eq!(win_res["located"], json!(true));
-        assert_eq!(win_res["precision"], json!("window"));
+        assert_eq!(win_res["precision"], json!("window_fallback"));
         assert_eq!(win_res["app"], json!("Feishu"));
         assert_eq!(win_res["rect"]["width"], json!(1200.0));
 

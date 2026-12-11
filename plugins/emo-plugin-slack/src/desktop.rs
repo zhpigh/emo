@@ -83,6 +83,15 @@ unsafe extern "C" {
     fn emo_slack_clipboard_restore(prev_text: *const c_char) -> i32;
     fn emo_slack_frontmost_pid() -> i32;
     fn emo_slack_activate_pid(pid: i32) -> i32;
+    fn emo_slack_ax_locate_and_press(
+        pid: i32,
+        query: *const c_char,
+        press: i32,
+        out_x: *mut f64,
+        out_y: *mut f64,
+        out_w: *mut f64,
+        out_h: *mut f64,
+    ) -> i32;
 }
 
 #[cfg(target_os = "macos")]
@@ -445,8 +454,9 @@ impl LocateTargetKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocatePrecision {
-    Row,
-    Window,
+    DeepLink,
+    ExactRow,
+    WindowFallback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -465,6 +475,8 @@ pub struct LocateTargetOutcome {
     pub rect: ScreenRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1146,7 +1158,7 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
 pub fn parse_locate_params(
     params: &Value,
 ) -> Result<(LocateTargetKind, Option<String>, Option<String>), String> {
-    let target_kind = match params.get("target_kind") {
+    let target_kind = match params.get("target_kind").or_else(|| params.get("kind")) {
         None | Some(Value::Null) => LocateTargetKind::Conversation,
         Some(v) => {
             let raw = v
@@ -1157,6 +1169,7 @@ pub fn parse_locate_params(
     };
     let target_id = params
         .get("target_id")
+        .or_else(|| params.get("conversation_id"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1171,6 +1184,111 @@ pub fn parse_locate_params(
         return Err("locate_target requires at least one of `target_id` or `display_name`".into());
     }
     Ok((target_kind, target_id, display_name))
+}
+
+/// Build an official Slack desktop deep link (`slack://channel?team=T...&id=C...` or
+/// `slack://user?team=T...&id=U...`) when Slack team and channel/user IDs are known.
+pub fn build_slack_deep_link(team_id: Option<&str>, target_id: Option<&str>) -> Option<String> {
+    let team = team_id?.trim();
+    if team.len() < 4
+        || team.len() > 32
+        || !(team.starts_with('T') || team.starts_with('E'))
+        || !team.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let raw = target_id?.trim();
+    let clean = raw
+        .strip_prefix("channel:")
+        .or_else(|| raw.strip_prefix("dm:"))
+        .or_else(|| raw.strip_prefix("user:"))
+        .or_else(|| raw.strip_prefix("group:"))
+        .unwrap_or(raw)
+        .trim();
+    if clean.len() < 4 || clean.len() > 32 || !clean.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if clean.starts_with('C') || clean.starts_with('G') || clean.starts_with('D') {
+        Some(format!("slack://channel?team={team}&id={clean}"))
+    } else if clean.starts_with('U') || clean.starts_with('W') {
+        Some(format!("slack://user?team={team}&id={clean}"))
+    } else {
+        None
+    }
+}
+
+fn slack_chat_pane_rect(readiness: &DesktopReadiness) -> ScreenRect {
+    let pane_x = readiness.window_x + DEFAULT_DIVIDER_X * readiness.window_width;
+    let pane_w = ((1.0 - DEFAULT_DIVIDER_X) * readiness.window_width).max(16.0);
+    ScreenRect {
+        x: pane_x.round(),
+        y: readiness.window_y.round(),
+        width: pane_w.round(),
+        height: readiness.window_height.round().max(16.0),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn slack_chat_header_rect(readiness: &DesktopReadiness) -> ScreenRect {
+    let pane_x = readiness.window_x + DEFAULT_DIVIDER_X * readiness.window_width;
+    let pane_w = ((1.0 - DEFAULT_DIVIDER_X) * readiness.window_width).max(16.0);
+    ScreenRect {
+        x: pane_x.round(),
+        y: (readiness.window_y + readiness.window_height * 0.04).round(),
+        width: pane_w.round(),
+        height: (readiness.window_height * 0.075).round().max(32.0),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ax_locate_and_press_slack_row(
+    pid: i32,
+    candidate_titles: &[String],
+    press: bool,
+) -> Option<ScreenRect> {
+    if pid <= 0 {
+        return None;
+    }
+    for title in candidate_titles {
+        let mut variants = Vec::new();
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            variants.push(trimmed.to_owned());
+        }
+        let norm = normalize_header_key(trimmed);
+        if !norm.is_empty() && !variants.iter().any(|v| v.eq_ignore_ascii_case(&norm)) {
+            variants.push(norm);
+        }
+        for q in variants {
+            let Ok(c_query) = CString::new(q.as_str()) else {
+                continue;
+            };
+            let (mut x, mut y, mut w, mut h) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            let rc = unsafe {
+                emo_slack_ax_locate_and_press(
+                    pid,
+                    c_query.as_ptr(),
+                    if press { 1 } else { 0 },
+                    &mut x,
+                    &mut y,
+                    &mut w,
+                    &mut h,
+                )
+            };
+            if rc == 0 && w > 8.0 && h > 8.0 {
+                return Some(ScreenRect {
+                    x: x.round(),
+                    y: y.round(),
+                    width: w.round().max(16.0),
+                    height: h.round().max(16.0),
+                });
+            }
+            if rc == -10 {
+                return None;
+            }
+        }
+    }
+    None
 }
 
 fn slack_label_matches(observed: &str, candidate: &str) -> bool {
@@ -1294,13 +1412,27 @@ fn activate_slack_for_locate() -> Result<DesktopReadiness, String> {
     }
 }
 
-/// Locate a target in Slack desktop, matching sidebar OCR rows with main-window fallback.
+/// Locate a target in Slack desktop via native `slack://` deep link when team+channel/user IDs
+/// are known, or via AXUIElement sidebar press / OCR click / safe Cmd+K quick-switcher with
+/// honest main-window fallback.
 pub async fn locate_slack_target(
     params: &Value,
     mut candidate_titles: Vec<String>,
     offline_mock: bool,
 ) -> Result<Value, String> {
     let (target_kind, target_id, display_name) = parse_locate_params(params)?;
+    let team_id = params
+        .get("team_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("EMO_SLACK_TEAM_ID")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
     if let Some(ref name) = display_name {
         candidate_titles.push(name.clone());
     }
@@ -1317,7 +1449,10 @@ pub async fn locate_slack_target(
     if offline_mock || params.get("mock_window").is_some() {
         let readiness = DesktopReadiness {
             platform: "mock",
-            accessibility_granted: true,
+            accessibility_granted: params
+                .get("mock_accessibility")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             screen_recording_granted: true,
             screen_locked: false,
             app_running: true,
@@ -1360,29 +1495,54 @@ pub async fn locate_slack_target(
             ..DesktopSnapshot::default()
         };
         let parsed = parse_slack_snapshot(&snap);
-        let outcome = if let Some(row_rect) = locate_sidebar_row_rect(
+        let deep_link = build_slack_deep_link(team_id.as_deref(), target_id.as_deref());
+        let row_rect = locate_sidebar_row_rect(
             &snap,
             &parsed,
             &readiness,
             target_id.as_deref(),
             &candidate_titles,
-        ) {
+        );
+        let outcome = if deep_link.is_some() {
             LocateTargetOutcome {
                 located: true,
-                precision: LocatePrecision::Row,
+                precision: LocatePrecision::DeepLink,
                 app: "Slack".into(),
-                rect: row_rect,
-                detail: Some("matched target row in Slack sidebar".into()),
+                rect: row_rect.unwrap_or_else(|| slack_chat_pane_rect(&readiness)),
+                detail: Some("opened target channel/DM in Slack via native deep link".into()),
+                hint: None,
+            }
+        } else if !readiness.accessibility_granted {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::WindowFallback,
+                app: "Slack".into(),
+                rect: window_rect,
+                detail: Some(
+                    "accessibility permission missing; fell back to Slack main window bounds"
+                        .into(),
+                ),
+                hint: Some("授予辅助功能权限后可精准定位到具体联系人/会话行".into()),
+            }
+        } else if let Some(rect) = row_rect {
+            LocateTargetOutcome {
+                located: true,
+                precision: LocatePrecision::ExactRow,
+                app: "Slack".into(),
+                rect,
+                detail: Some("selected target row in Slack sidebar".into()),
+                hint: None,
             }
         } else {
             LocateTargetOutcome {
                 located: true,
-                precision: LocatePrecision::Window,
+                precision: LocatePrecision::WindowFallback,
                 app: "Slack".into(),
                 rect: window_rect,
                 detail: Some(
                     "exact sidebar row not visible; fell back to Slack main window bounds".into(),
                 ),
+                hint: Some("未能定位到精确会话行，已激活 Slack 主窗口".into()),
             }
         };
         return Ok(json!({
@@ -1393,6 +1553,7 @@ pub async fn locate_slack_target(
             "target_kind": target_kind,
             "rect": outcome.rect,
             "detail": outcome.detail,
+            "hint": outcome.hint,
         }));
     }
 
@@ -1400,6 +1561,56 @@ pub async fn locate_slack_target(
     {
         let outcome =
             tokio::task::spawn_blocking(move || -> Result<LocateTargetOutcome, String> {
+                // 1. Prefer official Slack deep link when team + channel/user IDs are known.
+                if let Some(deep_link_url) =
+                    build_slack_deep_link(team_id.as_deref(), target_id.as_deref())
+                {
+                    let status = std::process::Command::new("open")
+                        .arg(&deep_link_url)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    if status.is_ok_and(|s| s.success()) {
+                        std::thread::sleep(Duration::from_millis(280));
+                        let readiness = activate_slack_for_locate()?;
+                        let pid = readiness.app_pid.unwrap_or(0);
+                        let row_rect = if readiness.accessibility_granted {
+                            ax_locate_and_press_slack_row(pid, &candidate_titles, false)
+                        } else {
+                            None
+                        }
+                        .or_else(|| {
+                            if readiness.screen_recording_granted
+                                && !readiness.login_required
+                                && let Some(snap) = capture_macos_snapshot()
+                            {
+                                let parsed = parse_slack_snapshot(&snap);
+                                locate_sidebar_row_rect(
+                                    &snap,
+                                    &parsed,
+                                    &readiness,
+                                    target_id.as_deref(),
+                                    &candidate_titles,
+                                )
+                            } else {
+                                None
+                            }
+                        });
+                        return Ok(LocateTargetOutcome {
+                            located: true,
+                            precision: LocatePrecision::DeepLink,
+                            app: "Slack".into(),
+                            rect: row_rect.unwrap_or_else(|| slack_chat_pane_rect(&readiness)),
+                            detail: Some(
+                                "navigated to Slack target via native slack:// deep link".into(),
+                            ),
+                            hint: None,
+                        });
+                    }
+                }
+
+                // 2. Activate Slack.app and navigate via AXUIElement / OCR click / Cmd+K switcher.
                 let readiness = activate_slack_for_locate()?;
                 let window_rect = ScreenRect {
                     x: readiness.window_x.round(),
@@ -1407,8 +1618,48 @@ pub async fn locate_slack_target(
                     width: readiness.window_width.round().max(16.0),
                     height: readiness.window_height.round().max(16.0),
                 };
+                if readiness.login_required {
+                    return Ok(LocateTargetOutcome {
+                        located: true,
+                        precision: LocatePrecision::WindowFallback,
+                        app: "Slack".into(),
+                        rect: window_rect,
+                        detail: Some("Slack is showing sign-in window".into()),
+                        hint: Some("请先登录 Slack 桌面端后再精准定位具体会话".into()),
+                    });
+                }
+                if !readiness.accessibility_granted {
+                    return Ok(LocateTargetOutcome {
+                        located: true,
+                        precision: LocatePrecision::WindowFallback,
+                        app: "Slack".into(),
+                        rect: window_rect,
+                        detail: Some(
+                            "accessibility permission missing; activated Slack main window".into(),
+                        ),
+                        hint: Some("授予辅助功能权限后可精准定位到具体联系人/会话行".into()),
+                    });
+                }
+
+                let pid = readiness.app_pid.unwrap_or(0);
+
+                // Step A: AXUIElement sidebar search + AXPress (navigates & returns exact row rect).
+                if let Some(ax_rect) = ax_locate_and_press_slack_row(pid, &candidate_titles, true) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    return Ok(LocateTargetOutcome {
+                        located: true,
+                        precision: LocatePrecision::ExactRow,
+                        app: "Slack".into(),
+                        rect: ax_rect,
+                        detail: Some(
+                            "navigated to target channel/DM in Slack sidebar via AXPress".into(),
+                        ),
+                        hint: None,
+                    });
+                }
+
+                // Step B: In-memory OCR sidebar match + click row center to navigate.
                 if readiness.screen_recording_granted
-                    && !readiness.login_required
                     && let Some(snap) = capture_macos_snapshot()
                 {
                     let parsed = parse_slack_snapshot(&snap);
@@ -1419,24 +1670,86 @@ pub async fn locate_slack_target(
                         target_id.as_deref(),
                         &candidate_titles,
                     ) {
+                        let _ = unsafe {
+                            emo_slack_post_click_to_pid(
+                                pid,
+                                row_rect.x + row_rect.width * 0.5,
+                                row_rect.y + row_rect.height * 0.5,
+                            )
+                        };
+                        std::thread::sleep(Duration::from_millis(240));
                         return Ok(LocateTargetOutcome {
                             located: true,
-                            precision: LocatePrecision::Row,
+                            precision: LocatePrecision::ExactRow,
                             app: "Slack".into(),
                             rect: row_rect,
-                            detail: Some("matched target row in Slack sidebar".into()),
+                            detail: Some("clicked and selected target row in Slack sidebar".into()),
+                            hint: None,
                         });
                     }
                 }
+
+                // Step C: Safe read-only Cmd+K quick switcher for scrolled-off targets (NEVER sends).
+                if readiness.screen_recording_granted
+                    && let Some(primary_title) = candidate_titles
+                        .iter()
+                        .map(|s| normalize_header_key(s))
+                        .find(|s| !s.is_empty())
+                    && let Ok(_cb) = ClipboardGuard::save_and_set(&primary_title)
+                {
+                    let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_ANSI_K, CG_FLAG_COMMAND) };
+                    std::thread::sleep(Duration::from_millis(240));
+                    let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_ANSI_A, CG_FLAG_COMMAND) };
+                    std::thread::sleep(Duration::from_millis(40));
+                    let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_DELETE, 0) };
+                    std::thread::sleep(Duration::from_millis(40));
+                    let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_ANSI_V, CG_FLAG_COMMAND) };
+                    std::thread::sleep(Duration::from_millis(380));
+                    let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_RETURN, 0) };
+                    std::thread::sleep(Duration::from_millis(340));
+                    drop(_cb);
+
+                    if let Some(snap2) = capture_macos_snapshot() {
+                        let p2 = parse_slack_snapshot(&snap2);
+                        let matched_hdr = p2.active_header.as_deref().is_some_and(|hdr| {
+                            candidate_titles
+                                .iter()
+                                .any(|cand| header_matches_target(hdr, cand))
+                        });
+                        if matched_hdr {
+                            let rect = locate_sidebar_row_rect(
+                                &snap2,
+                                &p2,
+                                &readiness,
+                                target_id.as_deref(),
+                                &candidate_titles,
+                            )
+                            .unwrap_or_else(|| slack_chat_header_rect(&readiness));
+                            return Ok(LocateTargetOutcome {
+                                located: true,
+                                precision: LocatePrecision::ExactRow,
+                                app: "Slack".into(),
+                                rect,
+                                detail: Some(
+                                    "navigated to target in Slack via Cmd+K quick switcher".into(),
+                                ),
+                                hint: None,
+                            });
+                        }
+                    }
+                    let _ = unsafe { emo_slack_post_key_to_pid(pid, VK_ESCAPE, 0) };
+                }
+
                 Ok(LocateTargetOutcome {
                     located: true,
-                    precision: LocatePrecision::Window,
+                    precision: LocatePrecision::WindowFallback,
                     app: "Slack".into(),
                     rect: window_rect,
                     detail: Some(
-                        "exact sidebar row not visible; fell back to Slack main window bounds"
+                        "exact sidebar row not matched; fell back to Slack main window bounds"
                             .into(),
                     ),
+                    hint: Some("未能在 Slack 侧边栏定位该会话，已激活 Slack 主窗口".into()),
                 })
             })
             .await
@@ -1450,11 +1763,12 @@ pub async fn locate_slack_target(
             "target_kind": target_kind,
             "rect": outcome.rect,
             "detail": outcome.detail,
+            "hint": outcome.hint,
         }))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (target_kind, target_id, candidate_titles);
+        let _ = (target_kind, target_id, team_id, candidate_titles);
         Err(format!(
             "locate_target for Slack desktop is not supported on {}",
             std::env::consts::OS
@@ -1849,6 +2163,7 @@ impl DesktopAdapter {
                 let mut candidates = Vec::new();
                 if let Some(tid) = params
                     .get("target_id")
+                    .or_else(|| params.get("conversation_id"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -2085,9 +2400,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn builds_slack_deep_links_for_channels_and_users() {
+        assert_eq!(
+            build_slack_deep_link(Some("T0123ABCD"), Some("channel:C0456EFGH")).as_deref(),
+            Some("slack://channel?team=T0123ABCD&id=C0456EFGH")
+        );
+        assert_eq!(
+            build_slack_deep_link(Some("T0123ABCD"), Some("user:U0789IJKL")).as_deref(),
+            Some("slack://user?team=T0123ABCD&id=U0789IJKL")
+        );
+        assert_eq!(build_slack_deep_link(None, Some("C0456EFGH")), None);
+        assert_eq!(
+            build_slack_deep_link(Some("T0123ABCD"), Some("sl_conv_abc123")),
+            None
+        );
+    }
+
     #[tokio::test]
-    async fn locate_target_mock_returns_row_and_window_fallback_and_validates_params() {
+    async fn locate_target_mock_returns_deep_link_exact_row_and_window_fallback() {
         let adapter = DesktopAdapter::new_with_mode(true);
+        let dl_res = adapter
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "team_id": "T0123ABCD",
+                    "conversation_id": "channel:C0456EFGH",
+                    "display_name": "#engineering",
+                    "mock_window": { "x": 120.0, "y": 80.0, "width": 1280.0, "height": 840.0 }
+                }),
+            )
+            .await
+            .expect("deep_link locate must succeed");
+        assert_eq!(dl_res["precision"], json!("deep_link"));
+
         let row_res = adapter
             .invoke_action(
                 "locate_target",
@@ -2104,9 +2451,30 @@ mod tests {
             .await
             .expect("row locate must succeed");
         assert_eq!(row_res["located"], json!(true));
-        assert_eq!(row_res["precision"], json!("row"));
+        assert_eq!(row_res["precision"], json!("exact_row"));
         assert_eq!(row_res["app"], json!("Slack"));
         assert!(row_res["rect"]["width"].as_f64().unwrap() < 400.0);
+
+        let no_ax_res = adapter
+            .invoke_action(
+                "locate_target",
+                &json!({
+                    "target_kind": "conversation",
+                    "display_name": "#engineering",
+                    "mock_accessibility": false,
+                    "mock_window": { "x": 120.0, "y": 80.0, "width": 1280.0, "height": 840.0 },
+                    "mock_boxes": [
+                        { "text": "# engineering", "x": 0.065, "y": 0.46, "w": 0.09, "h": 0.020 }
+                    ]
+                }),
+            )
+            .await
+            .expect("missing AX must honestly fall back");
+        assert_eq!(no_ax_res["precision"], json!("window_fallback"));
+        assert_eq!(
+            no_ax_res["hint"],
+            json!("授予辅助功能权限后可精准定位到具体联系人/会话行")
+        );
 
         let win_res = adapter
             .invoke_action(
@@ -2119,7 +2487,7 @@ mod tests {
             .await
             .expect("window fallback must succeed");
         assert_eq!(win_res["located"], json!(true));
-        assert_eq!(win_res["precision"], json!("window"));
+        assert_eq!(win_res["precision"], json!("window_fallback"));
         assert_eq!(win_res["app"], json!("Slack"));
         assert_eq!(win_res["rect"]["width"], json!(1280.0));
 

@@ -898,7 +898,7 @@ async fn feishu_personal_user_oauth_zero_relogin_pull_multi_send_and_extensions(
                 let payload = data.expect("expected data payload");
                 if act == "locate_target" {
                     assert_eq!(payload["located"], json!(true));
-                    assert_eq!(payload["precision"], json!("row"));
+                    assert_eq!(payload["precision"], json!("deep_link"));
                     assert_eq!(payload["app"], json!("Feishu"));
                 }
             }
