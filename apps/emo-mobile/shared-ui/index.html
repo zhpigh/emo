@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#f6f6f8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none';">
 <title>emo</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M21.44 0H42.56C60.87 0 64 3.13 64 21.44V42.56C64 60.87 60.87 64 42.56 64H21.44C3.13 64 0 60.87 0 42.56V21.44C0 3.13 3.13 0 21.44 0Z' fill='%23111417'/%3E%3Cpath d='M24.59 14.16L15.17 23.58A11.9 11.9 0 0 0 32 40.42L40.42 32' fill='none' stroke='%23ffffff' stroke-width='6.72' stroke-linecap='round'/%3E%3Cpath d='M39.41 49.84L48.83 40.42A11.9 11.9 0 0 0 32 23.58L23.58 32' fill='none' stroke='%2310b981' stroke-width='6.72' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
   :root {
     --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "HarmonyOS Sans SC", "PingFang SC", "Roboto", system-ui, sans-serif;
@@ -141,15 +142,18 @@
   .brand-pill {
     width: 30px;
     height: 30px;
-    border-radius: 9px;
-    background: linear-gradient(145deg, #00b890 0%, #009877 100%);
-    color: #fff;
-    font-weight: 700;
-    font-size: 12px;
+    border-radius: 8px;
+    background: #111417;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    overflow: hidden;
+  }
+  .brand-pill svg {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
   .topbar-title {
     font-size: 16px;
@@ -756,7 +760,7 @@
 <div class="app">
   <header class="topbar">
     <div class="topbar-left">
-      <div class="brand-pill">emo</div>
+      <div class="brand-pill" aria-hidden="true"><svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><path d="M21.44 0H42.56C60.87 0 64 3.13 64 21.44V42.56C64 60.87 60.87 64 42.56 64H21.44C3.13 64 0 60.87 0 42.56V21.44C0 3.13 3.13 0 21.44 0Z" fill="#111417"/><path d="M24.59 14.16L15.17 23.58A11.9 11.9 0 0 0 32 40.42L40.42 32" fill="none" stroke="#ffffff" stroke-width="6.72" stroke-linecap="round"/><path d="M39.41 49.84L48.83 40.42A11.9 11.9 0 0 0 32 23.58L23.58 32" fill="none" stroke="#10b981" stroke-width="6.72" stroke-linecap="round"/></svg></div>
       <div>
         <div class="topbar-title">emo</div>
         <div class="topbar-sub" id="runtimeLabel">RAM-only · 0 B message disk</div>
@@ -862,7 +866,7 @@
   </main>
 
   <nav class="tabbar" aria-label="Primary navigation">
-    <div class="brand-pill desktop-rail-brand" title="emo (0 B message disk)">e</div>
+    <div class="brand-pill desktop-rail-brand" title="emo (0 B message disk)" aria-label="emo"><svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><path d="M21.44 0H42.56C60.87 0 64 3.13 64 21.44V42.56C64 60.87 60.87 64 42.56 64H21.44C3.13 64 0 60.87 0 42.56V21.44C0 3.13 3.13 0 21.44 0Z" fill="#111417"/><path d="M24.59 14.16L15.17 23.58A11.9 11.9 0 0 0 32 40.42L40.42 32" fill="none" stroke="#ffffff" stroke-width="6.72" stroke-linecap="round"/><path d="M39.41 49.84L48.83 40.42A11.9 11.9 0 0 0 32 23.58L23.58 32" fill="none" stroke="#10b981" stroke-width="6.72" stroke-linecap="round"/></svg></div>
     <button class="tab-btn active" data-tab="chats" type="button" title="Chats (⌘/Ctrl+1)">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
       <span>Chats</span>

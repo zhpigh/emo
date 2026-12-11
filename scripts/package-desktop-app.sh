@@ -80,158 +80,247 @@ resolve_emo_bin() {
 generate_app_icon() {
   local out_icns="$1"
   local work_dir="$2"
-  local base_png="${work_dir}/icon_1024.png"
   local iconset_dir="${work_dir}/AppIcon.iconset"
 
   command -v python3 >/dev/null 2>&1 || die "python3 is required to generate AppIcon.icns"
-  command -v sips >/dev/null 2>&1 || die "sips is required to generate AppIcon.icns"
   command -v iconutil >/dev/null 2>&1 || die "iconutil is required to generate AppIcon.icns"
 
-  # Render a crisp 1024x1024 emerald/teal rounded-square "e" icon using pure Python stdlib.
-  python3 - "${base_png}" <<'PY'
+  mkdir -p "${iconset_dir}"
+
+  # Render the official emo Plan-1 Flat 2D Swiss Interlock icon directly at every
+  # macOS iconset resolution (16..1024px) using pure Python stdlib:
+  # - Apple Sequoia continuous squircle (840/1024, superellipse n=5.4), solid #111417
+  # - 180-deg rotationally symmetric 45-deg interlocking U-arcs (#FFFFFF & #10B981)
+  # - 4x4 supersampled AA for small sizes (<=128px) and exact SDF AA for large sizes.
+  python3 - "${iconset_dir}" <<'PY'
 import math
+import os
+import shutil
 import struct
 import sys
 import zlib
 
-out_path = sys.argv[1]
-SIZE = 512  # Render at 512x512 then scale cleanly to 1024 via sips for fast crisp output.
+iconset_dir = sys.argv[1]
 
-def clamp01(x):
-    return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+# Canonical Plan-1 Swiss Interlock geometry (matches assets/emo-logo.svg 1:1)
+SQ_FRAC = 840.0 / 1024.0
+SQ_N = 5.4
+STROKE_FRAC = 0.105
+GAP_FRAC = 0.081
+U_OUT_RATIO = 1.24
+INV_SQRT2 = 1.0 / math.sqrt(2.0)
+
+BG_R, BG_G, BG_B = 17.0, 20.0, 23.0     # #111417 obsidian charcoal
+W_R, W_G, W_B = 255.0, 255.0, 255.0     # #FFFFFF crisp white
+E_R, E_G, E_B = 16.0, 185.0, 129.0      # #10B981 flat emerald
 
 def smoothstep(edge0, edge1, x):
-    t = clamp01((x - edge0) / (edge1 - edge0))
+    if x <= edge0:
+        return 0.0
+    if x >= edge1:
+        return 1.0
+    t = (x - edge0) / (edge1 - edge0)
     return t * t * (3.0 - 2.0 * t)
 
-def sd_rounded_box(px, py, bx, by, r):
-    qx = abs(px) - bx + r
-    qy = abs(py) - by + r
-    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
+def sd_squircle(dx, dy, half_a):
+    ax = abs(dx) / half_a
+    ay = abs(dy) / half_a
+    if ax == 0.0 and ay == 0.0:
+        return -half_a
+    ax_n1 = ax ** (SQ_N - 1.0)
+    ay_n1 = ay ** (SQ_N - 1.0)
+    f = ax_n1 * ax + ay_n1 * ay - 1.0
+    g = (SQ_N / half_a) * math.hypot(ax_n1, ay_n1)
+    return f / g if g > 1e-12 else -half_a
 
-def sd_segment(px, py, ax, ay, bx, by):
-    pax, pay = px - ax, py - ay
-    bax, bay = bx - ax, by - ay
-    denom = bax * bax + bay * bay
-    h = clamp01((pax * bax + pay * bay) / denom) if denom > 0.0 else 0.0
-    return math.hypot(pax - bax * h, pay - bay * h)
+def sd_hook(u, v, h, hs, u_out):
+    # Outer straight arm: (-h, -3h) -> (u_out, -3h)
+    uc1 = -h if u < -h else (u_out if u > u_out else u)
+    d1 = math.hypot(u - uc1, v + 3.0 * h)
+    # Inner straight arm: (-h, +h) -> (+h, +h)
+    uc2 = -h if u < -h else (h if u > h else u)
+    d2 = math.hypot(u - uc2, v - h)
+    d = d1 if d1 < d2 else d2
+    # Semicircular bend centered at (-h, -h), radius 2h on half-plane u <= -h
+    if u <= -h:
+        d3 = abs(math.hypot(u + h, v + h) - 2.0 * h)
+        if d3 < d:
+            d = d3
+    return d - hs
 
-def sd_letter_e(px, py):
-    # Centered geometric lowercase 'e' in normalized [-1, 1] icon coordinates.
-    # Outer ring with an open lower-right gap + crisp horizontal crossbar.
-    r_mid = 0.345
-    half_stroke = 0.072
-    cx, cy = 0.0, 0.02
-    dx = px - cx
-    dy = py - cy
-    dist_c = math.hypot(dx, dy)
-    ang = math.atan2(dy, dx)  # +x right (0), +y down (+pi/2)
+def sample_pixel(dx, dy, half_a, h, hs, u_out, aa):
+    d_sq = sd_squircle(dx, dy, half_a)
+    a_bg = 1.0 - smoothstep(-aa, aa, d_sq)
+    if a_bg <= 0.0005:
+        return (0.0, 0.0, 0.0, 0.0)
+    u = (dx - dy) * INV_SQRT2
+    v = (dx + dy) * INV_SQRT2
+    dw = sd_hook(u, v, h, hs, u_out)
+    dg = sd_hook(-u, -v, h, hs, u_out)
+    cw = 1.0 - smoothstep(-aa, aa, dw)
+    cg = 1.0 - smoothstep(-aa, aa, dg)
+    r, g, b = BG_R, BG_G, BG_B
+    if cw > 0.0:
+        r = r * (1.0 - cw) + W_R * cw
+        g = g * (1.0 - cw) + W_G * cw
+        b = b * (1.0 - cw) + W_B * cw
+    if cg > 0.0:
+        r = r * (1.0 - cg) + E_R * cg
+        g = g * (1.0 - cg) + E_G * cg
+        b = b * (1.0 - cg) + E_B * cg
+    return (r * a_bg, g * a_bg, b * a_bg, a_bg)
 
-    # Gap sits in lower-right quadrant: between +0.16 rad and +0.86 rad.
-    gap_start = 0.14
-    gap_end = 0.88
-    if gap_start < ang < gap_end:
-        # Distance to the two rounded arc caps at gap_start and gap_end.
-        d1 = math.hypot(dx - r_mid * math.cos(gap_start), dy - r_mid * math.sin(gap_start)) - half_stroke
-        d2 = math.hypot(dx - r_mid * math.cos(gap_end), dy - r_mid * math.sin(gap_end)) - half_stroke
-        d_ring = min(d1, d2)
-    else:
-        d_ring = abs(dist_c - r_mid) - half_stroke
-
-    # Horizontal crossbar from left inner ring to right outer ring, slightly above center.
-    bar_y = cy + 0.005
-    d_bar = sd_segment(px, py, cx - r_mid + 0.01, bar_y, cx + r_mid, bar_y) - (half_stroke * 0.88)
-
-    # Cap right side of bar cleanly along the outer circle boundary.
-    d_outer_clip = dist_c - (r_mid + half_stroke)
-    d_bar_clipped = max(d_bar, d_outer_clip)
-
-    return min(d_ring, d_bar_clipped)
-
-rows = bytearray()
-inv_half = 2.0 / SIZE
-aa = 2.2 / SIZE
-
-for y in range(SIZE):
-    rows.append(0)  # PNG filter type 0 (None)
-    ny = (y + 0.5) * inv_half - 1.0
-    for x in range(SIZE):
-        nx = (x + 0.5) * inv_half - 1.0
-
-        # macOS HIG icon canvas inset (~82% rounded square).
-        d_bg = sd_rounded_box(nx, ny, 0.82, 0.82, 0.37)
-        bg_alpha = 1.0 - smoothstep(-aa, aa, d_bg)
-
-        if bg_alpha <= 0.001:
-            rows.extend((0, 0, 0, 0))
-            continue
-
-        # Subtle emerald-to-teal diagonal gradient matching emo brand palette.
-        t = clamp01(0.5 + 0.38 * nx + 0.45 * ny)
-        r = 0.0 + 0.0 * t
-        g = 196.0 * (1.0 - t) + 142.0 * t
-        b = 154.0 * (1.0 - t) + 114.0 * t
-
-        # Subtle top-left specular highlight inside the rounded square.
-        hl = clamp01(1.0 - math.hypot(nx + 0.42, ny + 0.48) * 0.95)
-        r = min(255.0, r + 26.0 * hl)
-        g = min(255.0, g + 28.0 * hl)
-        b = min(255.0, b + 22.0 * hl)
-
-        # Subtle inner rim highlight.
-        rim = smoothstep(-0.045, -0.008, d_bg) * (1.0 - smoothstep(-0.008, 0.005, d_bg))
-        r = min(255.0, r + 18.0 * rim)
-        g = min(255.0, g + 24.0 * rim)
-        b = min(255.0, b + 20.0 * rim)
-
-        # Soft shadow behind glyph.
-        d_shadow = sd_letter_e(nx, ny - 0.028)
-        shadow = (1.0 - smoothstep(-0.01, 0.055, d_shadow)) * 0.16
-        r *= (1.0 - shadow)
-        g *= (1.0 - shadow)
-        b *= (1.0 - shadow)
-
-        # Crisp white geometric 'e'.
-        d_e = sd_letter_e(nx, ny)
-        e_cov = 1.0 - smoothstep(-aa, aa, d_e)
-        r = r * (1.0 - e_cov) + 255.0 * e_cov
-        g = g * (1.0 - e_cov) + 255.0 * e_cov
-        b = b * (1.0 - e_cov) + 255.0 * e_cov
-
-        a = int(round(bg_alpha * 255.0))
-        rows.extend((int(round(r)), int(round(g)), int(round(b)), a))
-
-def png_chunk(tag, payload):
-    return (
-        struct.pack(">I", len(payload))
-        + tag
-        + payload
-        + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+def write_png(path, size, rows_bytes):
+    def png_chunk(tag, payload):
+        return (
+            struct.pack(">I", len(payload))
+            + tag
+            + payload
+            + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+        )
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(rows_bytes), level=6)
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", ihdr)
+        + png_chunk(b"IDAT", idat)
+        + png_chunk(b"IEND", b"")
     )
+    with open(path, "wb") as f:
+        f.write(png_bytes)
 
-ihdr = struct.pack(">IIBBBBB", SIZE, SIZE, 8, 6, 0, 0, 0)
-idat = zlib.compress(bytes(rows), level=6)
-png_bytes = (
-    b"\x89PNG\r\n\x1a\n"
-    + png_chunk(b"IHDR", ihdr)
-    + png_chunk(b"IDAT", idat)
-    + png_chunk(b"IEND", b"")
+def render_size(size, out_path):
+    sq_w = size * SQ_FRAC
+    half_a = sq_w * 0.5
+    cx = cy = size * 0.5
+    stroke = STROKE_FRAC * sq_w
+    gap = GAP_FRAC * sq_w
+    h = (stroke + gap) * 0.5
+    hs = stroke * 0.5
+    u_out = U_OUT_RATIO * h
+
+    rows = bytearray()
+    if size <= 128:
+        # 4x4 supersampled AA for crystal-clear separation at 16px..128px
+        sub_offsets = (-0.375, -0.125, 0.125, 0.375)
+        aa = 0.25
+        for y in range(size):
+            rows.append(0)
+            by = (y + 0.5) - cy
+            for x in range(size):
+                bx = (x + 0.5) - cx
+                if abs(bx) > half_a + 1.5 or abs(by) > half_a + 1.5:
+                    rows.extend((0, 0, 0, 0))
+                    continue
+                sr = sg = sb = sa = 0.0
+                for oy in sub_offsets:
+                    dy = by + oy
+                    for ox in sub_offsets:
+                        pr, pg, pb, pa = sample_pixel(bx + ox, dy, half_a, h, hs, u_out, aa)
+                        sr += pr
+                        sg += pg
+                        sb += pb
+                        sa += pa
+                sa /= 16.0
+                if sa <= 0.0005:
+                    rows.extend((0, 0, 0, 0))
+                else:
+                    inv = 1.0 / (sa * 16.0)
+                    rows.extend((
+                        int(round(min(255.0, max(0.0, sr * inv)))),
+                        int(round(min(255.0, max(0.0, sg * inv)))),
+                        int(round(min(255.0, max(0.0, sb * inv)))),
+                        int(round(min(255.0, max(0.0, sa * 255.0)))),
+                    ))
+    else:
+        # High-resolution exact SDF AA with fast-path bounds for flat interior/exterior
+        aa = 0.65
+        outer_lim = half_a + aa + 1.0
+        # Safe flat interior square well inside n=5.4 superellipse
+        inner_safe = half_a * 0.80
+        mark_rx = (math.sqrt(2.0) + 2.0) * h + hs + aa + 1.0
+        mark_ry = (3.0 + U_OUT_RATIO) * h * INV_SQRT2 + hs + aa + 1.0
+        bg_px = bytes((17, 20, 23, 255))
+        zero_px = bytes((0, 0, 0, 0))
+
+        for y in range(size):
+            rows.append(0)
+            dy = (y + 0.5) - cy
+            ady = abs(dy)
+            if ady > outer_lim:
+                rows.extend(zero_px * size)
+                continue
+            in_mark_y = ady <= mark_ry
+            in_safe_y = ady <= inner_safe
+            for x in range(size):
+                dx = (x + 0.5) - cx
+                adx = abs(dx)
+                if adx > outer_lim:
+                    rows.extend(zero_px)
+                    continue
+                if in_safe_y and adx <= inner_safe:
+                    a_bg = 1.0
+                else:
+                    d_sq = sd_squircle(dx, dy, half_a)
+                    if d_sq >= aa:
+                        rows.extend(zero_px)
+                        continue
+                    a_bg = 1.0 if d_sq <= -aa else (1.0 - smoothstep(-aa, aa, d_sq))
+
+                if not (in_mark_y and adx <= mark_rx):
+                    if a_bg >= 0.999:
+                        rows.extend(bg_px)
+                    else:
+                        rows.extend((17, 20, 23, int(round(a_bg * 255.0))))
+                    continue
+
+                u = (dx - dy) * INV_SQRT2
+                v = (dx + dy) * INV_SQRT2
+                dw = sd_hook(u, v, h, hs, u_out)
+                dg = sd_hook(-u, -v, h, hs, u_out)
+                if dw >= aa and dg >= aa:
+                    if a_bg >= 0.999:
+                        rows.extend(bg_px)
+                    else:
+                        rows.extend((17, 20, 23, int(round(a_bg * 255.0))))
+                    continue
+
+                cw = 1.0 if dw <= -aa else (0.0 if dw >= aa else 1.0 - smoothstep(-aa, aa, dw))
+                cg = 1.0 if dg <= -aa else (0.0 if dg >= aa else 1.0 - smoothstep(-aa, aa, dg))
+                r, g, b = BG_R, BG_G, BG_B
+                if cw > 0.0:
+                    r = r * (1.0 - cw) + W_R * cw
+                    g = g * (1.0 - cw) + W_G * cw
+                    b = b * (1.0 - cw) + W_B * cw
+                if cg > 0.0:
+                    r = r * (1.0 - cg) + E_R * cg
+                    g = g * (1.0 - cg) + E_G * cg
+                    b = b * (1.0 - cg) + E_B * cg
+                rows.extend((
+                    int(round(r)),
+                    int(round(g)),
+                    int(round(b)),
+                    int(round(a_bg * 255.0)),
+                ))
+
+    write_png(out_path, size, rows)
+
+# Render each unique size once, then copy shared 1x/@2x pairs.
+unique_targets = (
+    (16, "icon_16x16.png", ()),
+    (32, "icon_16x16@2x.png", ("icon_32x32.png",)),
+    (64, "icon_32x32@2x.png", ()),
+    (128, "icon_128x128.png", ()),
+    (256, "icon_128x128@2x.png", ("icon_256x256.png",)),
+    (512, "icon_256x256@2x.png", ("icon_512x512.png",)),
+    (1024, "icon_512x512@2x.png", ()),
 )
-with open(out_path, "wb") as f:
-    f.write(png_bytes)
+for sz, primary, aliases in unique_targets:
+    primary_path = os.path.join(iconset_dir, primary)
+    render_size(sz, primary_path)
+    for alias in aliases:
+        shutil.copyfile(primary_path, os.path.join(iconset_dir, alias))
 PY
-
-  mkdir -p "${iconset_dir}"
-  sips -z 16 16     "${base_png}" --out "${iconset_dir}/icon_16x16.png"      >/dev/null
-  sips -z 32 32     "${base_png}" --out "${iconset_dir}/icon_16x16@2x.png"   >/dev/null
-  sips -z 32 32     "${base_png}" --out "${iconset_dir}/icon_32x32.png"      >/dev/null
-  sips -z 64 64     "${base_png}" --out "${iconset_dir}/icon_32x32@2x.png"   >/dev/null
-  sips -z 128 128   "${base_png}" --out "${iconset_dir}/icon_128x128.png"    >/dev/null
-  sips -z 256 256   "${base_png}" --out "${iconset_dir}/icon_128x128@2x.png" >/dev/null
-  sips -z 256 256   "${base_png}" --out "${iconset_dir}/icon_256x256.png"    >/dev/null
-  sips -z 512 512   "${base_png}" --out "${iconset_dir}/icon_256x256@2x.png" >/dev/null
-  sips -z 512 512   "${base_png}" --out "${iconset_dir}/icon_512x512.png"    >/dev/null
-  sips -z 1024 1024 "${base_png}" --out "${iconset_dir}/icon_512x512@2x.png" >/dev/null
 
   iconutil -c icns "${iconset_dir}" -o "${out_icns}"
 }
@@ -368,7 +457,7 @@ sign_app_bundle() {
   codesign --verify --deep --strict "${app_dir}"
   local cs_info=""
   cs_info="$(codesign -dv "${app_dir}" 2>&1)" || die "codesign -dv failed for ${app_dir}"
-  printf '%s\n' "${cs_info}" | grep -q '^Identifier=io\.emo\.desktop$' \
+  grep -q '^Identifier=io\.emo\.desktop$' <<< "${cs_info}" \
     || die "expected codesign Identifier=io.emo.desktop for ${app_dir}"
 }
 
@@ -467,7 +556,9 @@ if [ "${DO_INSTALL}" -eq 1 ]; then
   mv "${INSTALL_STAGE}" "${INSTALL_TARGET}"
   rm -rf "${INSTALL_BACKUP}" "${LEGACY_BACKUP}"
   codesign --verify --deep --strict "${INSTALL_TARGET}"
-  codesign -dv "${INSTALL_TARGET}" 2>&1 | grep -q '^Identifier=io\.emo\.desktop$' \
+  INSTALLED_CS_INFO="$(codesign -dv "${INSTALL_TARGET}" 2>&1)" \
+    || die "codesign -dv failed for ${INSTALL_TARGET}"
+  grep -q '^Identifier=io\.emo\.desktop$' <<< "${INSTALLED_CS_INFO}" \
     || die "installed bundle failed codesign Identifier=io.emo.desktop check"
   printf '==> Installed atomically to %s (Identifier=io.emo.desktop)\n' "${INSTALL_TARGET}"
 fi

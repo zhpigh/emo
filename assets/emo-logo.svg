@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="emo logo">
+  <!-- Plan 1: Flat 2D Swiss Interlock — Apple macOS Sequoia continuous squircle (840x840 centered) -->
+  <path
+    d="M 373.40 92.00 L 650.60 92.00 C 890.88 92.00 932.00 133.12 932.00 373.40 L 932.00 650.60 C 932.00 890.88 890.88 932.00 650.60 932.00 L 373.40 932.00 C 133.12 932.00 92.00 890.88 92.00 650.60 L 92.00 373.40 C 92.00 133.12 133.12 92.00 373.40 92.00 Z"
+    fill="#111417"
+  />
+  <!-- Upper-left interlocking U-hook (solid crisp white) -->
+  <path
+    d="M 414.78 277.79 L 291.04 401.52 A 156.24 156.24 0 0 0 512.00 622.48 L 622.48 512.00"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="88.20"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Lower-right interlocking U-hook (solid flat emerald, exact 180-deg rotational symmetry) -->
+  <path
+    d="M 609.22 746.21 L 732.96 622.48 A 156.24 156.24 0 0 0 512.00 401.52 L 401.52 512.00"
+    fill="none"
+    stroke="#10B981"
+    stroke-width="88.20"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
