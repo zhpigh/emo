@@ -1,8 +1,9 @@
 //! Cross-platform native system tray / macOS menu bar icon for `emo-desktop`.
 //!
-//! Renders a crisp monochrome template "e" glyph programmatically in pure Rust
-//! (zero external image files, zero Electron/Node) and manages the tray menu
-//! and hide-to-tray window state machine.
+//! Renders the official emo Plan-1 Flat 2D Swiss Interlock monochrome template
+//! mark programmatically in pure Rust (zero external image files, zero
+//! Electron/Node) with 4x4 supersampled exact signed-distance anti-aliasing,
+//! and manages the tray menu and hide-to-tray window state machine.
 
 use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -167,11 +168,15 @@ pub fn build_tray_icon() -> Result<Icon, String> {
 }
 
 /// Programmatically render a crisp monochrome template RGBA buffer of the
-/// minimalist geometric lowercase `"e"` ring/glyph (zero external image files).
+/// official emo Plan-1 Flat 2D Swiss Interlock mark (zero external image files).
+///
+/// Uses exact Euclidean signed distance fields for the two 180-degree
+/// rotationally symmetric 45-degree interlocking U-arcs (matching
+/// `assets/emo-logo-template.svg`) with 4x4 supersampled anti-aliasing so the
+/// central S-channel negative-space gap stays razor-sharp at 16pt / 32px.
 ///
 /// Each pixel uses monochrome black `(0, 0, 0, alpha)` so macOS renders it as a
-/// native adaptive light/dark menu bar template image while preserving crisp
-/// anti-aliased silhouette edges.
+/// native adaptive light/dark menu bar template image (`isTemplate = true`).
 pub fn render_tray_icon_rgba(size: u32) -> Vec<u8> {
     let dim = size as usize;
     let mut buf = Vec::with_capacity(dim * dim * 4);
@@ -179,15 +184,24 @@ pub fn render_tray_icon_rgba(size: u32) -> Vec<u8> {
         return buf;
     }
 
+    const SUBPIXEL_OFFSETS: [f64; 4] = [-0.375, -0.125, 0.125, 0.375];
     let inv_half = 2.0_f64 / f64::from(size);
-    let aa = 1.6_f64 / f64::from(size);
+    let sub_aa = 0.25_f64 * inv_half;
 
     for y in 0..size {
-        let ny = (f64::from(y) + 0.5) * inv_half - 1.0;
+        let base_y = f64::from(y) + 0.5;
         for x in 0..size {
-            let nx = (f64::from(x) + 0.5) * inv_half - 1.0;
-            let dist = sd_letter_e(nx, ny);
-            let cov = 1.0 - smoothstep(-aa, aa, dist);
+            let base_x = f64::from(x) + 0.5;
+            let mut cov_sum = 0.0_f64;
+            for &oy in &SUBPIXEL_OFFSETS {
+                let ny = (base_y + oy) * inv_half - 1.0;
+                for &ox in &SUBPIXEL_OFFSETS {
+                    let nx = (base_x + ox) * inv_half - 1.0;
+                    let dist = sd_interlock_mark(nx, ny);
+                    cov_sum += 1.0 - smoothstep(-sub_aa, sub_aa, dist);
+                }
+            }
+            let cov = cov_sum / 16.0;
             let alpha = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
             buf.extend_from_slice(&[0, 0, 0, alpha]);
         }
@@ -205,52 +219,43 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn sd_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
-    let pax = px - ax;
-    let pay = py - ay;
-    let bax = bx - ax;
-    let bay = by - ay;
-    let denom = bax * bax + bay * bay;
-    let h = if denom > 0.0 {
-        clamp01((pax * bax + pay * bay) / denom)
-    } else {
-        0.0
-    };
-    (pax - bax * h).hypot(pay - bay * h)
+/// Exact Euclidean signed distance field for one interlocking U-hook in
+/// 45-degree rotated `(u, v)` coordinates (`+u` points NE, `+v` points SE).
+///
+/// Geometry matches `assets/emo-logo-template.svg` (`viewBox="0 0 64 64"`,
+/// `stroke = 6.8`, `gap = 6.0`, `half_pitch = 6.4`, `u_out = 1.24 * half_pitch`).
+fn sd_interlock_hook(u: f64, v: f64) -> f64 {
+    const HALF_PITCH: f64 = 6.4 / 32.0; // 0.20 in [-1, 1]
+    const HALF_STROKE: f64 = 3.4 / 32.0; // 0.10625 in [-1, 1]
+    const U_OUT: f64 = 1.24 * HALF_PITCH;
+
+    // Outer straight arm: (-H, -3H) -> (+U_OUT, -3H)
+    let du_outer = u - u.clamp(-HALF_PITCH, U_OUT);
+    let d_outer = du_outer.hypot(v + 3.0 * HALF_PITCH);
+
+    // Inner straight arm: (-H, +H) -> (+H, +H)
+    let du_inner = u - u.clamp(-HALF_PITCH, HALF_PITCH);
+    let d_inner = du_inner.hypot(v - HALF_PITCH);
+
+    let mut d = d_outer.min(d_inner);
+
+    // Semicircular U-bend centered at (-H, -H), radius 2H on half-plane u <= -H.
+    if u <= -HALF_PITCH {
+        let d_arc = ((u + HALF_PITCH).hypot(v + HALF_PITCH) - 2.0 * HALF_PITCH).abs();
+        d = d.min(d_arc);
+    }
+
+    d - HALF_STROKE
 }
 
-/// Signed distance field for the minimalist geometric lowercase `"e"` ring +
-/// crossbar in normalized `[-1, 1]` coordinates.
-fn sd_letter_e(px: f64, py: f64) -> f64 {
-    // Generously proportioned inside [-1, 1] with ~14% breathing margin so the
-    // glyph stays bold and crisp at 18pt / 22px / 32px tray sizes.
-    let r_mid = 0.62;
-    let half_stroke = 0.14;
-    let cx = 0.0;
-    let cy = 0.02;
-    let dx = px - cx;
-    let dy = py - cy;
-    let dist_c = dx.hypot(dy);
-    let ang = dy.atan2(dx);
+/// Signed distance field for the complete 180-degree rotationally symmetric
+/// Plan-1 Swiss Interlock mark in normalized `[-1, 1]` coordinates.
+fn sd_interlock_mark(px: f64, py: f64) -> f64 {
+    use std::f64::consts::FRAC_1_SQRT_2;
 
-    // Open lower-right gap matching the emo brand "e" silhouette.
-    let gap_start = 0.14;
-    let gap_end = 0.90;
-    let d_ring = if ang > gap_start && ang < gap_end {
-        let d1 = (dx - r_mid * gap_start.cos()).hypot(dy - r_mid * gap_start.sin()) - half_stroke;
-        let d2 = (dx - r_mid * gap_end.cos()).hypot(dy - r_mid * gap_end.sin()) - half_stroke;
-        d1.min(d2)
-    } else {
-        (dist_c - r_mid).abs() - half_stroke
-    };
-
-    let bar_y = cy + 0.01;
-    let d_bar =
-        sd_segment(px, py, cx - r_mid + 0.02, bar_y, cx + r_mid, bar_y) - (half_stroke * 0.88);
-    let d_outer_clip = dist_c - (r_mid + half_stroke);
-    let d_bar_clipped = d_bar.max(d_outer_clip);
-
-    d_ring.min(d_bar_clipped)
+    let u = (px - py) * FRAC_1_SQRT_2;
+    let v = (px + py) * FRAC_1_SQRT_2;
+    sd_interlock_hook(u, v).min(sd_interlock_hook(-u, -v))
 }
 
 #[cfg(test)]
@@ -296,6 +301,42 @@ mod tests {
 
         // Must construct a valid tray_icon::Icon cleanly.
         build_tray_icon().expect("valid RGBA tray icon");
+    }
+
+    #[test]
+    fn interlock_template_icon_is_180_degree_symmetric_with_clear_center_channel() {
+        let size = TRAY_ICON_SIZE as usize;
+        let rgba = render_tray_icon_rgba(TRAY_ICON_SIZE);
+        let alpha_at = |x: usize, y: usize| rgba[(y * size + x) * 4 + 3];
+
+        // Exact 180-degree rotational symmetry around the canvas center.
+        for y in 0..size {
+            for x in 0..size {
+                assert_eq!(
+                    alpha_at(x, y),
+                    alpha_at(size - 1 - x, size - 1 - y),
+                    "expected exact 180-deg rotational symmetry at ({x}, {y})"
+                );
+            }
+        }
+
+        // Center 2x2 pixels sit inside the negative-space S-channel between
+        // the two parallel interlocking arms and must remain completely open.
+        for &(cx, cy) in &[(15, 15), (16, 15), (15, 16), (16, 16)] {
+            assert_eq!(
+                alpha_at(cx, cy),
+                0,
+                "expected clear negative-space S-channel at center pixel ({cx}, {cy})"
+            );
+        }
+
+        // Outer margins stay transparent (zero clipping at canvas edges).
+        for i in 0..size {
+            assert_eq!(alpha_at(i, 0), 0, "top edge clipped at x={i}");
+            assert_eq!(alpha_at(i, size - 1), 0, "bottom edge clipped at x={i}");
+            assert_eq!(alpha_at(0, i), 0, "left edge clipped at y={i}");
+            assert_eq!(alpha_at(size - 1, i), 0, "right edge clipped at y={i}");
+        }
     }
 
     #[test]
