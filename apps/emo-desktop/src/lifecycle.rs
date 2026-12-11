@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use fs2::FileExt;
 
+use crate::json::JsonValue;
 use crate::security::{AllowedOrigin, parse_loopback_origin};
 
 pub const DEFAULT_UI_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -209,6 +210,39 @@ impl DesktopInstanceLock {
     }
 }
 
+impl Drop for DesktopInstanceLock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
+
+/// Parse `emo daemon status` stdout (compact or pretty-printed JSON) and
+/// return whether top-level `"running"` is strictly `true`.
+pub(crate) fn daemon_status_is_running(stdout: &str) -> bool {
+    JsonValue::parse(stdout)
+        .ok()
+        .and_then(|v| v.as_object()?.get("running")?.as_bool())
+        == Some(true)
+}
+
+/// Parse `emo daemon start` stdout (compact or pretty-printed JSON) and return
+/// whether an older daemon reported `"already_running": true` without a
+/// non-empty `"exe_sha256"` string (requiring a clean direct-child restart).
+pub(crate) fn daemon_start_needs_stale_upgrade(stdout: &str) -> bool {
+    let Ok(val) = JsonValue::parse(stdout) else {
+        return false;
+    };
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let already_running = obj.get("already_running").and_then(JsonValue::as_bool) == Some(true);
+    let has_exe_sha = obj
+        .get("exe_sha256")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|s| !s.is_empty());
+    already_running && !has_exe_sha
+}
+
 /// Ensure the resident `emo daemon` is running and matches the resolved `emo` binary
 /// (respecting inherited `EMO_HOME`).
 ///
@@ -232,7 +266,7 @@ pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
         .output();
 
     let already_running = status_probe.as_ref().is_ok_and(|out| {
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("\"running\":true")
+        out.status.success() && daemon_status_is_running(&String::from_utf8_lossy(&out.stdout))
     });
 
     if !already_running {
@@ -257,7 +291,7 @@ pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
         let stdout = String::from_utf8_lossy(&output.stdout);
         // Defense in depth: if an older daemon replied without `exe_sha256`, force a clean restart
         // as a direct child of `emo-desktop`.
-        if stdout.contains("\"already_running\":true") && !stdout.contains("\"exe_sha256\"") {
+        if daemon_start_needs_stale_upgrade(&stdout) {
             stop_daemon_best_effort(emo_bin);
             return spawn_daemon_direct_child(emo_bin, &path_env, Duration::from_secs(6));
         }
@@ -279,7 +313,7 @@ pub fn ensure_daemon_running(emo_bin: &Path) -> Result<(), String> {
 
 /// Spawn `emo daemon` directly as a child of `emo-desktop` (in its own process
 /// group on Unix so it survives desktop window shutdown as the single resident
-/// daemon) and wait until `emo daemon status` reports `"running":true`.
+/// daemon) and wait until `emo daemon status` reports `"running": true`.
 fn spawn_daemon_direct_child(
     emo_bin: &Path,
     path_env: &OsStr,
@@ -323,7 +357,7 @@ fn spawn_daemon_direct_child(
 
         if let Ok(out) = probe
             && out.status.success()
-            && String::from_utf8_lossy(&out.stdout).contains("\"running\":true")
+            && daemon_status_is_running(&String::from_utf8_lossy(&out.stdout))
         {
             // Reap asynchronously if the daemon ever stops while emo-desktop is alive
             // without terminating it on emo-desktop shutdown.
@@ -746,5 +780,132 @@ mod tests {
         assert!(empty_dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
         assert!(empty_dirs.contains(&PathBuf::from("/usr/local/bin")));
         assert!(empty_dirs.contains(&PathBuf::from("/usr/bin")));
+    }
+
+    #[test]
+    fn daemon_status_is_running_handles_compact_and_pretty_json() {
+        assert!(daemon_status_is_running(
+            r#"{"running":true,"pid":69956,"channels":[]}"#
+        ));
+        assert!(daemon_status_is_running(
+            "{\n  \"channels\": [\n    {\n      \"name\": \"feishu\",\n      \"connected\": true\n    }\n  ],\n  \"connected_channels\": 1,\n  \"home\": \"/Users/tester/.emo\",\n  \"pid\": 69956,\n  \"running\": true,\n  \"uptime_ms\": 120\n}\n"
+        ));
+        assert!(!daemon_status_is_running(
+            "{\n  \"channels\": [],\n  \"running\": false,\n  \"pid\": null\n}\n"
+        ));
+        assert!(!daemon_status_is_running(r#"{"running":false}"#));
+        // Nested string literal must not fool top-level `"running"` lookup.
+        assert!(!daemon_status_is_running(
+            r#"{"note":"\"running\":true","running":false}"#
+        ));
+        assert!(!daemon_status_is_running(""));
+        assert!(!daemon_status_is_running("not-json"));
+    }
+
+    #[test]
+    fn daemon_start_needs_stale_upgrade_handles_compact_and_pretty_json() {
+        assert!(daemon_start_needs_stale_upgrade(
+            r#"{"already_running":true,"pid":4242}"#
+        ));
+        assert!(daemon_start_needs_stale_upgrade(
+            "{\n  \"already_running\": true,\n  \"pid\": 4242,\n  \"version\": \"0.2.0\"\n}\n"
+        ));
+        assert!(daemon_start_needs_stale_upgrade(
+            "{\n  \"already_running\": true,\n  \"exe_sha256\": null\n}\n"
+        ));
+        assert!(daemon_start_needs_stale_upgrade(
+            "{\n  \"already_running\": true,\n  \"exe_sha256\": \"\"\n}\n"
+        ));
+        assert!(!daemon_start_needs_stale_upgrade(
+            r#"{"already_running":true,"exe_sha256":"abc123"}"#
+        ));
+        assert!(!daemon_start_needs_stale_upgrade(
+            "{\n  \"already_running\": true,\n  \"exe_sha256\": \"ff81e34655018b56\"\n}\n"
+        ));
+        assert!(!daemon_start_needs_stale_upgrade(
+            "{\n  \"already_running\": false,\n  \"pid\": 4242\n}\n"
+        ));
+        assert!(!daemon_start_needs_stale_upgrade("not-json"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_daemon_running_succeeds_with_pretty_printed_daemon_status() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = make_temp_dir("daemon-pretty-json");
+        let marker = root.join("running.pid");
+        let fake_emo = root.join("emo");
+        let script = format!(
+            "#!/bin/sh\nMARKER=\"{}\"\ncase \"$1 $2\" in\n  \"daemon status\")\n    if [ -f \"$MARKER\" ]; then\n      printf '{{\\n  \"running\": true,\\n  \"pid\": 12345,\\n  \"channels\": []\\n}}\\n'\n    else\n      printf '{{\\n  \"running\": false,\\n  \"pid\": null,\\n  \"channels\": []\\n}}\\n'\n    fi\n    ;;\n  \"daemon \")\n    echo \"$$\" > \"$MARKER\"\n    exec /bin/sleep 30\n    ;;\n  *)\n    exit 1\n    ;;\nesac\n",
+            marker.display()
+        );
+        fs::write(&fake_emo, script).expect("write fake emo");
+        let mut perms = fs::metadata(&fake_emo).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_emo, perms).unwrap();
+
+        ensure_daemon_running(&fake_emo).expect("pretty-printed status should report ready");
+        assert!(marker.is_file(), "direct child daemon should have started");
+
+        if let Ok(pid_str) = fs::read_to_string(&marker) {
+            let pid = pid_str.trim();
+            if !pid.is_empty() {
+                let _ = Command::new("/bin/kill").args(["-TERM", pid]).status();
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_daemon_running_upgrades_stale_pretty_already_running_and_accepts_fresh() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = make_temp_dir("daemon-stale-pretty");
+        let marker = root.join("restarted.pid");
+        let stopped = root.join("stopped");
+        let fake_emo = root.join("emo");
+        // Phase 1: already running without exe_sha256 (pretty-printed) -> must stop and respawn.
+        let script = format!(
+            "#!/bin/sh\nMARKER=\"{}\"\nSTOPPED=\"{}\"\ncase \"$1 $2\" in\n  \"daemon status\")\n    if [ -f \"$MARKER\" ] || [ ! -f \"$STOPPED\" ]; then\n      printf '{{\\n  \"running\": true,\\n  \"pid\": 22222\\n}}\\n'\n    else\n      printf '{{\\n  \"running\": false,\\n  \"pid\": null\\n}}\\n'\n    fi\n    ;;\n  \"daemon start\")\n    printf '{{\\n  \"already_running\": true,\\n  \"pid\": 22222\\n}}\\n'\n    ;;\n  \"daemon stop\")\n    touch \"$STOPPED\"\n    printf '{{\\n  \"stopped\": true\\n}}\\n'\n    ;;\n  \"daemon \")\n    echo \"$$\" > \"$MARKER\"\n    exec /bin/sleep 30\n    ;;\n  *)\n    exit 1\n    ;;\nesac\n",
+            marker.display(),
+            stopped.display()
+        );
+        fs::write(&fake_emo, script).expect("write fake emo");
+        let mut perms = fs::metadata(&fake_emo).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_emo, perms).unwrap();
+
+        ensure_daemon_running(&fake_emo).expect("stale pretty-printed daemon should be upgraded");
+        assert!(stopped.is_file(), "stale daemon should have been stopped");
+        assert!(marker.is_file(), "fresh direct child should have started");
+
+        if let Ok(pid_str) = fs::read_to_string(&marker) {
+            let pid = pid_str.trim();
+            if !pid.is_empty() {
+                let _ = Command::new("/bin/kill").args(["-TERM", pid]).status();
+            }
+        }
+
+        // Phase 2: already running WITH exe_sha256 (pretty-printed) -> must NOT stop or respawn.
+        let fresh_emo = root.join("emo-fresh");
+        let fresh_stop = root.join("fresh-stopped");
+        let fresh_script = format!(
+            "#!/bin/sh\nSTOPPED=\"{}\"\ncase \"$1 $2\" in\n  \"daemon status\")\n    printf '{{\\n  \"running\": true,\\n  \"pid\": 33333\\n}}\\n'\n    ;;\n  \"daemon start\")\n    printf '{{\\n  \"already_running\": true,\\n  \"pid\": 33333,\\n  \"exe_sha256\": \"deadbeef\"\\n}}\\n'\n    ;;\n  \"daemon stop\")\n    touch \"$STOPPED\"\n    exit 1\n    ;;\n  *)\n    exit 1\n    ;;\nesac\n",
+            fresh_stop.display()
+        );
+        fs::write(&fresh_emo, fresh_script).expect("write fresh fake emo");
+        let mut perms = fs::metadata(&fresh_emo).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fresh_emo, perms).unwrap();
+
+        ensure_daemon_running(&fresh_emo).expect("fresh pretty-printed daemon should be kept");
+        assert!(
+            !fresh_stop.exists(),
+            "fresh daemon with exe_sha256 must not be stopped"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

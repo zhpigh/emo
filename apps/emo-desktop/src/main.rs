@@ -3,6 +3,7 @@
 
 mod cli;
 mod desktop_js;
+mod json;
 mod lifecycle;
 #[cfg(target_os = "macos")]
 mod menu;
