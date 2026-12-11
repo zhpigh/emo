@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 #[cfg(target_os = "macos")]
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 #[cfg(target_os = "macos")]
@@ -30,6 +30,7 @@ use crate::config::CHANNEL_ID;
 use crate::transport::now_unix_ms;
 
 pub const ENV_AUTO_LAUNCH: &str = "EMO_DINGTALK_AUTO_LAUNCH";
+pub const ENV_ALLOWED_TARGETS: &str = "EMO_DINGTALK_ALLOWED_TARGETS";
 pub const DESKTOP_CAPTURE_UNAVAILABLE_DETAIL: &str = "需要授予屏幕录制权限（或打开应用主窗口）";
 const DEFAULT_NAV_MAX_X: f64 = 0.130;
 const DEFAULT_DIVIDER_X: f64 = 0.320;
@@ -71,6 +72,218 @@ unsafe extern "C" {
     ) -> i32;
     fn emo_dt_free_string(ptr: *mut c_char);
     fn emo_dt_activate_app(pid: i32) -> i32;
+    fn emo_dt_post_key_to_pid(pid: i32, keycode: u16, cg_flags: u64) -> i32;
+    fn emo_dt_post_click_to_pid(pid: i32, screen_x: f64, screen_y: f64) -> i32;
+    fn emo_dt_clipboard_save_and_set(
+        utf8_text: *const c_char,
+        out_prev_text: *mut *mut c_char,
+    ) -> i32;
+    fn emo_dt_clipboard_restore(prev_text: *const c_char) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+const VK_ANSI_V: u16 = 0x09;
+#[cfg(target_os = "macos")]
+const VK_RETURN: u16 = 0x24;
+#[cfg(target_os = "macos")]
+const CG_FLAG_COMMAND: u64 = 1 << 20;
+
+#[cfg(target_os = "macos")]
+struct ClipboardGuard {
+    prev: Option<*mut c_char>,
+}
+
+#[cfg(target_os = "macos")]
+impl ClipboardGuard {
+    fn save_and_set(text: &str) -> Result<Self, String> {
+        let cstr = CString::new(text).map_err(|_| "message contains NUL byte".to_owned())?;
+        let mut prev: *mut c_char = std::ptr::null_mut();
+        let rc = unsafe { emo_dt_clipboard_save_and_set(cstr.as_ptr(), &mut prev) };
+        if rc != 0 {
+            if !prev.is_null() {
+                unsafe { emo_dt_free_string(prev) };
+            }
+            return Err(format!("clipboard set failed (rc={rc})"));
+        }
+        Ok(Self {
+            prev: if prev.is_null() { None } else { Some(prev) },
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match self.prev.take() {
+                Some(ptr) => {
+                    let _ = emo_dt_clipboard_restore(ptr);
+                    emo_dt_free_string(ptr);
+                }
+                None => {
+                    let _ = emo_dt_clipboard_restore(std::ptr::null());
+                }
+            }
+        }
+    }
+}
+
+fn normalize_header_key(raw: &str) -> String {
+    let mut s = normalize_title(raw).trim().to_lowercase();
+    for suffix in ["(我)", "（我）", "(本人)", "（本人）", "(you)", "（你）"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_owned();
+        }
+    }
+    s
+}
+
+/// Fail-closed active chat header verification for DingTalk desktop sends.
+pub fn header_matches_target(observed_header: &str, target_title: &str) -> bool {
+    let obs = normalize_header_key(observed_header);
+    let tgt = normalize_header_key(target_title);
+    if obs.is_empty() || tgt.is_empty() {
+        return false;
+    }
+    if obs == tgt {
+        return true;
+    }
+    for ell in ["...", "…"] {
+        if let Some(prefix) = obs.strip_suffix(ell) {
+            let p = prefix.trim();
+            if p.chars().count() >= 6 && tgt.starts_with(p) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn parse_allowed_targets_env() -> Vec<String> {
+    std::env::var(ENV_ALLOWED_TARGETS)
+        .ok()
+        .map(|raw| {
+            raw.split([',', ';'])
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn is_target_allowed(allowed: &[String], raw_target: &str, resolved_title: &str) -> bool {
+    if allowed.is_empty() {
+        return true;
+    }
+    let conv_id = conversation_id_for_title(resolved_title);
+    let raw_key = normalize_header_key(raw_target);
+    let title_key = normalize_header_key(resolved_title);
+    allowed.iter().any(|entry| {
+        entry == raw_target
+            || entry == resolved_title
+            || entry == &conv_id
+            || (!title_key.is_empty() && normalize_header_key(entry) == title_key)
+            || (!raw_key.is_empty() && normalize_header_key(entry) == raw_key)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn deliver_text_macos_blocking(target_title: &str, text: &str) -> Result<(), String> {
+    let r = inspect_desktop_readiness();
+    if r.screen_locked {
+        return Err("macOS screen is locked".to_owned());
+    }
+    if !r.accessibility_granted {
+        return Err(
+            "macOS Accessibility permission is required for DingTalk desktop send".to_owned(),
+        );
+    }
+    if !r.screen_recording_granted || r.main_window_id.is_none() {
+        return Err(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
+    }
+    if !r.app_running {
+        return Err("DingTalk.app is not running".to_owned());
+    }
+    let pid = r
+        .app_pid
+        .ok_or_else(|| "DingTalk.app PID unavailable".to_owned())?;
+
+    let snap = capture_macos_snapshot()
+        .ok_or_else(|| "failed to capture DingTalk window before send".to_owned())?;
+    let parsed = parse_dingtalk_snapshot(&snap);
+    if parsed.login_screen_detected {
+        return Err("DingTalk.app is on the login screen".to_owned());
+    }
+
+    let mut active_ok = parsed
+        .active_header
+        .as_deref()
+        .is_some_and(|hdr| header_matches_target(hdr, target_title));
+
+    // Step 1: If target is visible in the sidebar, click its exact row (PID-scoped).
+    if !active_ok
+        && let Some(row) = parsed
+            .conversations
+            .iter()
+            .find(|c| header_matches_target(&c.title, target_title))
+    {
+        let click_x = r.window_x + r.window_width * 0.21;
+        let click_y = r.window_y + r.window_height * (row.row_y + 0.015).clamp(0.15, 0.94);
+        let _ = unsafe { emo_dt_post_click_to_pid(pid, click_x, click_y) };
+        std::thread::sleep(Duration::from_millis(360));
+        if let Some(snap2) = capture_macos_snapshot() {
+            let p2 = parse_dingtalk_snapshot(&snap2);
+            active_ok = p2
+                .active_header
+                .as_deref()
+                .is_some_and(|hdr| header_matches_target(hdr, target_title));
+        }
+    }
+
+    // FAIL-CLOSED: NEVER paste or press Return unless the active chat header is strictly verified!
+    if !active_ok {
+        return Err(
+            "fail-closed: DingTalk active chat header did not match target; message was not sent"
+                .to_owned(),
+        );
+    }
+
+    // Double-check active header immediately before pasting.
+    let final_snap = capture_macos_snapshot().ok_or_else(|| {
+        "failed to capture DingTalk window for final header verification".to_owned()
+    })?;
+    let final_parsed = parse_dingtalk_snapshot(&final_snap);
+    if !final_parsed
+        .active_header
+        .as_deref()
+        .is_some_and(|hdr| header_matches_target(hdr, target_title))
+    {
+        return Err(
+            "fail-closed: DingTalk active chat header changed before delivery; message was not sent"
+                .to_owned(),
+        );
+    }
+
+    let composer_x = r.window_x + r.window_width * 0.60;
+    let composer_y = r.window_y + r.window_height * 0.87;
+    let _ = unsafe { emo_dt_post_click_to_pid(pid, composer_x, composer_y) };
+    std::thread::sleep(Duration::from_millis(100));
+
+    let _cb = ClipboardGuard::save_and_set(text)?;
+    let rc_v = unsafe { emo_dt_post_key_to_pid(pid, VK_ANSI_V, CG_FLAG_COMMAND) };
+    if rc_v != 0 {
+        return Err(format!(
+            "failed to paste into DingTalk composer (rc={rc_v})"
+        ));
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    let rc_ret = unsafe { emo_dt_post_key_to_pid(pid, VK_RETURN, 0) };
+    if rc_ret != 0 {
+        return Err(format!("failed to submit DingTalk message (rc={rc_ret})"));
+    }
+    std::thread::sleep(Duration::from_millis(140));
+    drop(_cb);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -586,14 +799,25 @@ pub fn parse_dingtalk_snapshot(snapshot: &DesktopSnapshot) -> ParsedDingTalkWind
         .iter()
         .filter(|b| {
             let t = b.text.trim();
-            t.contains("扫码登录") || t.contains("密码登录") || t.contains("验证码登录")
+            t.contains("扫码登录")
+                || t.contains("密码登录")
+                || t.contains("验证码登录")
+                || t.contains("快捷登录")
+                || t.contains("确认登录")
+                || t.contains("重新登录")
         })
         .count();
+    let has_qr_and_login = snapshot.boxes.iter().any(|b| b.text.contains("扫码"))
+        && snapshot.boxes.iter().any(|b| b.text.contains("登录"));
+    let is_portrait_login_window =
+        snapshot.width > 0 && snapshot.height > 0 && snapshot.width < snapshot.height;
     let has_list_col = snapshot
         .boxes
         .iter()
         .any(|b| b.x >= DEFAULT_NAV_MAX_X && b.x < 0.36 && b.y >= 0.20);
-    if login_hits >= 2 && !has_list_col {
+    if (login_hits >= 2 && !has_list_col)
+        || (is_portrait_login_window && (login_hits >= 1 || has_qr_and_login))
+    {
         return ParsedDingTalkWindow {
             login_screen_detected: true,
             ..ParsedDingTalkWindow::default()
@@ -1404,11 +1628,53 @@ impl DesktopAdapter {
         if targets.is_empty() || text.is_empty() {
             return Err("dingtalk desktop send requires targets and non-empty text".to_owned());
         }
+
+        let allowed = parse_allowed_targets_env();
+        let mut resolved_targets: Vec<(String, String)> = Vec::with_capacity(targets.len());
+        {
+            if !self.offline_mock && self.conversations.lock().await.is_empty() {
+                let _ = self.refresh_live_snapshot().await;
+            }
+            let convs = self.conversations.lock().await;
+            let contacts = self.contacts.lock().await;
+            for target in targets {
+                let title = convs
+                    .iter()
+                    .find(|c| c.conversation_id == *target)
+                    .map(|c| c.title.clone())
+                    .or_else(|| {
+                        contacts
+                            .iter()
+                            .find(|c| c.contact_id == *target)
+                            .map(|c| c.display_name.clone())
+                    })
+                    .unwrap_or_else(|| target.clone());
+                if !is_target_allowed(&allowed, target, &title) {
+                    return Err("target not allowed by EMO_DINGTALK_ALLOWED_TARGETS".to_owned());
+                }
+                resolved_targets.push((target.clone(), title));
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        if !self.offline_mock {
+            for (_, title) in &resolved_targets {
+                let title_owned = title.clone();
+                let text_owned = text.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    deliver_text_macos_blocking(&title_owned, &text_owned)
+                })
+                .await
+                .map_err(|e| format!("dingtalk desktop send worker failed: {e}"))??;
+            }
+            let _ = self.refresh_live_snapshot().await;
+        }
+
         let ts = now_unix_ms();
         let mut ids = Vec::with_capacity(targets.len());
         let mut seq = self.seq.lock().await;
         let mut msgs = self.messages.lock().await;
-        for target in targets {
+        for (target, _) in &resolved_targets {
             let id = *seq;
             *seq += 1;
             let msg_id = format!("dingtalk-desktop-{id}");
@@ -1718,5 +1984,19 @@ mod tests {
             convs.is_empty(),
             "desktop adapter must return 0 conversations instead of fake placeholder, got: {convs:?}"
         );
+    }
+
+    #[test]
+    fn header_matches_target_enforces_strict_match_with_self_suffix() {
+        assert!(header_matches_target("Alice", "Alice"));
+        assert!(header_matches_target("Alice", "Alice(我)"));
+        assert!(header_matches_target("Alice(我)", "Alice"));
+        assert!(!header_matches_target("Alice Group", "Alice"));
+        assert!(!header_matches_target("Bob", "Alice"));
+        assert!(!header_matches_target("", "Alice"));
+
+        let allow = vec!["Alice(我)".to_owned()];
+        assert!(is_target_allowed(&allow, "dt_conv_1", "Alice"));
+        assert!(!is_target_allowed(&allow, "dt_conv_2", "Bob"));
     }
 }

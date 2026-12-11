@@ -19,7 +19,7 @@ use crate::desktop::{
     DesktopAdapter, desktop_capture_unavailable_reason, detect_local_desktop, locate_slack_target,
 };
 use crate::gateway::{AppsNetConnector, HELLO_TIMEOUT, ReconnectBudget, SessionEvent};
-use crate::transport::{Destination, HttpTransport, parse_destinations, valid_ts};
+use crate::transport::{HttpTransport, parse_destinations, valid_ts};
 
 pub const PLUGIN_ID: &str = "slack";
 pub const CHANNEL_ID: &str = "slack";
@@ -1170,33 +1170,39 @@ async fn handle_slack_auth(
     }
 }
 
+fn parse_desktop_targets(raw: &str) -> Result<Vec<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Slack desktop destination must not be empty".to_owned());
+    }
+    let items: Vec<String> = if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<String>>(trimmed)
+            .map_err(|_| "invalid JSON array in Slack destination".to_owned())?
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else if trimmed.contains(',') || trimmed.contains(';') {
+        trimmed
+            .split([',', ';'])
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        vec![trimmed.to_owned()]
+    };
+    if items.is_empty() {
+        return Err("Slack desktop destination must not be empty".to_owned());
+    }
+    Ok(items)
+}
+
 async fn handle_send(
     state: &SharedState,
     conversation_id: &str,
     text: &str,
     reply_to: Option<&str>,
 ) -> Result<(String, i64), String> {
-    let destinations = parse_destinations(conversation_id)?;
-    let thread_ts = if destinations.len() == 1 {
-        match reply_to {
-            Some(reference) => {
-                let resolved = state
-                    .replies
-                    .lock()
-                    .await
-                    .get(reference, conversation_id)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| reference.to_owned());
-                if !valid_ts(&resolved) {
-                    return Err("Slack reply_to must be a known event ID or timestamp".to_owned());
-                }
-                Some(resolved)
-            }
-            None => None,
-        }
-    } else {
-        None
-    };
     let backend = state
         .backend
         .lock()
@@ -1205,14 +1211,37 @@ async fn handle_send(
         .ok_or_else(|| "Slack plugin is not connected".to_owned())?;
     match backend {
         ActiveBackend::Api(api) => {
+            let destinations = parse_destinations(conversation_id)?;
+            let thread_ts = if destinations.len() == 1 {
+                match reply_to {
+                    Some(reference) => {
+                        let resolved = state
+                            .replies
+                            .lock()
+                            .await
+                            .get(reference, conversation_id)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| reference.to_owned());
+                        if !valid_ts(&resolved) {
+                            return Err(
+                                "Slack reply_to must be a known event ID or timestamp".to_owned()
+                            );
+                        }
+                        Some(resolved)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
             let ts = api
                 .send_text_multi(&destinations, text, thread_ts.as_deref())
                 .await?;
             Ok((ts, now_unix_ms()))
         }
         ActiveBackend::Desktop(desk) => {
-            let ids: Vec<String> = destinations.iter().map(Destination::canonical_id).collect();
-            desk.send_text(&ids, text, thread_ts.as_deref()).await
+            let ids = parse_desktop_targets(conversation_id)?;
+            desk.send_text(&ids, text, reply_to).await
         }
     }
 }

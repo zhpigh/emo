@@ -631,7 +631,13 @@ where
                             offline_mock,
                             detected.accounts,
                         ));
-                        *state.local_mail.lock().await = Some(adapter);
+                        *state.local_mail.lock().await = Some(Arc::clone(&adapter));
+                        if !offline_mock {
+                            let warm_adapter = Arc::clone(&adapter);
+                            tokio::spawn(async move {
+                                let _ = warm_adapter.list_conversations(Some(20)).await;
+                            });
+                        }
                         state.connected.store(true, Ordering::SeqCst);
                         let detail = format!("connected ({})", kind.display_name());
                         *state.detail.lock().await = detail.clone();

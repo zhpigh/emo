@@ -6,8 +6,10 @@
 //! or logs.
 
 use std::collections::HashMap;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -24,7 +26,7 @@ use zeroize::Zeroizing;
 use crate::discovery::is_valid_email_address;
 use crate::protocol::{CHANNEL_ID, hash_sender, hash_value, now_unix_ms};
 
-const CMD_TIMEOUT: Duration = Duration::from_secs(4);
+const CMD_TIMEOUT: Duration = Duration::from_secs(8);
 const READ_TIMEOUT: Duration = Duration::from_secs(12);
 const CACHE_TTL_MS: i64 = 30_000;
 const FIELD_SEP: char = '\x1f';
@@ -520,9 +522,77 @@ async fn probe_apple_mail_accounts() -> Option<Vec<String>> {
     serde_json::from_slice::<Vec<String>>(&out.stdout).ok()
 }
 
+/// Build a deduplicated `PATH` ensuring standard macOS/Unix user and Homebrew
+/// binary directories (`/opt/homebrew/bin`, `/usr/local/bin`, `$HOME/.local/bin`,
+/// `$HOME/.emo/bin`) are present alongside existing `PATH` entries.
+pub fn augmented_path() -> OsString {
+    let existing = std::env::var_os("PATH");
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    augmented_path_from(existing.as_deref(), home.as_deref())
+}
+
+pub fn augmented_path_from(existing_path: Option<&OsStr>, home_dir: Option<&Path>) -> OsString {
+    #[cfg(unix)]
+    {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut push_unique = |dir: PathBuf| {
+            if !dir.as_os_str().is_empty() && seen.insert(dir.clone()) {
+                dirs.push(dir);
+            }
+        };
+
+        let mut had_existing = false;
+        if let Some(raw) = existing_path {
+            for dir in std::env::split_paths(raw) {
+                if !dir.as_os_str().is_empty() {
+                    had_existing = true;
+                    push_unique(dir);
+                }
+            }
+        }
+
+        push_unique(PathBuf::from("/opt/homebrew/bin"));
+        push_unique(PathBuf::from("/usr/local/bin"));
+        if let Some(home) = home_dir {
+            push_unique(home.join(".local").join("bin"));
+            push_unique(home.join(".emo").join("bin"));
+        }
+        if !had_existing {
+            for sys_dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+                push_unique(PathBuf::from(sys_dir));
+            }
+        }
+
+        std::env::join_paths(dirs).unwrap_or_else(|_| existing_path.unwrap_or_default().to_owned())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = home_dir;
+        existing_path.unwrap_or_default().to_owned()
+    }
+}
+
+fn resolve_lark_cli(path_env: &OsStr) -> PathBuf {
+    for dir in std::env::split_paths(path_env) {
+        let candidate = dir.join("lark-cli");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("lark-cli")
+}
+
 async fn probe_lark_cli_mail() -> bool {
-    let fut = Command::new("lark-cli")
-        .args(["mail", "+triage", "--as", "user", "--limit", "1", "--json"])
+    let path_env = augmented_path();
+    let bin = resolve_lark_cli(&path_env);
+    let fut = Command::new(&bin)
+        .args([
+            "mail", "+triage", "--as", "user", "--max", "1", "--format", "json",
+        ])
+        .env("PATH", &path_env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1075,10 +1145,13 @@ pub fn parse_apple_mail_body_record(
 }
 
 async fn run_lark_mail_cli(args: &[&str]) -> Result<Value, String> {
+    let path_env = augmented_path();
+    let bin = resolve_lark_cli(&path_env);
     let out = tokio::time::timeout(
         READ_TIMEOUT,
-        Command::new("lark-cli")
+        Command::new(&bin)
             .args(args)
+            .env("PATH", &path_env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1270,7 +1343,7 @@ impl LocalMailAdapter {
             LocalMailKind::LarkCliMail => {
                 let lim = limit.clamp(1, 50).to_string();
                 if let Ok(val) = run_lark_mail_cli(&[
-                    "mail", "+triage", "--as", "user", "--limit", &lim, "--json",
+                    "mail", "+triage", "--as", "user", "--max", &lim, "--format", "json",
                 ])
                 .await
                 {
@@ -1844,5 +1917,27 @@ mod tests {
             Some("carol@lark.example")
         );
         assert!(!headers[0].is_read);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn augmented_path_preserves_existing_and_includes_homebrew() {
+        let home = Path::new("/Users/tester");
+        let existing = OsStr::new("/usr/bin:/bin:/opt/homebrew/bin");
+        let augmented = augmented_path_from(Some(existing), Some(home));
+        let dirs: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
+
+        assert_eq!(dirs[0], PathBuf::from("/usr/bin"));
+        assert_eq!(dirs[1], PathBuf::from("/bin"));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(dirs.contains(&PathBuf::from("/Users/tester/.local/bin")));
+        assert!(dirs.contains(&PathBuf::from("/Users/tester/.emo/bin")));
+        assert_eq!(
+            dirs.iter()
+                .filter(|d| *d == Path::new("/opt/homebrew/bin"))
+                .count(),
+            1
+        );
     }
 }

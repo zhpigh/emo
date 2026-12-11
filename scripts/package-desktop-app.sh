@@ -357,6 +357,23 @@ cat > "${STAGING_APP}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+sign_app_bundle() {
+  local app_dir="$1"
+  command -v codesign >/dev/null 2>&1 || die "codesign is required to sign emo.app"
+  if [ -f "${app_dir}/Contents/MacOS/emo" ]; then
+    codesign --force --sign - --identifier io.emo.desktop "${app_dir}/Contents/MacOS/emo"
+  fi
+  codesign --force --sign - --identifier io.emo.desktop "${app_dir}/Contents/MacOS/emo-desktop"
+  codesign --force --deep --sign - --identifier io.emo.desktop "${app_dir}"
+  codesign --verify --deep --strict "${app_dir}"
+  local cs_info=""
+  cs_info="$(codesign -dv "${app_dir}" 2>&1)" || die "codesign -dv failed for ${app_dir}"
+  printf '%s\n' "${cs_info}" | grep -q '^Identifier=io\.emo\.desktop$' \
+    || die "expected codesign Identifier=io.emo.desktop for ${app_dir}"
+}
+
+sign_app_bundle "${STAGING_APP}"
+
 rm -rf "${FINAL_APP}"
 mv "${STAGING_APP}" "${FINAL_APP}"
 
@@ -372,6 +389,7 @@ if [ -f "${FINAL_APP}/Contents/MacOS/emo" ]; then
 fi
 printf '    AppIcon.icns: %s bytes\n' "${ICON_BYTES}"
 printf '    Bundle disk:  %s KiB\n' "${BUNDLE_KB}"
+printf '    Codesign ID:  io.emo.desktop (verified)\n'
 
 stop_pid_gracefully() {
   local pid="$1"
@@ -435,7 +453,11 @@ if [ "${DO_INSTALL}" -eq 1 ]; then
   INSTALL_BACKUP="${INSTALL_DIR}/.${APP_NAME}.old.$$"
   LEGACY_BACKUP="${INSTALL_DIR}/.Emo.app.old.$$"
   rm -rf "${INSTALL_STAGE}" "${INSTALL_BACKUP}" "${LEGACY_BACKUP}"
-  cp -R "${FINAL_APP}" "${INSTALL_STAGE}"
+  if command -v ditto >/dev/null 2>&1; then
+    ditto "${FINAL_APP}" "${INSTALL_STAGE}"
+  else
+    cp -pR "${FINAL_APP}" "${INSTALL_STAGE}"
+  fi
   if [ -e "${INSTALL_TARGET}" ]; then
     mv "${INSTALL_TARGET}" "${INSTALL_BACKUP}"
   fi
@@ -444,5 +466,8 @@ if [ "${DO_INSTALL}" -eq 1 ]; then
   fi
   mv "${INSTALL_STAGE}" "${INSTALL_TARGET}"
   rm -rf "${INSTALL_BACKUP}" "${LEGACY_BACKUP}"
-  printf '==> Installed atomically to %s\n' "${INSTALL_TARGET}"
+  codesign --verify --deep --strict "${INSTALL_TARGET}"
+  codesign -dv "${INSTALL_TARGET}" 2>&1 | grep -q '^Identifier=io\.emo\.desktop$' \
+    || die "installed bundle failed codesign Identifier=io.emo.desktop check"
+  printf '==> Installed atomically to %s (Identifier=io.emo.desktop)\n' "${INSTALL_TARGET}"
 fi
