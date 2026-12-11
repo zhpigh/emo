@@ -1071,21 +1071,101 @@ pub fn contact_id_for_name(name: &str) -> String {
 }
 
 fn clean_slack_label(raw: &str) -> String {
+    const TRIM_ICONS: &[char] = &[
+        '#', '＃', '♯', '🔒', '🔐', '+', '＋', '•', '·', '▸', '▾', '▶', '▼', '>', '★', '☆', '○',
+        '●', '◦', '🔇', '🔕', '📌', '🔔', '💬', '🟢', '⚪', ' ',
+    ];
     let trimmed = raw
         .trim()
-        .trim_start_matches([
-            '#', '＃', '♯', '🔒', '🔐', '+', '＋', '•', '·', '▸', '▾', '▶', '▼', '>', '★', '☆',
-            '○', '●', '◦', ' ',
-        ])
+        .trim_start_matches(TRIM_ICONS)
+        .trim_end_matches(['🔇', '🔕', '📌', '🔔', '💬', '•', '·', '🟢', '⚪', ' '])
         .trim();
-    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
     // Strip standalone Vision-misread lock-icon glyph (e.g. "凸 测试频道" -> "测试频道").
     if let Some(rest) = collapsed.strip_prefix("凸 ")
         && !rest.trim().is_empty()
     {
-        return rest.trim().to_owned();
+        collapsed = rest.trim().to_owned();
     }
-    collapsed
+    strip_slack_bracket_badges(&collapsed)
+}
+
+fn strip_slack_bracket_badges(raw: &str) -> String {
+    let mut s = raw.trim().to_owned();
+    loop {
+        let before = s.clone();
+        if s.starts_with('[')
+            && let Some(end) = s.find(']')
+            && is_slack_badge_tag(&s[1..end])
+        {
+            let rest = s[end + 1..].trim();
+            if !rest.is_empty() {
+                s = rest.to_owned();
+            }
+        }
+        if s.ends_with(']')
+            && let Some(start) = s.rfind('[')
+            && is_slack_badge_tag(&s[start + 1..s.len() - 1])
+        {
+            let head = s[..start].trim();
+            if !head.is_empty() {
+                s = head.to_owned();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
+fn is_slack_badge_tag(tag: &str) -> bool {
+    let t = tag.trim();
+    let lower = t.to_ascii_lowercase();
+    matches!(
+        t,
+        "草稿" | "有人@我" | "@我" | "图片" | "语音" | "视频" | "文件" | "置顶" | "免打扰" | "未读"
+    ) || matches!(
+        lower.as_str(),
+        "draft" | "mentioned" | "image" | "file" | "muted" | "unread" | "pinned"
+    )
+}
+
+fn strip_slack_trailing_unread_badge(raw: &str) -> String {
+    let s = raw.trim();
+    // Strip trailing "(3)" / "（3）" unread badge or " 3" / " 99+" OCR-merged badge pill
+    for (open, close) in [('(', ')'), ('（', '）')] {
+        if let Some(without_close) = s.strip_suffix(close)
+            && let Some(pos) = without_close.rfind(open)
+        {
+            let inside = without_close[pos + open.len_utf8()..].trim();
+            let num = inside.trim_end_matches('+');
+            if !num.is_empty()
+                && num.len() <= 3
+                && num.chars().all(|c| c.is_ascii_digit())
+                && num.parse::<u32>().is_ok_and(|n| n > 0)
+            {
+                let prefix = without_close[..pos].trim();
+                if !prefix.is_empty() {
+                    return prefix.to_owned();
+                }
+            }
+        }
+    }
+    if let Some((head, tail)) = s.rsplit_once(' ') {
+        let h = head.trim();
+        let t = tail.trim();
+        let num = t.trim_end_matches('+');
+        if !h.is_empty()
+            && !num.is_empty()
+            && num.len() <= 3
+            && num.chars().all(|c| c.is_ascii_digit())
+            && num.parse::<u32>().is_ok_and(|n| n > 0)
+        {
+            return h.to_owned();
+        }
+    }
+    s.to_owned()
 }
 
 fn strip_leading_icon_token(raw: &str) -> String {
@@ -1157,26 +1237,53 @@ fn clean_slack_display_name_with_meta(raw: &str) -> (String, bool) {
         }
     }
     s = strip_slack_self_suffix(&s);
+    s = strip_slack_trailing_unread_badge(&s);
     if let Some((head, tail)) = s.rsplit_once(' ') {
         let h = head.trim();
         let t = tail.trim();
-        if !h.is_empty() && looks_like_slack_time(t) {
-            return (strip_slack_self_suffix(h), had_avatar_bleed);
-        }
         if let Some((h2, mid)) = h.rsplit_once(' ') {
             let combined = format!("{} {}", mid.trim(), t);
             if !h2.trim().is_empty() && looks_like_slack_time(&combined) {
-                return (strip_slack_self_suffix(h2.trim()), had_avatar_bleed);
+                return (
+                    strip_slack_trailing_unread_badge(&strip_slack_self_suffix(h2.trim())),
+                    had_avatar_bleed,
+                );
             }
         }
+        if !h.is_empty() && looks_like_slack_time(t) {
+            return (
+                strip_slack_trailing_unread_badge(&strip_slack_self_suffix(h)),
+                had_avatar_bleed,
+            );
+        }
     }
-    (s, had_avatar_bleed)
+    (clean_slack_label(&s), had_avatar_bleed)
 }
 
 fn looks_like_slack_time(raw: &str) -> bool {
     let s = raw.trim();
-    if s.is_empty() || s.len() > 14 {
+    if s.is_empty() || s.len() > 16 {
         return false;
+    }
+    if matches!(
+        s,
+        "今天"
+            | "昨天"
+            | "前天"
+            | "刚刚"
+            | "Today"
+            | "Yesterday"
+            | "Monday"
+            | "Tuesday"
+            | "Wednesday"
+            | "Thursday"
+            | "Friday"
+            | "Saturday"
+            | "Sunday"
+    ) || s.starts_with("星期")
+        || (s.starts_with("周") && s.chars().count() == 2)
+    {
+        return true;
     }
     if s.contains(':') {
         let digits = s.chars().filter(char::is_ascii_digit).count();
@@ -1364,10 +1471,17 @@ pub fn parse_slack_snapshot(snapshot: &DesktopSnapshot) -> ParsedSlackWindow {
         .boxes
         .iter()
         .filter(|b| {
-            let l = b.text.trim().to_ascii_lowercase();
+            let t = b.text.trim();
+            let l = t.to_ascii_lowercase();
             l.contains("sign in to")
                 || l.contains("create a new workspace")
                 || l.contains("sign in with")
+                || l.contains("log in to slack")
+                || t.contains("登录到")
+                || t.contains("登录 Slack")
+                || t.contains("扫码登录")
+                || t.contains("创建新工作区")
+                || t.contains("使用浏览器登录")
         })
         .count();
     let has_sidebar = snapshot
@@ -2254,6 +2368,30 @@ pub async fn locate_slack_target(
     }
 }
 
+/// Evaluate desktop readiness without touching window focus, returning an actionable
+/// reason when Slack is locked, stopped, at the login screen, lacks Screen Recording
+/// permission, or is minimized/hidden/on another Space.
+pub fn readiness_unavailable_reason(r: &DesktopReadiness) -> Option<String> {
+    if r.screen_locked {
+        return Some("macOS 屏幕已锁定，请解锁后读取 Slack 桌面会话".to_owned());
+    }
+    if !r.app_running {
+        return Some("Slack 桌面版未运行，请启动并登录 Slack".to_owned());
+    }
+    if r.login_required {
+        return Some("Slack 桌面版处于登录界面，请先完成登录".to_owned());
+    }
+    if !r.screen_recording_granted {
+        return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
+    }
+    if r.main_window_id.is_none() || r.window_count == 0 {
+        return Some(
+            "Slack 主窗口已最小化、隐藏或在其它桌面空间，请打开主窗口（不自动抢占焦点）".to_owned(),
+        );
+    }
+    None
+}
+
 /// Check whether macOS desktop capture can currently read Slack windows.
 /// Returns `Some(actionable_detail)` when Screen Recording permission is missing
 /// or no Slack main window is open; returns `None` when ready (or in offline mock / non-macOS).
@@ -2264,13 +2402,7 @@ pub fn desktop_capture_unavailable_reason(offline_mock: bool) -> Option<String> 
     #[cfg(target_os = "macos")]
     {
         let r = inspect_desktop_readiness();
-        if r.screen_locked {
-            return Some("macOS 屏幕已锁定，请解锁后读取 Slack 桌面会话".to_owned());
-        }
-        if !r.screen_recording_granted || r.main_window_id.is_none() || r.window_count == 0 {
-            return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
-        }
-        None
+        readiness_unavailable_reason(&r)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -2324,15 +2456,11 @@ impl DesktopAdapter {
             let readiness = tokio::task::spawn_blocking(inspect_desktop_readiness)
                 .await
                 .ok()?;
-            if readiness.screen_locked {
-                return Some("macOS 屏幕已锁定，请解锁后读取 Slack 桌面会话".to_owned());
-            }
-            if !readiness.screen_recording_granted
-                || readiness.main_window_id.is_none()
-                || readiness.window_count == 0
-            {
-                self.conversations.lock().await.clear();
-                return Some(DESKTOP_CAPTURE_UNAVAILABLE_DETAIL.to_owned());
+            if let Some(reason) = readiness_unavailable_reason(&readiness) {
+                if !readiness.screen_locked {
+                    self.conversations.lock().await.clear();
+                }
+                return Some(reason);
             }
             let snap = tokio::task::spawn_blocking(capture_macos_snapshot)
                 .await
@@ -3344,5 +3472,53 @@ mod tests {
             snap.capture_ms,
             snap.ocr_ms,
         );
+    }
+
+    #[test]
+    fn cleans_slack_badges_mute_icons_timestamps_and_readiness_guards() {
+        assert_eq!(
+            clean_slack_display_name_with_meta("# [草稿] engineering 3 🔇").0,
+            "engineering"
+        );
+        assert_eq!(
+            clean_slack_display_name_with_meta("🔒 [有人@我] alerts 99+ 昨天").0,
+            "alerts"
+        );
+        assert_eq!(
+            clean_slack_display_name_with_meta("Alice (you) 14:20").0,
+            "Alice"
+        );
+        assert_eq!(
+            clean_slack_display_name_with_meta("[图片] Bob (4) 🔕").0,
+            "Bob"
+        );
+
+        let hidden = DesktopReadiness {
+            app_running: true,
+            screen_recording_granted: true,
+            main_window_id: None,
+            window_count: 0,
+            ..DesktopReadiness::default()
+        };
+        let hidden_reason = readiness_unavailable_reason(&hidden).expect("hidden window hint");
+        assert!(hidden_reason.contains("最小化") || hidden_reason.contains("焦点"));
+
+        let login_snap = DesktopSnapshot {
+            width: 800,
+            height: 600,
+            boxes: vec![OcrBox {
+                text: "使用浏览器登录".into(),
+                x: 0.35,
+                y: 0.45,
+                w: 0.25,
+                h: 0.04,
+                confidence: 0.99,
+                avatar: None,
+            }],
+            ..DesktopSnapshot::default()
+        };
+        let parsed = parse_slack_snapshot(&login_snap);
+        assert!(parsed.login_screen_detected);
+        assert!(parsed.conversations.is_empty());
     }
 }

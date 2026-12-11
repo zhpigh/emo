@@ -8,6 +8,7 @@
 
 pub mod avatar;
 pub mod config;
+pub mod content;
 pub mod frame;
 pub mod local;
 pub mod reconnect;

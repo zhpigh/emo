@@ -20,12 +20,12 @@ use emo_proto::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::avatar::{AvatarCache, extract_avatar_url};
 use crate::config::CHANNEL_ID;
+use crate::content::{normalize_feishu_content, resolve_feishu_sender_label};
 use crate::transport::now_unix_ms;
 
 const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -1077,12 +1077,6 @@ async fn run_lark_cli(args: &[&str]) -> Result<Value, String> {
     Ok(val)
 }
 
-fn hash_sender(raw: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(raw.as_bytes());
-    format!("sha256:{}", hex::encode(h.finalize()))
-}
-
 /// Convert civil date/time components to Unix ms (Howard Hinnant algorithm).
 fn ymd_hm_to_unix_ms(year: i64, month: u32, day: u32, hour: i64, minute: i64, second: i64) -> i64 {
     if !(1970..=3000).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
@@ -1155,22 +1149,11 @@ pub fn extract_lark_message_text(item: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    if raw.is_empty() {
-        return String::new();
-    }
-    if raw.starts_with('{')
-        && let Ok(parsed) = serde_json::from_str::<Value>(raw)
-    {
-        if let Some(txt) = parsed.get("text").and_then(Value::as_str) {
-            return txt.trim().to_owned();
-        }
-        if let Some(title) = parsed.get("title").and_then(Value::as_str)
-            && !title.trim().is_empty()
-        {
-            return title.trim().to_owned();
-        }
-    }
-    raw.to_owned()
+    let msg_type = item
+        .get("msg_type")
+        .or_else(|| item.get("message_type"))
+        .and_then(Value::as_str);
+    normalize_feishu_content(raw, msg_type)
 }
 
 const MAX_USER_PROFILE_CACHE: usize = 500;
@@ -1365,6 +1348,18 @@ pub fn parse_lark_contact_list(
 
 /// Parse `lark-cli im +chat-messages-list` JSON into chronological `MessageView` items.
 pub fn parse_lark_messages(val: &Value, conversation_id: &str, max: usize) -> Vec<MessageView> {
+    parse_lark_messages_with_profiles(val, conversation_id, max, &HashMap::new(), None)
+}
+
+/// Parse `lark-cli im +chat-messages-list` JSON with resolved user display names
+/// and the local user's `open_id` so sender labels never leak raw `sha256:...` hashes.
+pub fn parse_lark_messages_with_profiles(
+    val: &Value,
+    conversation_id: &str,
+    max: usize,
+    known_names: &HashMap<String, String>,
+    self_open_id: Option<&str>,
+) -> Vec<MessageView> {
     let items = val
         .pointer("/data/messages")
         .or_else(|| val.pointer("/data/items"))
@@ -1391,12 +1386,8 @@ pub fn parse_lark_messages(val: &Value, conversation_id: &str, max: usize) -> Ve
         if text.is_empty() {
             continue;
         }
-        let sender = item
-            .pointer("/sender/id")
-            .or_else(|| item.pointer("/sender/open_id"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("unknown");
+        let sender_label =
+            resolve_feishu_sender_label(item.get("sender"), known_names, self_open_id);
         let chat_id = item
             .get("chat_id")
             .and_then(Value::as_str)
@@ -1415,7 +1406,7 @@ pub fn parse_lark_messages(val: &Value, conversation_id: &str, max: usize) -> Ve
             conversation_id: chat_id.to_owned(),
             message_id: msg_id.to_owned(),
             timestamp_ms: ts_ms,
-            sender_hash: hash_sender(sender),
+            sender_hash: sender_label,
             kind: MessageKind::Text,
             size: text.len(),
             reply_to,
@@ -1468,6 +1459,7 @@ pub struct LocalFeishuAdapter {
     contacts: Mutex<Vec<PluginContact>>,
     p2p_names: Mutex<HashMap<String, String>>,
     user_profiles: Mutex<HashMap<String, CachedUserProfile>>,
+    self_open_id: Mutex<Option<String>>,
     self_profile_loaded: Mutex<bool>,
     avatar_cache: AvatarCache,
     messages: Mutex<HashMap<String, Vec<MessageView>>>,
@@ -1484,6 +1476,7 @@ impl LocalFeishuAdapter {
             contacts: Mutex::new(Vec::new()),
             p2p_names: Mutex::new(HashMap::new()),
             user_profiles: Mutex::new(HashMap::new()),
+            self_open_id: Mutex::new(None),
             self_profile_loaded: Mutex::new(false),
             avatar_cache: AvatarCache::new(offline_mock),
             messages: Mutex::new(HashMap::new()),
@@ -1553,6 +1546,7 @@ impl LocalFeishuAdapter {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
                 let avatar_url = extract_avatar_url(data);
+                *self.self_open_id.lock().await = Some(open_id.to_owned());
                 self.upsert_user_profile(open_id, name, avatar_url).await;
             }
         }
@@ -1900,7 +1894,41 @@ impl LocalFeishuAdapter {
             };
 
             if let Ok(val) = cli_res {
-                let views = parse_lark_messages(&val, conversation_id, max);
+                self.ensure_self_profile().await;
+                let sender_ids: Vec<String> = val
+                    .pointer("/data/messages")
+                    .or_else(|| val.pointer("/data/items"))
+                    .or_else(|| val.get("messages"))
+                    .or_else(|| val.get("items"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .take(max)
+                    .filter_map(|item| {
+                        item.pointer("/sender/id")
+                            .or_else(|| item.pointer("/sender/open_id"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| s.starts_with("ou_"))
+                            .map(str::to_owned)
+                    })
+                    .collect();
+                self.resolve_missing_user_profiles(&sender_ids).await;
+                let known_names: HashMap<String, String> = self
+                    .user_profiles
+                    .lock()
+                    .await
+                    .iter()
+                    .filter_map(|(id, prof)| prof.name.as_ref().map(|n| (id.clone(), n.clone())))
+                    .collect();
+                let self_id = self.self_open_id.lock().await.clone();
+                let views = parse_lark_messages_with_profiles(
+                    &val,
+                    conversation_id,
+                    max,
+                    &known_names,
+                    self_id.as_deref(),
+                );
                 return Ok(views);
             }
         }
@@ -2024,7 +2052,7 @@ impl LocalFeishuAdapter {
                 conversation_id: target.clone(),
                 message_id: msg_id.clone(),
                 timestamp_ms: ts,
-                sender_hash: hash_sender("self:local"),
+                sender_hash: "self".to_owned(),
                 kind: MessageKind::Text,
                 size: text.len(),
                 reply_to: reply_to.map(str::to_owned),

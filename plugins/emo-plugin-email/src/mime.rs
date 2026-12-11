@@ -82,7 +82,7 @@ pub fn parse_raw_email(raw: &[u8], fallback_id: &str) -> Option<ParsedEmail> {
         .unwrap_or("7bit");
 
     let text = extract_plain_text(content_type, transfer_encoding, body_bytes)?;
-    let trimmed = text.trim().to_owned();
+    let trimmed = clean_email_body(&text);
     if trimmed.is_empty() || trimmed.len() > MAX_BODY_BYTES {
         return None;
     }
@@ -158,9 +158,11 @@ fn try_decode_encoded_word(s: &str) -> Option<(String, usize)> {
         _ => return None,
     };
 
-    let decoded = if charset.eq_ignore_ascii_case("iso-8859-1")
-        || charset.eq_ignore_ascii_case("latin1")
-        || charset.eq_ignore_ascii_case("latin-1")
+    let base_charset = charset.split('*').next().unwrap_or(charset);
+    let decoded = if base_charset.eq_ignore_ascii_case("iso-8859-1")
+        || base_charset.eq_ignore_ascii_case("latin1")
+        || base_charset.eq_ignore_ascii_case("latin-1")
+        || base_charset.eq_ignore_ascii_case("windows-1252")
     {
         bytes.into_iter().map(char::from).collect()
     } else {
@@ -196,11 +198,12 @@ fn decode_rfc2047_q(input: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Normalize an email display name: decode RFC 2047, unescape quoted-pair escapes (`\"`, `\\`),
-/// strip matching outer quotes (`"..."` / `'...'`), and collapse whitespace so names match Apple Mail.app.
+/// Normalize an email display name: decode RFC 2047, strip invisible/preheader chars,
+/// unescape quoted-pair escapes (`\"`, `\\`), strip matching outer quotes (`"..."` / `'...'`),
+/// decode HTML entities, and collapse whitespace so names match Apple Mail.app cleanly.
 pub fn clean_display_name(raw: &str) -> String {
-    let decoded = decode_rfc2047_header(raw);
-    let mut s = decoded.trim().to_owned();
+    let decoded = decode_html_entities(&decode_rfc2047_header(raw));
+    let mut s = strip_invisible_email_chars(&decoded).trim().to_owned();
     loop {
         let prev_len = s.len();
         if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
@@ -234,7 +237,12 @@ pub fn clean_display_name(raw: &str) -> String {
 /// Parse an RFC 5322 `From:` / Mail.app `sender` header into `(clean_display_name, Option<lowercase_email>)`.
 /// Handles RFC 2047 encoded words, quoted display names, `"Name <addr>"`, `"addr (Name)"`, and bare addresses.
 pub fn parse_sender_display_and_email(raw: &str) -> (String, Option<String>) {
-    let trimmed = raw.trim();
+    let decoded_full = if raw.contains("=?") && !raw.contains('<') {
+        decode_rfc2047_header(raw)
+    } else {
+        raw.to_owned()
+    };
+    let trimmed = decoded_full.trim();
     if trimmed.is_empty() {
         return ("Unknown".to_owned(), None);
     }
@@ -387,6 +395,7 @@ fn extract_plain_text(content_type: &str, transfer_encoding: &str, body: &[u8]) 
         let boundary = extract_param(content_type, "boundary")?;
         let delimiter = format!("--{boundary}");
         let body_str = String::from_utf8_lossy(body);
+        let mut html_fallback: Option<String> = None;
         for part in body_str.split(&delimiter).skip(1) {
             if part.starts_with("--") {
                 break;
@@ -405,20 +414,398 @@ fn extract_plain_text(content_type: &str, transfer_encoding: &str, body: &[u8]) 
                 let pct_lower = pct.to_ascii_lowercase();
                 if (pct_lower.starts_with("text/plain") || pct_lower.starts_with("multipart/"))
                     && let Some(found) = extract_plain_text(pct, pte, pb)
+                    && !clean_email_body(&found).is_empty()
                 {
                     return Some(found);
+                } else if pct_lower.starts_with("text/html")
+                    && html_fallback.is_none()
+                    && let Some(found) = extract_plain_text(pct, pte, pb)
+                    && !clean_email_body(&found).is_empty()
+                {
+                    html_fallback = Some(found);
                 }
             }
         }
-        return None;
+        return html_fallback;
     }
 
-    if !ct_lower.starts_with("text/plain") {
+    if !ct_lower.starts_with("text/plain") && !ct_lower.starts_with("text/html") {
         return None;
     }
 
     let decoded = decode_transfer_encoding(transfer_encoding, body)?;
-    Some(String::from_utf8_lossy(&decoded).into_owned())
+    let raw_text = String::from_utf8_lossy(&decoded).into_owned();
+    if ct_lower.starts_with("text/html") {
+        Some(clean_email_body(&raw_text))
+    } else {
+        Some(raw_text)
+    }
+}
+
+/// Strip noisy HTML tags, `<style>`/`<script>`/`<head>` blocks, hidden preheader
+/// elements, Apple Mail object-replacement chars (`\u{fffc}`), invisible filler
+/// Unicode, and excessive blank lines so email bodies read cleanly in chat bubbles
+/// (strictly in-memory, zero disk I/O).
+pub fn clean_email_body(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let text = if looks_like_html(raw) {
+        strip_html_to_text(raw)
+    } else {
+        decode_html_entities(raw)
+    };
+    let without_invisibles = strip_invisible_email_chars(&text);
+    collapse_email_whitespace(&without_invisibles)
+}
+
+fn looks_like_html(s: &str) -> bool {
+    if !s.contains('<') || !s.contains('>') {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    [
+        "<html",
+        "<body",
+        "<head",
+        "<style",
+        "<script",
+        "<div",
+        "<p>",
+        "<p ",
+        "</p>",
+        "<br",
+        "<table",
+        "<tr",
+        "<td",
+        "<span",
+        "<a ",
+        "<!doctype",
+        "<!--",
+        "<img",
+        "<meta",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn strip_html_to_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().min(MAX_BODY_BYTES));
+    let bytes = input.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rest = &input[i..];
+
+            // 1. HTML / MSO comments `<!-- ... -->`
+            if rest.starts_with("<!--") {
+                if let Some(end) = rest.find("-->") {
+                    i += end + 3;
+                    continue;
+                }
+                break;
+            }
+
+            // 2. Skip `<!DOCTYPE ...>` declarations
+            if rest.len() >= 2
+                && bytes[i + 1] == b'!'
+                && let Some(gt) = rest.find('>')
+            {
+                i += gt + 1;
+                continue;
+            }
+
+            // 3. Parse standard HTML tag
+            if let Some((tag_name, attrs, is_closing, consumed)) = parse_html_tag(rest) {
+                if !is_closing {
+                    // Drop entire `<style>`, `<script>`, `<head>`, `<title>`, `<noscript>` blocks.
+                    if matches!(
+                        tag_name.as_str(),
+                        "style" | "script" | "head" | "title" | "noscript" | "svg"
+                    ) {
+                        let after = &input[i + consumed..];
+                        if let Some(close_end) = find_closing_tag_end(after, &tag_name) {
+                            i += consumed + close_end;
+                            continue;
+                        }
+                        i += consumed;
+                        continue;
+                    }
+
+                    // Drop hidden preheader elements (`display:none`, `visibility:hidden`, `mso-hide:all`, `max-height:0`).
+                    if is_hidden_preheader_attrs(attrs)
+                        && matches!(tag_name.as_str(), "div" | "span" | "p" | "table" | "td")
+                    {
+                        let after = &input[i + consumed..];
+                        if let Some(close_end) = find_closing_tag_end(after, &tag_name)
+                            && close_end <= 4096
+                        {
+                            i += consumed + close_end;
+                            continue;
+                        }
+                    }
+
+                    match tag_name.as_str() {
+                        "br" | "hr" => out.push('\n'),
+                        "p" | "div" | "tr" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                        | "blockquote" | "table" | "section" | "article" | "header" | "footer" => {
+                            if !out.is_empty() && !out.ends_with('\n') {
+                                out.push('\n');
+                            }
+                        }
+                        "td" | "th" if !out.is_empty() && !out.ends_with(['\n', ' ']) => {
+                            out.push(' ');
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match tag_name.as_str() {
+                        "p" | "div" | "tr" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                        | "blockquote" | "table" | "section" | "article"
+                            if !out.ends_with('\n') =>
+                        {
+                            out.push('\n');
+                        }
+                        _ => {}
+                    }
+                }
+                i += consumed;
+                continue;
+            }
+        }
+
+        let rest = &input[i..];
+        let first_len = rest.chars().next().map_or(1, char::len_utf8);
+        let next_lt = rest[first_len..]
+            .find('<')
+            .map(|p| p + first_len)
+            .unwrap_or(rest.len());
+        out.push_str(&decode_html_entities(&rest[..next_lt]));
+        i += next_lt;
+    }
+
+    out
+}
+
+fn parse_html_tag(s: &str) -> Option<(String, &str, bool, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 3 || bytes[0] != b'<' {
+        return None;
+    }
+    let mut idx = 1;
+    let is_closing = if bytes[idx] == b'/' {
+        idx += 1;
+        true
+    } else {
+        false
+    };
+    if idx >= bytes.len() || !bytes[idx].is_ascii_alphabetic() {
+        return None;
+    }
+    let name_start = idx;
+    while idx < bytes.len()
+        && (bytes[idx].is_ascii_alphanumeric()
+            || bytes[idx] == b'-'
+            || bytes[idx] == b'_'
+            || bytes[idx] == b':')
+    {
+        idx += 1;
+    }
+    let name = s[name_start..idx].to_ascii_lowercase();
+    // Preserve `<https://...>` / `<mailto:...>` autolinks as readable text.
+    if name.starts_with("http:") || name.starts_with("https:") || name.starts_with("mailto:") {
+        return None;
+    }
+    if idx >= bytes.len() {
+        return None;
+    }
+    let delim = bytes[idx];
+    if !delim.is_ascii_whitespace() && delim != b'>' && delim != b'/' {
+        return None;
+    }
+    let attrs_start = idx;
+    let mut quote: Option<u8> = None;
+    let max_scan = bytes.len().min(4096);
+    while idx < max_scan {
+        let b = bytes[idx];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            let attrs = s[attrs_start..idx].trim().trim_end_matches('/').trim();
+            return Some((name, attrs, is_closing, idx + 1));
+        } else if b == b'<' {
+            return None;
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn find_closing_tag_end(s: &str, tag_name: &str) -> Option<usize> {
+    let needle = format!("</{tag_name}");
+    let lower = s.to_ascii_lowercase();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find(&needle) {
+        let pos = search_from + rel;
+        let after_name = pos + needle.len();
+        if let Some(gt_rel) = lower[after_name..].find('>') {
+            let between = &lower[after_name..after_name + gt_rel];
+            if between.bytes().all(|b| b.is_ascii_whitespace()) {
+                return Some(after_name + gt_rel + 1);
+            }
+        }
+        search_from = after_name;
+    }
+    None
+}
+
+fn is_hidden_preheader_attrs(attrs: &str) -> bool {
+    if attrs.is_empty() {
+        return false;
+    }
+    let compact: String = attrs
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    compact.contains("display:none")
+        || compact.contains("visibility:hidden")
+        || compact.contains("mso-hide:all")
+        || compact.contains("opacity:0;")
+        || compact.contains("opacity:0\"")
+        || compact.contains("max-height:0")
+}
+
+/// Decode common named and numeric HTML entities (`&nbsp;`, `&amp;`, `&lt;`, `&gt;`,
+/// `&quot;`, `&#39;`, `&apos;`, `&mdash;`, `&hellip;`, `&#NNN;`, `&#xHHH;`).
+pub fn decode_html_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&'
+            && let Some((decoded, consumed)) = try_decode_html_entity(&input[i..])
+        {
+            out.push_str(&decoded);
+            i += consumed;
+            continue;
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn try_decode_html_entity(s: &str) -> Option<(String, usize)> {
+    let rest = s.strip_prefix('&')?;
+    let semi = rest.find(';')?;
+    if semi == 0 || semi > 12 {
+        return None;
+    }
+    let entity = &rest[..semi];
+    let consumed = 1 + semi + 1;
+    let decoded = match entity {
+        "amp" => "&".to_owned(),
+        "lt" => "<".to_owned(),
+        "gt" => ">".to_owned(),
+        "quot" => "\"".to_owned(),
+        "apos" => "'".to_owned(),
+        "nbsp" => " ".to_owned(),
+        "copy" => "©".to_owned(),
+        "reg" => "®".to_owned(),
+        "trade" => "™".to_owned(),
+        "mdash" => "—".to_owned(),
+        "ndash" => "–".to_owned(),
+        "hellip" => "…".to_owned(),
+        "zwnj" | "zwj" | "shy" | "lrm" | "rlm" => String::new(),
+        _ if entity.starts_with('#') => {
+            let num = &entity[1..];
+            let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                num.parse::<u32>().ok()?
+            };
+            let ch = char::from_u32(code)?;
+            ch.to_string()
+        }
+        _ => return None,
+    };
+    Some((decoded, consumed))
+}
+
+pub(crate) fn strip_invisible_email_chars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            // Apple Mail inline-attachment placeholder & hidden HTML email preheader padding
+            '\u{fffc}' | '\u{00ad}' | '\u{034f}' | '\u{200b}' | '\u{200c}' | '\u{200d}'
+            | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{2800}' => {}
+            // Non-breaking & exotic Unicode spaces -> ASCII space
+            '\u{00a0}' | '\u{2002}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => {
+                out.push(' ');
+            }
+            // Unicode line/paragraph separators -> newline
+            '\u{2028}' | '\u{2029}' => out.push('\n'),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn collapse_email_whitespace(input: &str) -> String {
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<String> = Vec::new();
+    let mut blank_run = 0usize;
+
+    for raw_line in normalized.split('\n') {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            if !lines.is_empty() && blank_run == 0 {
+                lines.push(String::new());
+                blank_run += 1;
+            }
+            continue;
+        }
+        blank_run = 0;
+        // Collapse excessive horizontal whitespace runs inside a line (e.g. HTML table padding).
+        let mut clean_line = String::with_capacity(trimmed.len());
+        let mut space_run = 0usize;
+        for ch in trimmed.chars() {
+            if ch == ' ' || ch == '\t' {
+                space_run += 1;
+                if space_run == 1 {
+                    clean_line.push(' ');
+                }
+            } else {
+                space_run = 0;
+                clean_line.push(ch);
+            }
+        }
+        lines.push(clean_line);
+    }
+
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    let joined = lines.join("\n");
+    if joined.len() <= MAX_BODY_BYTES {
+        joined
+    } else {
+        let mut end = MAX_BODY_BYTES;
+        while end > 0 && !joined.is_char_boundary(end) {
+            end -= 1;
+        }
+        joined[..end].trim_end().to_owned()
+    }
 }
 
 fn extract_param(header: &str, param_name: &str) -> Option<String> {
@@ -694,5 +1081,58 @@ mod tests {
         assert!(!text.contains("\r\nBcc: evil@attacker.test"));
         assert!(text.contains("\r\n..dot line\r\n"));
         assert!(text.contains("In-Reply-To: <orig@example.com>\r\n"));
+    }
+
+    #[test]
+    fn strips_html_style_comments_hidden_preheaders_and_blank_lines() {
+        let html = concat!(
+            "<!DOCTYPE html><html><head><title>Ignored Title</title>",
+            "<style type=\"text/css\">body { color: #333; .btn { padding: 8px; } }</style>",
+            "</head><body>",
+            "<!--[if mso]><table><tr><td>MSO noise</td></tr></table><![endif]-->",
+            "<div style=\"display: none; max-height: 0; overflow: hidden;\">Hidden preheader &zwnj;&nbsp;&zwnj;</div>",
+            "<p>Hello &amp; welcome!</p>\r\n\r\n\r\n",
+            "<div>Line&nbsp;two<br/>Line three</div>",
+            "<script>alert('ignore');</script>",
+            "</body></html>"
+        );
+        let cleaned = clean_email_body(html);
+        assert_eq!(cleaned, "Hello & welcome!\n\nLine two\nLine three");
+        assert!(!cleaned.contains("color: #333"));
+        assert!(!cleaned.contains("Hidden preheader"));
+        assert!(!cleaned.contains("MSO noise"));
+        assert!(!cleaned.contains("alert"));
+    }
+
+    #[test]
+    fn cleans_apple_mail_object_replacement_nbsp_and_line_separators() {
+        let apple_body = "\u{fffc} \n收据\n\n\u{00a0}\n\n\u{00a0}\n\u{200c}\u{034f}\nAPPLE\u{00a0}账户\nIP 地址： 103.116.72.119\u{2028}地点： Hong Kong\n\n\n\n底部";
+        let cleaned = clean_email_body(apple_body);
+        assert_eq!(
+            cleaned,
+            "收据\n\nAPPLE 账户\nIP 地址： 103.116.72.119\n地点： Hong Kong\n\n底部"
+        );
+        assert!(!cleaned.contains('\u{fffc}'));
+        assert!(!cleaned.contains('\u{00a0}'));
+        assert!(!cleaned.contains('\u{2028}'));
+    }
+
+    #[test]
+    fn parses_html_only_email_cleanly_via_fallback() {
+        let raw = concat!(
+            "From: =?UTF-8*zh-CN?B?572R5piT5Zui?= <news@example.com>\r\n",
+            "To: user@example.com\r\n",
+            "Subject: =?UTF-8?B?5pyI5oql?=\r\n",
+            "Message-ID: <html-only@example.com>\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "\r\n",
+            "<html><head><style>.x{color:red}</style></head>",
+            "<body><p>你好，这是 HTML 邮件。</p><p>第二行 &lt;ok&gt;</p></body></html>"
+        );
+        let parsed = parse_raw_email(raw.as_bytes(), "uid-2").expect("html email parses");
+        assert_eq!(parsed.from_name.as_deref(), Some("网易团"));
+        assert_eq!(parsed.from.as_str(), "news@example.com");
+        assert_eq!(parsed.subject.as_str(), "月报");
+        assert_eq!(parsed.text.as_str(), "你好，这是 HTML 邮件。\n第二行 <ok>");
     }
 }

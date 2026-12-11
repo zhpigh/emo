@@ -8,12 +8,12 @@ use emo_proto::{
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
 use crate::avatar::{AvatarCache, extract_avatar_url};
 use crate::config::{CHANNEL_ID, FeishuConfig};
+use crate::content::{normalize_feishu_content, resolve_feishu_sender_label};
 
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const TOKEN_PATH: &str = "/open-apis/auth/v3/tenant_access_token/internal";
@@ -463,6 +463,13 @@ impl FeishuRestClient {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let known_names: HashMap<String, String> = self
+            .user_cache
+            .lock()
+            .await
+            .iter()
+            .filter_map(|(id, prof)| prof.name.as_ref().map(|n| (id.clone(), n.clone())))
+            .collect();
         let mut out = Vec::new();
         for (idx, item) in items.into_iter().enumerate() {
             let Some(msg_id) = item.get("message_id").and_then(Value::as_str) else {
@@ -472,14 +479,15 @@ impl FeishuRestClient {
                 .pointer("/body/content")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let text = extract_feishu_text(raw_content);
+            let msg_type = item
+                .get("msg_type")
+                .or_else(|| item.get("message_type"))
+                .and_then(Value::as_str);
+            let text = extract_feishu_text(raw_content, msg_type);
             if text.is_empty() {
                 continue;
             }
-            let sender = item
-                .pointer("/sender/id")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
+            let sender_label = resolve_feishu_sender_label(item.get("sender"), &known_names, None);
             let ts = item
                 .get("create_time")
                 .and_then(Value::as_str)
@@ -490,7 +498,7 @@ impl FeishuRestClient {
                 conversation_id: conversation_id.to_owned(),
                 message_id: msg_id.to_owned(),
                 timestamp_ms: ts,
-                sender_hash: hash_sender(sender),
+                sender_hash: sender_label,
                 kind: MessageKind::Text,
                 size: text.len(),
                 reply_to: item
@@ -705,19 +713,8 @@ pub fn parse_feishu_targets(raw: &str) -> Result<Vec<FeishuTarget>, RestError> {
     Ok(out)
 }
 
-fn extract_feishu_text(raw_content: &str) -> String {
-    if let Ok(val) = serde_json::from_str::<Value>(raw_content)
-        && let Some(t) = val.get("text").and_then(Value::as_str)
-    {
-        return t.to_owned();
-    }
-    raw_content.to_owned()
-}
-
-fn hash_sender(raw: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(raw.as_bytes());
-    format!("sha256:{}", hex::encode(h.finalize()))
+fn extract_feishu_text(raw_content: &str, msg_type: Option<&str>) -> String {
+    normalize_feishu_content(raw_content, msg_type)
 }
 
 fn matches_query(name: &str, id: &str, handle: Option<&str>, needle: Option<&str>) -> bool {

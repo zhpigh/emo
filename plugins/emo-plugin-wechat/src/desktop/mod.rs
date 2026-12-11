@@ -501,17 +501,226 @@ pub trait WeChatDesktopBackend: Send + Sync {
     fn dismiss_search_escape(&self) {}
 }
 
-/// Normalize a WeChat conversation title for stable ID hashing and header matching:
-/// strips trailing group member count like ` (12)` or `（12）`, collapses whitespace.
+/// Normalize a WeChat conversation title for stable ID hashing, deduplication, and
+/// header matching: strips unread badges, status prefixes (`[草稿]`, `[有人@我]`, `[图片]`,
+/// etc.), mute/pin icons, trailing timestamps, and trailing group member count `(N)` / `（N）`.
 pub fn normalize_title(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let stripped = strip_group_count_suffix(trimmed).0;
-    stripped
-        .split_whitespace()
+    let mut s = strip_title_decorations(raw);
+    s = strip_trailing_title_time(&s);
+    s = strip_group_count_suffix(&s).0;
+    s = strip_title_decorations(&s);
+    s.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .trim()
         .to_string()
+}
+
+/// Strip leading unread count badges, bracketed status tags (`[草稿]`, `[有人@我]`, `[图片]`,
+/// `[3条]`, etc.), and mute/pin icons from a conversation title.
+pub fn strip_title_decorations(raw: &str) -> String {
+    const ICONS: &[char] = &['🔇', '🔕', '📌', '🔔', '💬', '•', '·', '●', '○'];
+    let mut s = raw.trim().trim_matches(ICONS).trim().to_owned();
+
+    loop {
+        let before = s.clone();
+        s = s.trim().trim_matches(ICONS).trim().to_owned();
+
+        // Strip leading bracketed status/badge tags like `[草稿]`, `[有人@我]`, `[图片]`, `[3条]`
+        if s.starts_with('[')
+            && let Some(end) = s.find(']')
+        {
+            let tag = &s[1..end];
+            if is_wechat_title_badge_tag(tag) {
+                let rest = s[end + 1..].trim();
+                if !rest.is_empty() {
+                    s = rest.to_owned();
+                }
+            }
+        }
+
+        // Strip trailing bracketed status tags like `研发群 [免打扰]`
+        if s.ends_with(']')
+            && let Some(start) = s.rfind('[')
+        {
+            let tag = &s[start + 1..s.len() - 1];
+            if is_wechat_title_badge_tag(tag) {
+                let head = s[..start].trim();
+                if !head.is_empty() {
+                    s = head.to_owned();
+                }
+            }
+        }
+
+        // Strip leading OCR-merged numeric unread badge (e.g. "3 张三", "99+ 研发群")
+        if let Some((head, tail)) = s.split_once(' ') {
+            let h = head.trim();
+            let t = tail.trim();
+            if !t.is_empty() && is_unread_badge_token(h) {
+                s = t.to_owned();
+            }
+        }
+
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
+/// Extract an OCR-merged leading unread badge count from a title (e.g. `"99+ 研发群"` -> `Some(99)`).
+pub fn extract_leading_title_unread(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if let Some((head, tail)) = trimmed.split_once(' ')
+        && !tail.trim().is_empty()
+        && is_unread_badge_token(head.trim())
+    {
+        return head.trim().trim_end_matches('+').parse::<u32>().ok();
+    }
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let inside = &rest[..end];
+        let digits: String = inside.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty()
+            && (inside.contains('条') || inside.to_ascii_lowercase().contains("msg"))
+        {
+            return digits.parse::<u32>().ok();
+        }
+    }
+    None
+}
+
+fn is_unread_badge_token(token: &str) -> bool {
+    let num = token.trim_end_matches('+');
+    !num.is_empty()
+        && num.len() <= 3
+        && num.chars().all(|c| c.is_ascii_digit())
+        && num.parse::<u32>().is_ok_and(|n| n > 0)
+}
+
+fn is_wechat_title_badge_tag(tag: &str) -> bool {
+    let t = tag.trim();
+    let lower = t.to_ascii_lowercase();
+    if matches!(
+        t,
+        "草稿"
+            | "有人@我"
+            | "@我"
+            | "有人@你"
+            | "图片"
+            | "语音"
+            | "视频"
+            | "文件"
+            | "动画表情"
+            | "表情"
+            | "链接"
+            | "位置"
+            | "红包"
+            | "转账"
+            | "置顶"
+            | "免打扰"
+            | "消息免打扰"
+            | "语音通话"
+            | "视频通话"
+            | "聊天记录"
+            | "小程序"
+            | "名片"
+    ) || matches!(
+        lower.as_str(),
+        "draft"
+            | "mentioned"
+            | "image"
+            | "photo"
+            | "voice"
+            | "video"
+            | "file"
+            | "sticker"
+            | "muted"
+    ) {
+        return true;
+    }
+    let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+    !digits.is_empty()
+        && (t.ends_with('条')
+            || t.len() == digits.len()
+            || lower.ends_with("msg")
+            || lower.ends_with("msgs"))
+}
+
+fn strip_trailing_title_time(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once(' ') {
+        let h = head.trim();
+        let t = tail.trim();
+        // Check two-token timestamps first (e.g. "Alice 上午 10:30" or "Alice 10:30 AM")
+        // so the meridiem prefix isn't left dangling behind.
+        if let Some((h2, mid)) = h.rsplit_once(' ') {
+            let combined = format!("{} {}", mid.trim(), t);
+            if !h2.trim().is_empty() && looks_like_title_time(&combined) {
+                return h2.trim().to_owned();
+            }
+        }
+        if !h.is_empty() && looks_like_title_time(t) {
+            return h.to_owned();
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn looks_like_title_time(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.len() > 24 {
+        return false;
+    }
+    let stripped_meridiem = t
+        .strip_prefix("上午")
+        .or_else(|| t.strip_prefix("下午"))
+        .or_else(|| t.strip_prefix("凌晨"))
+        .or_else(|| t.strip_prefix("晚上"))
+        .unwrap_or(t)
+        .trim();
+    let stripped_ampm = stripped_meridiem
+        .strip_suffix("AM")
+        .or_else(|| stripped_meridiem.strip_suffix("PM"))
+        .or_else(|| stripped_meridiem.strip_suffix("am"))
+        .or_else(|| stripped_meridiem.strip_suffix("pm"))
+        .unwrap_or(stripped_meridiem)
+        .trim();
+    if let Some((hh, mm)) = stripped_ampm.split_once(':')
+        && !hh.is_empty()
+        && hh.len() <= 2
+        && mm.len() == 2
+        && hh.chars().all(|c| c.is_ascii_digit())
+        && mm.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    if matches!(
+        t,
+        "刚刚"
+            | "今天"
+            | "昨天"
+            | "前天"
+            | "Today"
+            | "Yesterday"
+            | "Monday"
+            | "Tuesday"
+            | "Wednesday"
+            | "Thursday"
+            | "Friday"
+            | "Saturday"
+            | "Sunday"
+    ) {
+        return true;
+    }
+    if t.starts_with("星期") || (t.starts_with("周") && t.chars().count() == 2) {
+        return true;
+    }
+    if t.contains('月') && t.ends_with('日') && t.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    t.contains('/') && t.chars().all(|c| c.is_ascii_digit() || c == '/')
 }
 
 /// Strips trailing group member count suffix `(N)` or `（N）` if present.
@@ -718,5 +927,20 @@ mod tests {
         );
         assert!(parse_send_targets("").is_err());
         assert!(parse_send_targets("[]").is_err());
+    }
+
+    #[test]
+    fn normalize_title_strips_badges_status_tags_mute_icons_and_timestamps() {
+        assert_eq!(normalize_title("[草稿] 研发群 (12) 14:20"), "研发群");
+        assert_eq!(normalize_title("[有人@我] 研发群 (12) 🔇"), "研发群");
+        assert_eq!(normalize_title("99+ 研发群 昨天"), "研发群");
+        assert_eq!(normalize_title("[图片] Alice 上午 10:30"), "Alice");
+        assert_eq!(normalize_title("3 Bob 🔕"), "Bob");
+        assert_eq!(
+            conversation_id_for_title("[有人@我] 研发群 (12) 14:20"),
+            conversation_id_for_title("研发群")
+        );
+        assert_eq!(extract_leading_title_unread("99+ 研发群"), Some(99));
+        assert_eq!(extract_leading_title_unread("[3条] 产品群"), Some(3));
     }
 }

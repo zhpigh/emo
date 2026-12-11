@@ -552,12 +552,10 @@ pub fn parse_feishu_event(payload: &Value, bot_open_id: Option<&str>) -> Option<
     if content_raw.len() > MAX_WS_MESSAGE_BYTES {
         return None;
     }
-    let content_json: Value = serde_json::from_str(content_raw).ok()?;
-    let text = content_json
-        .get("text")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())?
-        .to_string();
+    let text = crate::content::normalize_feishu_content(content_raw, Some("text"));
+    if text.is_empty() {
+        return None;
+    }
 
     let sender = event
         .pointer("/sender/sender_id/open_id")
