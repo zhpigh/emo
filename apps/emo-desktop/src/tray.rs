@@ -222,11 +222,14 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 /// Exact Euclidean signed distance field for one interlocking U-hook in
 /// 45-degree rotated `(u, v)` coordinates (`+u` points NE, `+v` points SE).
 ///
-/// Geometry matches `assets/emo-logo-template.svg` (`viewBox="0 0 64 64"`,
-/// `stroke = 6.8`, `gap = 6.0`, `half_pitch = 6.4`, `u_out = 1.24 * half_pitch`).
+/// Scaled for refined macOS menu bar optical balance (~5px transparent margin
+/// on all four sides of the 32x32 @2x canvas, matching native Wi-Fi / Control
+/// Center icon height) and synchronized with `assets/emo-logo-template.svg`
+/// (`viewBox="0 0 64 64"`, `stroke = 5.36`, `gap = 5.74`, `half_pitch = 5.55`,
+/// `u_out = 1.24 * half_pitch`).
 fn sd_interlock_hook(u: f64, v: f64) -> f64 {
-    const HALF_PITCH: f64 = 6.4 / 32.0; // 0.20 in [-1, 1]
-    const HALF_STROKE: f64 = 3.4 / 32.0; // 0.10625 in [-1, 1]
+    const HALF_PITCH: f64 = 5.55 / 32.0; // 0.1734375 in [-1, 1]
+    const HALF_STROKE: f64 = 2.68 / 32.0; // 0.08375 in [-1, 1]
     const U_OUT: f64 = 1.24 * HALF_PITCH;
 
     // Outer straight arm: (-H, -3H) -> (+U_OUT, -3H)
@@ -269,6 +272,7 @@ mod tests {
         assert_eq!(rgba.len(), (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
 
         let mut opaque_pixels = 0usize;
+        let mut visible_pixels = 0usize;
         let mut transparent_pixels = 0usize;
         let (pixels, remainder) = rgba.as_chunks::<4>();
         assert!(remainder.is_empty());
@@ -280,6 +284,9 @@ mod tests {
             } else if px[3] == 0 {
                 transparent_pixels += 1;
             }
+            if px[3] >= 128 {
+                visible_pixels += 1;
+            }
         }
 
         // Corners must be transparent (clean margin around glyph).
@@ -289,10 +296,11 @@ mod tests {
             0,
             "bottom-right corner should be transparent"
         );
-        // Glyph should occupy a healthy visible fraction of the 32x32 canvas.
+        // Glyph should occupy a refined visible fraction of the 32x32 canvas
+        // with ~5px optical padding matching native macOS menu bar icons.
         assert!(
-            opaque_pixels >= 120,
-            "expected substantial opaque glyph stroke, got {opaque_pixels}"
+            opaque_pixels >= 60 && visible_pixels >= 120,
+            "expected substantial glyph stroke, got opaque={opaque_pixels} visible={visible_pixels}"
         );
         assert!(
             transparent_pixels >= 400,
@@ -330,12 +338,24 @@ mod tests {
             );
         }
 
-        // Outer margins stay transparent (zero clipping at canvas edges).
-        for i in 0..size {
-            assert_eq!(alpha_at(i, 0), 0, "top edge clipped at x={i}");
-            assert_eq!(alpha_at(i, size - 1), 0, "bottom edge clipped at x={i}");
-            assert_eq!(alpha_at(0, i), 0, "left edge clipped at y={i}");
-            assert_eq!(alpha_at(size - 1, i), 0, "right edge clipped at y={i}");
+        // Outer 4px optical margins stay transparent (zero clipping & refined macOS menu bar scale).
+        for m in 0..4 {
+            for i in 0..size {
+                assert_eq!(alpha_at(i, m), 0, "top margin clipped at ({i}, {m})");
+                assert_eq!(
+                    alpha_at(i, size - 1 - m),
+                    0,
+                    "bottom margin clipped at ({i}, {})",
+                    size - 1 - m
+                );
+                assert_eq!(alpha_at(m, i), 0, "left margin clipped at ({m}, {i})");
+                assert_eq!(
+                    alpha_at(size - 1 - m, i),
+                    0,
+                    "right margin clipped at ({}, {i})",
+                    size - 1 - m
+                );
+            }
         }
     }
 
