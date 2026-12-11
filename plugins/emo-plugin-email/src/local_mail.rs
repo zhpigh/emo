@@ -1520,8 +1520,25 @@ pub fn parse_apple_mail_body_record(
     let raw_body = parts.next().unwrap_or("");
     let cleaned_body = clean_email_body(raw_body);
 
-    let (_, sender_email) = parse_sender_header(sender_raw);
-    let sender_key = sender_email.as_deref().unwrap_or(sender_raw);
+    let (sender_name, sender_email) = parse_sender_header(sender_raw);
+    let sender_label = {
+        let raw_lbl = if !sender_name.is_empty() {
+            sender_name
+        } else if let Some(email) = sender_email {
+            email
+        } else {
+            "邮件发件人".to_owned()
+        };
+        let mut s = raw_lbl;
+        while s.len() > 120 {
+            s.pop();
+        }
+        if s.trim().is_empty() {
+            "邮件发件人".to_owned()
+        } else {
+            s
+        }
+    };
     let timestamp_ms = parse_applescript_ymds(dt_str).unwrap_or_else(now_unix_ms);
     let message_id = if !rfc_id.is_empty() && rfc_id.len() <= 200 {
         rfc_id.to_owned()
@@ -1534,7 +1551,7 @@ pub fn parse_apple_mail_body_record(
         conversation_id: conversation_id.to_owned(),
         message_id,
         timestamp_ms,
-        sender_hash: hash_sender(sender_key),
+        sender_hash: sender_label,
         kind: MessageKind::Text,
         size: text_owned.len(),
         reply_to: None,
@@ -1936,16 +1953,30 @@ impl LocalMailAdapter {
                                 .unwrap_or("");
                             let body = clean_email_body(raw_body);
                             if !body.is_empty() {
-                                let sender = val
-                                    .pointer("/data/from/mail_address")
+                                let sender_raw = val
+                                    .pointer("/data/from/name")
                                     .and_then(Value::as_str)
-                                    .unwrap_or("lark-mail");
+                                    .filter(|s| !s.trim().is_empty())
+                                    .or_else(|| {
+                                        val.pointer("/data/from/mail_address")
+                                            .and_then(Value::as_str)
+                                    })
+                                    .unwrap_or("邮件发件人");
+                                let (sender_name, sender_email) = parse_sender_header(sender_raw);
+                                let mut sender_label = if !sender_name.is_empty() {
+                                    sender_name
+                                } else {
+                                    sender_email.unwrap_or_else(|| "邮件发件人".to_owned())
+                                };
+                                while sender_label.len() > 120 {
+                                    sender_label.pop();
+                                }
                                 let env = Envelope {
                                     source: CHANNEL_ID.to_owned(),
                                     conversation_id: conversation_id.to_owned(),
                                     message_id: nid.clone(),
                                     timestamp_ms: now_unix_ms(),
-                                    sender_hash: hash_sender(sender),
+                                    sender_hash: sender_label,
                                     kind: MessageKind::Text,
                                     size: body.len(),
                                     reply_to: None,
@@ -2348,6 +2379,7 @@ mod tests {
             .expect("valid body record");
         assert_eq!(view.text.as_deref(), Some("Looks great!"));
         assert_eq!(view.envelope.message_id, "<msg-101@example.com>");
+        assert_eq!(view.envelope.sender_hash, "Alice");
         assert_eq!(st.conversations[0].owner_name, None);
         assert!(
             st.contacts

@@ -981,7 +981,7 @@
   .bubble {
     position: relative;
     width: fit-content;
-    max-width: 62%;
+    max-width: 68%;
     min-width: 72px;
     background: var(--bubble-in);
     border: 0.5px solid var(--bubble-in-border);
@@ -990,8 +990,10 @@
     border-radius: 14px 14px 14px 4px;
     box-shadow: var(--bubble-shadow-in);
     font-size: 14px;
-    line-height: 1.42;
+    line-height: 1.45;
     word-break: break-word;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
   }
   .bubble-wrap.grouped .bubble {
     border-radius: 4px 14px 14px 4px;
@@ -1020,9 +1022,9 @@
     margin-bottom: 2px;
     line-height: 1.25;
   }
-  .bubble-content { display: block; }
+  .bubble-content { display: block; min-width: 0; max-width: 100%; }
   .bubble-content::after { content: ""; display: table; clear: both; }
-  .bubble-text { white-space: pre-wrap; word-break: break-word; }
+  .bubble-text { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
   .bubble-meta {
     float: right;
     position: relative;
@@ -2755,8 +2757,200 @@
     margin: 0;
     padding: 8px 10px;
     overflow-x: auto;
+    max-width: 100%;
     white-space: pre;
     color: var(--text);
+  }
+  /* Unified Cross-Platform & AI Rich Message Typography */
+  .msg-rich {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .msg-p {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .msg-h1, .msg-h2, .msg-h3 {
+    margin: 2px 0 1px;
+    font-weight: 660;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    color: inherit;
+    overflow-wrap: anywhere;
+  }
+  .msg-h1 { font-size: 15.5px; }
+  .msg-h2 { font-size: 14.5px; }
+  .msg-h3 { font-size: 13.75px; opacity: 0.94; }
+  .msg-list {
+    margin: 2px 0;
+    padding-left: 19px;
+    display: flex;
+    flex-direction: column;
+    gap: 2.5px;
+  }
+  .msg-list li {
+    margin: 0;
+    padding-left: 2px;
+    line-height: 1.44;
+    overflow-wrap: anywhere;
+  }
+  .msg-quote {
+    margin: 3px 0;
+    padding: 4px 10px;
+    border-left: 2.5px solid var(--accent);
+    background: var(--bg-control-subtle);
+    border-radius: 0 7px 7px 0;
+    color: var(--text-secondary);
+    font-size: 13.25px;
+    line-height: 1.44;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .msg-hr {
+    border: none;
+    border-top: 0.5px solid var(--hairline-strong);
+    margin: 5px 0;
+  }
+  .msg-table-wrap {
+    margin: 4px 0;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    border-radius: 9px;
+    border: 0.5px solid var(--hairline-strong);
+    background: var(--bg-workspace);
+    -webkit-overflow-scrolling: touch;
+  }
+  .msg-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--text);
+  }
+  .msg-table th, .msg-table td {
+    padding: 6px 10px;
+    border-bottom: 0.5px solid var(--hairline);
+    border-right: 0.5px solid var(--hairline);
+    text-align: left;
+    vertical-align: top;
+    white-space: nowrap;
+  }
+  .msg-table th:last-child, .msg-table td:last-child { border-right: none; }
+  .msg-table tbody tr:last-child td { border-bottom: none; }
+  .msg-table thead th {
+    background: var(--bg-control-subtle);
+    font-weight: 600;
+    color: var(--text);
+  }
+  .msg-table tbody tr:nth-child(even) td {
+    background: color-mix(in srgb, var(--bg-control-subtle) 45%, transparent);
+  }
+  .msg-del {
+    text-decoration: line-through;
+    opacity: 0.72;
+  }
+  .msg-mention {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    border-radius: 5px;
+    background: var(--accent-soft);
+    color: var(--accent-text, var(--accent));
+    font-size: 12.75px;
+    font-weight: 560;
+    line-height: 1.45;
+  }
+  .msg-media-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 2px 8px 2px 6px;
+    margin: 1px 2px 1px 0;
+    border-radius: 7px;
+    border: 0.5px solid var(--hairline-strong);
+    background: var(--bg-control-subtle);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 520;
+    line-height: 1.4;
+    vertical-align: middle;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .msg-media-chip svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    color: var(--text-secondary);
+  }
+  .msg-media-chip-lbl {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .msg-link {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .msg-inline-code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  /* Clean Goals Advanced Disclosure (Zero native <details> triangles) */
+  .goals-adv-wrap {
+    margin-top: 2px;
+    border-top: 0.5px solid var(--hairline);
+    padding-top: 10px;
+  }
+  .goals-adv-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    margin-left: -8px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    font-weight: 540;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .goals-adv-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .goals-adv-panel {
+    margin-top: 10px;
+    padding: 12px;
+    border-radius: 10px;
+    border: 0.5px solid var(--hairline);
+    background: var(--bg-workspace);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .goals-adv-panel[hidden] { display: none; }
+  .empty-state.compact {
+    padding: 28px 16px;
+    gap: 8px;
+  }
+  .empty-state.compact h3 {
+    font-size: 14px;
+    margin: 0;
+  }
+  .empty-state.compact p {
+    font-size: 12.5px;
+    margin: 0;
   }
 
   .bubble-opt-sending { opacity: 0.78; }
@@ -4463,6 +4657,71 @@ function sanitizeHttpUrl(rawUrl) {
   return null;
 }
 
+const MSG_CHIP_ICONS = {
+  image: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.7" cy="6" r="1.1"/><path d="M2.5 11.5l3.2-3.2 2.4 2.4 1.8-1.8 3.6 3.1"/></svg>',
+  file: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5.2L12.5 5.3V14H4z"/><path d="M9 2v3.5h3.5"/></svg>',
+  folder: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.4 1.6h5.2A1.2 1.2 0 0 1 14 5.8v6A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8z"/></svg>',
+  audio: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="4" height="7" rx="2"/><path d="M3.5 7.8a4.5 4.5 0 0 0 9 0M8 12.3V14M6 14h4"/></svg>',
+  video: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="3.5" width="8.6" height="9" rx="1.6"/><path d="M10.4 6.5l3.8-2v7l-3.8-2"/></svg>',
+  emoji: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M5.5 9.6c.6 1 1.5 1.5 2.5 1.5s1.9-.5 2.5-1.5"/><circle cx="6" cy="6.5" r=".6" fill="currentColor"/><circle cx="10" cy="6.5" r=".6" fill="currentColor"/></svg>',
+  link: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 9.4a3 3 0 0 0 4.2 0l1.9-1.9a3 3 0 0 0-4.2-4.2L7.4 4.4"/><path d="M9.4 6.6a3 3 0 0 0-4.2 0L3.3 8.5a3 3 0 0 0 4.2 4.2l1.1-1.1"/></svg>',
+  card: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 6.5h12M5 9.8h4"/></svg>',
+  media: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2"/><path d="M6.4 6.2l3.8 1.8-3.8 1.8z"/></svg>'
+};
+
+function makeMediaChip(kind, label) {
+  const chip = document.createElement("span");
+  chip.className = "msg-media-chip";
+  chip.setAttribute("data-media-chip", kind);
+  const ico = document.createElement("span");
+  ico.style.display = "inline-flex";
+  ico.style.alignItems = "center";
+  ico.innerHTML = MSG_CHIP_ICONS[kind] || MSG_CHIP_ICONS.media;
+  chip.appendChild(ico);
+  const lbl = document.createElement("span");
+  lbl.className = "msg-media-chip-lbl";
+  lbl.textContent = label;
+  chip.appendChild(lbl);
+  return chip;
+}
+
+function classifyMediaToken(innerRaw) {
+  const s = String(innerRaw || "").trim();
+  if (!s) return null;
+  const mNamed = s.match(/^(图片|文件|文件夹|语音|视频|表情|动画表情|贴纸|链接|卡片|合并转发的聊天记录|聊天记录|多媒体消息|仅元数据|Image|File|Folder|Audio|Voice|Video|Sticker|Card|Link)(?:\s*[:：]\s*(.+))?$/i);
+  if (!mNamed) return null;
+  const tag = mNamed[1].toLowerCase();
+  const detail = (mNamed[2] || "").trim();
+  const map = {
+    "图片": ["image", "图片"],
+    "image": ["image", "图片"],
+    "文件": ["file", "文件"],
+    "file": ["file", "文件"],
+    "文件夹": ["folder", "文件夹"],
+    "folder": ["folder", "文件夹"],
+    "语音": ["audio", "语音"],
+    "audio": ["audio", "语音"],
+    "voice": ["audio", "语音"],
+    "视频": ["video", "视频"],
+    "video": ["video", "视频"],
+    "表情": ["emoji", "表情"],
+    "动画表情": ["emoji", "动画表情"],
+    "贴纸": ["emoji", "贴纸"],
+    "sticker": ["emoji", "贴纸"],
+    "链接": ["link", "链接"],
+    "link": ["link", "链接"],
+    "卡片": ["card", "卡片"],
+    "card": ["card", "卡片"],
+    "合并转发的聊天记录": ["card", "聊天记录"],
+    "聊天记录": ["card", "聊天记录"],
+    "多媒体消息": ["media", "多媒体消息"],
+    "仅元数据": ["card", "仅元数据"]
+  };
+  const info = map[tag];
+  if (!info) return null;
+  return { kind: info[0], label: detail ? (info[1] + " · " + detail) : info[1] };
+}
+
 function appendInlineRichNodes(container, text) {
   if (!text) return;
   const codeParts = text.split(/(`[^`\n]+`)/g);
@@ -4476,52 +4735,86 @@ function appendInlineRichNodes(container, text) {
   }
 }
 
+function appendSafeLink(container, rawHref, label, fallbackText) {
+  const safeHref = sanitizeHttpUrl(rawHref);
+  if (safeHref) {
+    const a = document.createElement("a");
+    a.className = "msg-link";
+    a.href = safeHref;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = label || safeHref;
+    container.appendChild(a);
+  } else {
+    container.appendChild(document.createTextNode(fallbackText !== undefined ? fallbackText : (label || rawHref)));
+  }
+}
+
 function appendBoldAndLinks(container, text) {
   if (!text) return;
-  // Tokenize Markdown links `[label](https://...)`, `**bold**`, and bare `http(s)://...` URLs using safe DOM nodes only.
-  const tokenRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>"'`]+)/g;
+  // Pure-DOM tokenizer for:
+  // 1. Slack links `<https://url|label>` / `<https://url>`
+  // 2. Slack mentions `<@U12345|name>` / `<@U12345>` / `<#C12345|chan>`
+  // 3. Markdown links `[label](url)` (strictly validates http/https only; rejects javascript:/data:/vbscript:)
+  // 4. Unified attachment/media chips `[图片]` / `[文件: report.pdf]` / `[卡片]` etc.
+  // 5. Bold `**text**`, strikethrough `~~text~~` or `~text~`, italic `*text*` or `_text_`
+  // 6. Bare `https://...` / `http://...` URLs
+  const tokenRe = /<(https?:\/\/[^|>\s]+)(?:\|([^>]+))?>|<([@#])([A-Za-z0-9._-]+)(?:\|([^>]+))?>|\[([^\]]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)|\[((?:图片|文件|文件夹|语音|视频|表情|动画表情|贴纸|链接|卡片|合并转发的聊天记录|聊天记录|多媒体消息|仅元数据|Image|File|Folder|Audio|Voice|Video|Sticker|Card|Link)(?:\s*[:：]\s*[^\]\n]+)?)\]|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|(?<![A-Za-z0-9_~])~([^\s~\n][^~\n]*?[^\s~\n]|[^\s~\n])~(?![A-Za-z0-9_~])|(?<![A-Za-z0-9_*])\*([^\s*\n][^*\n]*?[^\s*\n]|[^\s*\n])\*(?![A-Za-z0-9_*])|(?<![A-Za-z0-9_])_([^\s_\n][^_\n]*?[^\s_\n]|[^\s_\n])_(?![A-Za-z0-9_])|(https?:\/\/[^\s<>"'`]+)/gi;
   let lastIdx = 0;
   let m;
   while ((m = tokenRe.exec(text)) !== null) {
     if (m.index > lastIdx) {
       container.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
     }
-    if (m[1] !== undefined && m[2] !== undefined) {
-      const safeHref = sanitizeHttpUrl(m[2]);
+    if (m[1] !== undefined) {
+      // Slack <https://url|label> or <https://url>
+      appendSafeLink(container, m[1], m[2] || m[1], m[0]);
+    } else if (m[3] !== undefined && m[4] !== undefined) {
+      // Slack <@U123|name> or <#C123|general>
+      const prefix = m[3];
+      const label = m[5] ? (prefix + m[5]) : (prefix + m[4]);
+      const pill = document.createElement("span");
+      pill.className = "msg-mention";
+      pill.textContent = label;
+      container.appendChild(pill);
+    } else if (m[6] !== undefined && m[7] !== undefined) {
+      // Markdown [label](url) — strictly http/https only
+      const safeHref = sanitizeHttpUrl(m[7]);
       if (safeHref) {
-        const a = document.createElement("a");
-        a.className = "msg-link";
-        a.href = safeHref;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.textContent = m[1];
-        container.appendChild(a);
+        appendSafeLink(container, safeHref, m[6], m[0]);
+      } else {
+        // Reject javascript:/data:/vbscript: links cleanly as inert text
+        container.appendChild(document.createTextNode(m[6]));
+      }
+    } else if (m[8] !== undefined) {
+      // Unified media/attachment chip
+      const chipInfo = classifyMediaToken(m[8]);
+      if (chipInfo) {
+        container.appendChild(makeMediaChip(chipInfo.kind, chipInfo.label));
       } else {
         container.appendChild(document.createTextNode(m[0]));
       }
-    } else if (m[3] !== undefined) {
+    } else if (m[9] !== undefined) {
       const strong = document.createElement("strong");
-      appendBoldAndLinks(strong, m[3]);
+      appendBoldAndLinks(strong, m[9]);
       container.appendChild(strong);
-    } else if (m[4] !== undefined) {
-      let rawUrl = m[4];
+    } else if (m[10] !== undefined || m[11] !== undefined) {
+      const del = document.createElement("del");
+      del.className = "msg-del";
+      appendBoldAndLinks(del, m[10] !== undefined ? m[10] : m[11]);
+      container.appendChild(del);
+    } else if (m[12] !== undefined || m[13] !== undefined) {
+      const em = document.createElement("em");
+      appendBoldAndLinks(em, m[12] !== undefined ? m[12] : m[13]);
+      container.appendChild(em);
+    } else if (m[14] !== undefined) {
+      let rawUrl = m[14];
       let trailing = "";
       while (rawUrl.length > 8 && /[.,);!?\]】）》」』]+$/.test(rawUrl)) {
         trailing = rawUrl.slice(-1) + trailing;
         rawUrl = rawUrl.slice(0, -1);
       }
-      const safeHref = sanitizeHttpUrl(rawUrl);
-      if (safeHref) {
-        const a = document.createElement("a");
-        a.className = "msg-link";
-        a.href = safeHref;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.textContent = rawUrl;
-        container.appendChild(a);
-      } else {
-        container.appendChild(document.createTextNode(rawUrl));
-      }
+      appendSafeLink(container, rawUrl, rawUrl, rawUrl);
       if (trailing) {
         container.appendChild(document.createTextNode(trailing));
       }
@@ -4533,25 +4826,223 @@ function appendBoldAndLinks(container, text) {
   }
 }
 
+function splitMarkdownTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  const cells = [];
+  let cur = "";
+  let inCode = false;
+  let angleDepth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && i + 1 < s.length && s[i + 1] === "|") {
+      cur += "|";
+      i++;
+      continue;
+    }
+    if (ch === "`") {
+      inCode = !inCode;
+      cur += ch;
+      continue;
+    }
+    if (!inCode) {
+      if (ch === "<") angleDepth++;
+      else if (ch === ">" && angleDepth > 0) angleDepth--;
+      else if (ch === "|" && angleDepth === 0) {
+        cells.push(cur.trim());
+        cur = "";
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseTableSeparatorRow(line) {
+  const s = line.trim();
+  if (!s.includes("|") && !s.includes("-")) return null;
+  const cells = splitMarkdownTableRow(s);
+  if (cells.length < 2) return null;
+  const aligns = [];
+  for (const c of cells) {
+    if (!/^:?-{2,}:?$/.test(c)) return null;
+    if (c.startsWith(":") && c.endsWith(":")) aligns.push("center");
+    else if (c.endsWith(":")) aligns.push("right");
+    else aligns.push("left");
+  }
+  return aligns;
+}
+
+function appendRichBlocks(container, segment) {
+  const lines = segment.split("\n");
+  let i = 0;
+  let paraBuf = [];
+  const flushPara = () => {
+    if (!paraBuf.length) return;
+    const joined = paraBuf.join("\n");
+    paraBuf = [];
+    if (!joined.trim()) return;
+    const p = el("div", "bubble-text msg-p");
+    appendInlineRichNodes(p, joined);
+    container.appendChild(p);
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      flushPara();
+      i++;
+      continue;
+    }
+
+    // Horizontal rule (`---`, `***`, `___`)
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushPara();
+      container.appendChild(el("hr", "msg-hr"));
+      i++;
+      continue;
+    }
+
+    // Headings (`# `, `## `, `### `)
+    const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      flushPara();
+      const lvl = hMatch[1].length;
+      const hd = el("div", "msg-h" + lvl);
+      appendInlineRichNodes(hd, hMatch[2]);
+      container.appendChild(hd);
+      i++;
+      continue;
+    }
+
+    // Markdown Table (`| a | b |` + `|---|---|`)
+    if (
+      i + 1 < lines.length &&
+      line.includes("|") &&
+      parseTableSeparatorRow(lines[i + 1]) !== null
+    ) {
+      flushPara();
+      const headers = splitMarkdownTableRow(line);
+      const aligns = parseTableSeparatorRow(lines[i + 1]);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        rows.push(splitMarkdownTableRow(lines[i]));
+        i++;
+      }
+      const wrap = el("div", "msg-table-wrap");
+      const table = document.createElement("table");
+      table.className = "msg-table";
+      const thead = document.createElement("thead");
+      const htr = document.createElement("tr");
+      headers.forEach((hText, colIdx) => {
+        const th = document.createElement("th");
+        if (aligns[colIdx]) th.style.textAlign = aligns[colIdx];
+        appendInlineRichNodes(th, hText);
+        htr.appendChild(th);
+      });
+      thead.appendChild(htr);
+      table.appendChild(thead);
+      if (rows.length > 0) {
+        const tbody = document.createElement("tbody");
+        for (const rCells of rows) {
+          const tr = document.createElement("tr");
+          const colCount = Math.max(headers.length, rCells.length);
+          for (let c = 0; c < colCount; c++) {
+            const td = document.createElement("td");
+            if (aligns[c]) td.style.textAlign = aligns[c];
+            appendInlineRichNodes(td, rCells[c] || "");
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+      }
+      wrap.appendChild(table);
+      container.appendChild(wrap);
+      continue;
+    }
+
+    // Blockquote (`> ...`)
+    if (/^>\s?/.test(trimmed)) {
+      flushPara();
+      const qLines = [];
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      const bq = document.createElement("blockquote");
+      bq.className = "msg-quote";
+      appendInlineRichNodes(bq, qLines.join("\n"));
+      container.appendChild(bq);
+      continue;
+    }
+
+    // Unordered list (`- `, `* `, `• `)
+    if (/^\s*[-*•]\s+/.test(line)) {
+      flushPara();
+      const ul = document.createElement("ul");
+      ul.className = "msg-list";
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        const li = document.createElement("li");
+        appendInlineRichNodes(li, lines[i].replace(/^\s*[-*•]\s+/, ""));
+        ul.appendChild(li);
+        i++;
+      }
+      container.appendChild(ul);
+      continue;
+    }
+
+    // Ordered list (`1. `, `2) `)
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      flushPara();
+      const ol = document.createElement("ol");
+      ol.className = "msg-list";
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        const li = document.createElement("li");
+        appendInlineRichNodes(li, lines[i].replace(/^\s*\d+[.)]\s+/, ""));
+        ol.appendChild(li);
+        i++;
+      }
+      container.appendChild(ol);
+      continue;
+    }
+
+    paraBuf.push(line);
+    i++;
+  }
+  flushPara();
+}
+
 function renderRichMessageText(rawText) {
   const frag = document.createDocumentFragment();
   if (rawText === null || rawText === undefined) {
-    frag.appendChild(el("span", "bubble-text", "[仅元数据]"));
+    frag.appendChild(makeMediaChip("card", "仅元数据"));
     return frag;
   }
-  const str = String(rawText);
-  const fenceRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
+  // Normalize CRLF and invisible Apple/Unicode line/object separators
+  const str = String(rawText)
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\uFFFC\u2028\u2029]/g, (ch) => (ch === "\uFFFC" ? "" : "\n"));
+  if (!str.trim()) {
+    frag.appendChild(makeMediaChip("media", "多媒体消息"));
+    return frag;
+  }
+
+  const root = el("div", "msg-rich");
+  const fenceRe = /```([a-zA-Z0-9_+#.-]*)\n?([\s\S]*?)```/g;
   let lastIdx = 0;
   let m;
-  let hasFence = false;
 
   while ((m = fenceRe.exec(str)) !== null) {
-    hasFence = true;
     const before = str.slice(lastIdx, m.index);
-    if (before) {
-      const span = el("span", "bubble-text");
-      appendInlineRichNodes(span, before);
-      frag.appendChild(span);
+    if (before.trim()) {
+      appendRichBlocks(root, before);
     }
     const lang = (m[1] || "").trim() || "code";
     const codeBody = (m[2] || "").replace(/\n$/, "");
@@ -4574,22 +5065,22 @@ function renderRichMessageText(rawText) {
     blk.appendChild(head);
     const pre = el("pre", "msg-code-pre", codeBody);
     blk.appendChild(pre);
-    frag.appendChild(blk);
+    root.appendChild(blk);
     lastIdx = m.index + m[0].length;
   }
 
-  if (!hasFence) {
-    const span = el("span", "bubble-text");
-    appendInlineRichNodes(span, str);
-    frag.appendChild(span);
-  } else if (lastIdx < str.length) {
+  if (lastIdx < str.length) {
     const tail = str.slice(lastIdx);
-    if (tail) {
-      const span = el("span", "bubble-text");
-      appendInlineRichNodes(span, tail);
-      frag.appendChild(span);
+    if (tail.trim()) {
+      appendRichBlocks(root, tail);
     }
   }
+
+  if (!root.childNodes.length) {
+    frag.appendChild(makeMediaChip("media", "多媒体消息"));
+    return frag;
+  }
+  frag.appendChild(root);
   return frag;
 }
 
@@ -5176,13 +5667,16 @@ function classifyPluginDetail(p) {
   }
   if (
     raw.includes("屏幕录制权限") ||
-    raw.includes("主窗口已关闭") ||
-    low.includes("permissions_missing") ||
     low.includes("screen_recording") ||
-    low.includes("window_not_found") ||
-    low.includes("screen_locked")
+    low.includes("permissions_missing")
   ) {
-    return { tone: "warn", text: raw };
+    return { tone: "warn", text: "需要授予 macOS 屏幕录制权限（授权后重启 emo 生效）" };
+  }
+  if (raw.includes("主窗口已关闭") || low.includes("window_not_found")) {
+    return { tone: "warn", text: "目标应用主窗口未打开，请先打开对应桌面客户端" };
+  }
+  if (low.includes("screen_locked")) {
+    return { tone: "warn", text: "当前屏幕已锁定，解锁后自动恢复" };
   }
   if (p && p.enabled && !p.connected && !low.includes("error") && !low.includes("failed") && !low.includes("revoked") && !low.includes("exhausted")) {
     return { tone: "warn", text: raw };
@@ -6721,6 +7215,7 @@ function openAppleDropdown(trigger, options, currentValue, onSelect) {
 }
 
 function buildAppleDropdown({ options = [], value = "", variant = "field", title = "", ariaLabel = "", activeWhenNonEmpty = false, onChange = null }) {
+  let opts = Array.isArray(options) ? options : [];
   let currentVal = value;
   const trigger = document.createElement("button");
   trigger.type = "button";
@@ -6743,7 +7238,7 @@ function buildAppleDropdown({ options = [], value = "", variant = "field", title
   trigger.appendChild(chevWrap);
 
   const syncVisual = () => {
-    const curOpt = options.find(o => o.value === currentVal) || options[0] || { value: currentVal, label: String(currentVal || "") };
+    const curOpt = opts.find(o => o.value === currentVal) || opts[0] || { value: currentVal, label: String(currentVal || "") };
     lblSpan.textContent = curOpt.label;
     if (curOpt.dotColor) {
       dotSpan.style.display = "inline-block";
@@ -6759,7 +7254,7 @@ function buildAppleDropdown({ options = [], value = "", variant = "field", title
 
   trigger.onclick = (ev) => {
     ev.stopPropagation();
-    openAppleDropdown(trigger, options, currentVal, (nextVal) => {
+    openAppleDropdown(trigger, opts, currentVal, (nextVal) => {
       if (nextVal === currentVal) return;
       currentVal = nextVal;
       syncVisual();
@@ -6773,6 +7268,14 @@ function buildAppleDropdown({ options = [], value = "", variant = "field", title
         trigger.click();
       }
     }
+  };
+
+  trigger.setOptions = (nextOpts) => {
+    opts = Array.isArray(nextOpts) ? nextOpts : [];
+    if (!opts.some(o => o.value === currentVal)) {
+      currentVal = opts[0] ? opts[0].value : "";
+    }
+    syncVisual();
   };
 
   Object.defineProperty(trigger, "value", {
@@ -8213,11 +8716,11 @@ function renderSidebar() {
     if (miniReady) list.appendChild(miniReady);
 
     if (filtered.length === 0) {
-      const emp = el("div", "empty-state");
+      const emp = el("div", "empty-state" + (unifiedChats.length === 0 ? " compact" : ""));
       if (unifiedChats.length === 0) {
         emp.setAttribute("data-chats-empty-scope", "true");
-        emp.appendChild(el("h3", "", "按需加载会话"));
-        emp.appendChild(el("p", "", "选择为每个已连接渠道加载全部会话，或仅挑选指定会话（仅存元数据，正文与头像 0 落盘）"));
+        emp.appendChild(el("h3", "", "尚未加载会话"));
+        emp.appendChild(el("p", "", "按需挑选要管理的会话，正文与头像 0 落盘"));
         const chooseScope = el("button", "btn primary sm pill", "选择加载范围");
         chooseScope.type = "button";
         chooseScope.setAttribute("data-chats-choose-scope", "true");
@@ -8841,30 +9344,34 @@ function renderChatPane(root, restoreFocus = false, selStart = null, selEnd = nu
     ico.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>';
     emp.appendChild(ico);
     const hasAnyChats = buildUnifiedChats().length > 0;
-    emp.appendChild(el("h3", "", hasAnyChats ? "选择一个会话" : "按需加载会话"));
-    emp.appendChild(el(
-      "p",
-      "",
-      hasAnyChats
-        ? "从左侧选择任意会话开始交流，或按 ⌘K 瞬间跳转。消息仅驻留内存，所有 AI 起草回复均需你确认后才会发送。"
-        : "选择为每个已连接渠道加载全部会话，或仅挑选指定会话（仅存元数据，正文与头像 0 落盘）。"
-    ));
     const readyCard = !hasAnyChats ? buildReadinessCard() : null;
     if (readyCard) {
+      emp.appendChild(el("h3", "", "快速完成准备"));
+      emp.appendChild(el("p", "", "按下方 3 步完成配置后，即可在同一窗口收发多渠道消息并与本机 AI 实时协作。"));
       readyCard.style.marginTop = "14px";
       emp.appendChild(readyCard);
-    } else if (!hasAnyChats) {
-      const btnRow = el("div", "row-inline");
-      btnRow.style.marginTop = "6px";
-      const pickBtn = el("button", "btn primary sm pill", "选择加载范围");
-      pickBtn.type = "button";
-      pickBtn.onclick = () => openSyncScopeSheet("conversations");
-      const setBtn = el("button", "btn sm pill", "渠道设置");
-      setBtn.type = "button";
-      setBtn.onclick = () => navigateToSetting("channels", "[data-plugins-section]");
-      btnRow.appendChild(pickBtn);
-      btnRow.appendChild(setBtn);
-      emp.appendChild(btnRow);
+    } else {
+      emp.appendChild(el("h3", "", hasAnyChats ? "选择一个会话" : "按需加载会话"));
+      emp.appendChild(el(
+        "p",
+        "",
+        hasAnyChats
+          ? "从左侧选择任意会话开始交流，或按 ⌘K 瞬间跳转。消息仅驻留内存，所有 AI 起草回复均需你确认后才会发送。"
+          : "选择为每个已连接渠道加载全部会话，或仅挑选指定会话（仅存元数据，正文与头像 0 落盘）。"
+      ));
+      if (!hasAnyChats) {
+        const btnRow = el("div", "row-inline");
+        btnRow.style.marginTop = "6px";
+        const pickBtn = el("button", "btn primary sm pill", "选择加载范围");
+        pickBtn.type = "button";
+        pickBtn.onclick = () => openSyncScopeSheet("conversations");
+        const setBtn = el("button", "btn sm pill", "渠道设置");
+        setBtn.type = "button";
+        setBtn.onclick = () => navigateToSetting("channels", "[data-plugins-section]");
+        btnRow.appendChild(pickBtn);
+        btnRow.appendChild(setBtn);
+        emp.appendChild(btnRow);
+      }
     }
     stage.appendChild(emp);
     root.appendChild(stage);
@@ -10851,7 +11358,7 @@ function renderGoalsWorkspace(root) {
   const hdr = el("div", "pane-header");
   hdr.setAttribute("data-drag-region", "true");
   hdr.appendChild(el("div", "hdr-name", "AI 任务编排"));
-  hdr.appendChild(el("span", "muted", "Goals & Dispatch"));
+  hdr.appendChild(el("span", "muted", "自然语言拆解与派发"));
   if (activeBreakers.length > 0) {
     const bPill = el("span", "dag-chip circuit_broken", "熔断保护 · " + activeBreakers.length);
     bPill.style.marginLeft = "auto";
@@ -11115,7 +11622,8 @@ function renderGoalsWorkspace(root) {
   const rNew = el("div", "ig-row stack");
 
   // 3 Clickable Real-World Goal Template Chips (Zero blank-page paralysis!)
-  const firstChat = buildUnifiedChats()[0] || null;
+  const allLoadedChats = buildUnifiedChats();
+  const firstChat = allLoadedChats[0] || null;
   const tplWrap = el("div", "");
   const tplLbl = el("div", "muted", "快速模板（点选即填）：");
   tplLbl.style.marginBottom = "6px";
@@ -11144,31 +11652,103 @@ function renderGoalsWorkspace(root) {
       steps: [{ step_id: "extract-actions", depends_on: [], required_capabilities: ["analyze"], outbound_delivery: false, input: "提取群聊关键结论、负责人与截止时间" }]
     }
   ];
-  const fg = el("div", "form-grid");
-  const dInp = el("input", "inp"); dInp.placeholder = "描述你想让 AI 完成的目标";
-  const cInp = el("input", "inp"); cInp.placeholder = "渠道（可选）";
-  const tInp = el("input", "inp"); tInp.placeholder = "目标会话（可选）";
-  const aOpts = [{ value: "", label: "无扩展动作（仅消息 / 计算）" }];
+
+  // Primary clean natural-language Goal description textarea
+  const dInp = el("textarea", "txt");
+  dInp.rows = 3;
+  dInp.placeholder = "描述你想让 AI 完成的目标，emo 会自动拆解并派发执行";
+  dInp.setAttribute("data-goal-desc-input", "true");
+
+  // Live connected channels & loaded conversations for Apple Frosted Dropdowns
+  const chOpts = [{ value: "", label: "自动选择" }];
+  const seenCh = new Set();
+  for (const pl of (latestState.plugins || [])) {
+    if (!pl.enabled && !pl.connected) continue;
+    const cid = pl.channel_id || pl.id;
+    if (!cid || seenCh.has(cid)) continue;
+    seenCh.add(cid);
+    chOpts.push({
+      value: cid,
+      label: channelDisplayName(cid),
+      dotColor: pl.connected ? "#10b981" : "#f59e0b"
+    });
+  }
+  for (const ch of allLoadedChats) {
+    if (!ch.channel_id || seenCh.has(ch.channel_id)) continue;
+    seenCh.add(ch.channel_id);
+    chOpts.push({
+      value: ch.channel_id,
+      label: channelDisplayName(ch.channel_id),
+      dotColor: "#10b981"
+    });
+  }
+
+  const buildTargetOptions = (selectedChannel) => {
+    const out = [{ value: "", label: "自动匹配" }];
+    for (const c of allLoadedChats) {
+      if (selectedChannel && c.channel_id !== selectedChannel) continue;
+      const chLbl = c.channel_display_name || channelDisplayName(c.channel_id);
+      const tLbl = (c.title || c.conversation_id) + (selectedChannel ? "" : (" · " + chLbl));
+      out.push({ value: c.conversation_id, label: tLbl });
+    }
+    return out;
+  };
+
+  let customStepsTouched = false;
+  let selectedTemplateSteps = null;
+
+  const tSel = buildAppleDropdown({
+    options: buildTargetOptions(""),
+    value: "",
+    variant: "field",
+    title: "目标会话（可选）",
+    ariaLabel: "目标会话（可选）"
+  });
+  tSel.setAttribute("data-goal-target-select", "true");
+
+  const cSel = buildAppleDropdown({
+    options: chOpts,
+    value: "",
+    variant: "field",
+    title: "渠道（可选）",
+    ariaLabel: "渠道（可选）",
+    onChange: (nextCh) => {
+      tSel.setOptions(buildTargetOptions(nextCh));
+    }
+  });
+  cSel.setAttribute("data-goal-channel-select", "true");
+
+  // Advanced orchestration controls (collapsed by default!)
+  const aOpts = [{ value: "", label: "无扩展动作（仅消息与分析）" }];
   for (const pl of (latestState.plugins || [])) {
     for (const act of (pl.actions || [])) {
       aOpts.push({
         value: pl.channel_id + ":" + act.name,
-        label: pl.channel_id + " · " + act.name + (act.requires_approval ? "（需确认）" : "")
+        label: channelDisplayName(pl.channel_id) + " · " + act.name + (act.requires_approval ? "（需确认）" : "")
       });
     }
   }
   const apInp = el("input", "inp mono");
-  apInp.placeholder = '{"message":"hello"}';
+  apInp.placeholder = '{"key":"value"}';
   const sTxt = el("textarea", "txt mono");
-  sTxt.value = '[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"Analyze context"}]';
+  sTxt.value = '[{"step_id":"step-1","depends_on":[],"required_capabilities":["analyze"],"outbound_delivery":false,"input":"分析上下文并生成结果"}]';
+  sTxt.addEventListener("input", () => { customStepsTouched = true; });
+
   for (const tpl of goalTemplates) {
     const tb = el("button", "template-chip", tpl.label);
     tb.type = "button";
     tb.setAttribute("data-goal-template", tpl.id);
     tb.onclick = () => {
       dInp.value = tpl.desc;
-      if (firstChat && !cInp.value.trim()) cInp.value = firstChat.channel_id;
-      if (firstChat && !tInp.value.trim()) tInp.value = firstChat.conversation_id;
+      selectedTemplateSteps = tpl.steps;
+      customStepsTouched = false;
+      if (firstChat && !cSel.value) {
+        cSel.value = firstChat.channel_id;
+        tSel.setOptions(buildTargetOptions(firstChat.channel_id));
+      }
+      if (firstChat && !tSel.value) {
+        tSel.value = firstChat.conversation_id;
+      }
       sTxt.value = JSON.stringify(tpl.steps, null, 2);
       showToast("已填充模板：" + tpl.label);
     };
@@ -11176,15 +11756,37 @@ function renderGoalsWorkspace(root) {
   }
   tplWrap.appendChild(tplRow);
   rNew.appendChild(tplWrap);
+
+  const lfDesc = el("label", "fld");
+  lfDesc.appendChild(el("span", "", "目标描述"));
+  lfDesc.appendChild(dInp);
+  rNew.appendChild(lfDesc);
+
+  const fgPrimary = el("div", "form-grid");
+  for (const [l, n] of [
+    ["渠道（可选）", cSel],
+    ["目标会话（可选）", tSel]
+  ]) {
+    const f = el("label", "fld");
+    f.appendChild(el("span", "", l));
+    f.appendChild(n);
+    fgPrimary.appendChild(f);
+  }
+  rNew.appendChild(fgPrimary);
+
   const aSel = buildAppleDropdown({
     options: aOpts,
     value: "",
     variant: "field",
-    title: "Plugin Extension Action",
+    title: "插件扩展动作",
+    ariaLabel: "插件扩展动作",
     onChange: (val) => {
       if (!val) return;
       const [ch, actName] = val.split(":");
-      if (!cInp.value.trim()) cInp.value = ch;
+      if (!cSel.value && seenCh.has(ch)) {
+        cSel.value = ch;
+        tSel.setOptions(buildTargetOptions(ch));
+      }
       let paramsObj = {};
       if (apInp.value.trim()) {
         try { paramsObj = JSON.parse(apInp.value); } catch (_) {}
@@ -11195,30 +11797,50 @@ function renderGoalsWorkspace(root) {
           arr[0].plugin_action = actName;
           arr[0].action_params = paramsObj;
           sTxt.value = JSON.stringify(arr, null, 2);
+          customStepsTouched = true;
         }
       } catch (_) {}
     }
   });
 
+  // Collapsed Apple-style Advanced Disclosure (zero raw JSON/English visible by default!)
+  const advWrap = el("div", "goals-adv-wrap");
+  const advToggle = el("button", "goals-adv-toggle", "▸ 高级编排选项（自定义步骤与动作）");
+  advToggle.type = "button";
+  advToggle.setAttribute("aria-expanded", "false");
+  advToggle.setAttribute("data-goals-advanced-toggle", "true");
+
+  const advPanel = el("div", "goals-adv-panel");
+  advPanel.hidden = true;
+  advPanel.setAttribute("data-goals-advanced-panel", "true");
+
+  const fgAdv = el("div", "form-grid");
   for (const [l, n] of [
-    ["描述", dInp],
-    ["渠道", cInp],
-    ["目标会话", tInp],
-    ["Plugin Extension Action", aSel],
-    ["Action Params JSON", apInp]
+    ["插件扩展动作", aSel],
+    ["动作参数 (JSON)", apInp]
   ]) {
     const f = el("label", "fld");
     f.appendChild(el("span", "", l));
     f.appendChild(n);
-    fg.appendChild(f);
+    fgAdv.appendChild(f);
   }
-  rNew.appendChild(fg);
+  advPanel.appendChild(fgAdv);
 
   const lfSteps = el("label", "fld");
   lfSteps.style.marginBottom = "0";
-  lfSteps.appendChild(el("span", "", "执行步骤 DAG (JSON)"));
+  lfSteps.appendChild(el("span", "", "自定义执行步骤 (JSON)"));
   lfSteps.appendChild(sTxt);
-  rNew.appendChild(lfSteps);
+  advPanel.appendChild(lfSteps);
+
+  advToggle.onclick = () => {
+    const nextOpen = advPanel.hidden;
+    advPanel.hidden = !nextOpen;
+    advToggle.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+    advToggle.textContent = (nextOpen ? "▾ " : "▸ ") + "高级编排选项（自定义步骤与动作）";
+  };
+  advWrap.appendChild(advToggle);
+  advWrap.appendChild(advPanel);
+  rNew.appendChild(advWrap);
   cardNew.appendChild(rNew);
 
   const fNew = el("div", "ig-footer-row");
@@ -11232,17 +11854,32 @@ function renderGoalsWorkspace(root) {
       });
       return;
     }
-    if (!dInp.value.trim()) {
+    const descText = dInp.value.trim();
+    if (!descText) {
       showToast("请先填写目标描述或点选上方快速模板", true);
       dInp.focus();
       return;
     }
     let steps;
-    try { steps = JSON.parse(sTxt.value); }
-    catch (e) { showToast("步骤 JSON 格式有误: " + e.message, true); return; }
+    if (customStepsTouched || !advPanel.hidden) {
+      try { steps = JSON.parse(sTxt.value); }
+      catch (e) { showToast("步骤 JSON 格式有误: " + e.message, true); return; }
+    } else if (selectedTemplateSteps) {
+      steps = JSON.parse(JSON.stringify(selectedTemplateSteps));
+    } else {
+      steps = [{
+        step_id: "step-1",
+        depends_on: [],
+        required_capabilities: ["analyze"],
+        outbound_delivery: false,
+        input: descText
+      }];
+    }
+    let chosenChannel = cSel.value || "";
+    const chosenTarget = tSel.value || "";
     if (aSel.value && Array.isArray(steps) && steps.length > 0 && !steps[0].plugin_action) {
       const [ch, actName] = aSel.value.split(":");
-      if (!cInp.value.trim()) cInp.value = ch;
+      if (!chosenChannel) chosenChannel = ch;
       steps[0].plugin_action = actName;
       if (apInp.value.trim()) {
         try { steps[0].action_params = JSON.parse(apInp.value); }
@@ -11251,12 +11888,14 @@ function renderGoalsWorkspace(root) {
     }
     try {
       await api("/api/goals", "POST", {
-        description: dInp.value.trim(),
-        channel: cInp.value.trim() || undefined,
-        target: tInp.value.trim() || undefined,
+        description: descText,
+        channel: chosenChannel || undefined,
+        target: chosenTarget || undefined,
         steps, auto_dispatch: true
       });
       dInp.value = "";
+      selectedTemplateSteps = null;
+      customStepsTouched = false;
       showToast("已创建并派发目标");
       await refresh();
     } catch (e) { showToast(e.message, true); }

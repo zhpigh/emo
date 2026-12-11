@@ -312,8 +312,11 @@ fn stage3_full_closure_auto_surface_plugin_action_approval_ui_and_zero_disk_body
         "emo ui must render live RSI Runtime Health panel"
     );
     assert!(
-        html.contains("Plugin Extension Action"),
-        "emo ui Goals panel must allow dispatching a goal step with a plugin extension action"
+        html.contains("插件扩展动作")
+            && html.contains("高级编排选项（自定义步骤与动作）")
+            && !html.contains("Plugin Extension Action")
+            && !html.contains("Action Params JSON"),
+        "emo ui Goals panel must collapse advanced plugin extension action & JSON options under Chinese disclosure"
     );
 
     // 3. Spawn TWO real `emo mcp` AI actors: AI-A (`analyze`) and AI-B (`deliver`, `publish`).

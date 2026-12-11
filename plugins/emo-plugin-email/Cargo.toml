@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 base64 = { version = "0.22", default-features = false, features = ["std"] }
 emo-proto = { path = "../../crates/emo-proto" }
+encoding_rs = "0.8"
 hex = { version = "0.4", default-features = false, features = ["std"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
