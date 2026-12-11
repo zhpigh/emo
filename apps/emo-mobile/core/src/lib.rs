@@ -28,7 +28,10 @@ pub use bridge::{MobileEngine, handle_bridge_request};
 pub use crypto::{
     CryptoError, EncryptedFrame, EncryptedSession, FrameDirection, SessionRole, X25519Keypair,
 };
-pub use ffi::{emo_mobile_dispatch_json, emo_mobile_free_string, emo_mobile_version};
+pub use ffi::{
+    emo_mobile_disk_body_bytes, emo_mobile_dispatch_json, emo_mobile_free_string,
+    emo_mobile_parse_pairing_uri, emo_mobile_version,
+};
 pub use pairing::{
     PairingError, PairingPayload, PairingPreview, PersistedDeviceMetadata, compute_key_fingerprint,
     decode_public_key, encode_key_b64, format_pairing_uri, parse_pairing_uri,
