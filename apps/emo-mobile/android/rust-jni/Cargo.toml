@@ -1,0 +1,27 @@
+[workspace]
+members = ["."]
+resolver = "3"
+
+[package]
+name = "emo-mobile-core-jni"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+description = "Thin panic-safe JNI bindings exposing the shared emo-mobile-core Rust engine to native Android."
+
+[lib]
+name = "emo_mobile_core_jni"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+emo-mobile-core = { path = "../../core" }
+jni = { version = "0.21", default-features = false }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

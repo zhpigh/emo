@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plan-1 Flat 2D Swiss Interlock foreground vector derived from assets/emo-logo.svg,
+     centered inside the 66dp Android adaptive icon safe zone on a 108x108 viewport. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Upper-left interlocking U-hook (solid crisp white) -->
+    <path
+        android:pathData="M47.73,38.89 L39.74,46.87 A10.08,10.08 0 0,0 54.00,61.13 L61.13,54.00"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5.76"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Lower-right interlocking U-hook (solid flat emerald #10B981, exact 180-deg symmetry) -->
+    <path
+        android:pathData="M60.27,69.11 L68.26,61.13 A10.08,10.08 0 0,0 54.00,46.87 L46.87,54.00"
+        android:strokeColor="#10B981"
+        android:strokeWidth="5.76"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
