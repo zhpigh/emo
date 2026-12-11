@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use emo_core::{
 use emo_proto::{
     Actor, ActorKind, ChannelStatus, DeliveryStatus, IpcCommand, IpcRequest, IpcResponse,
     MAX_FRAME_BYTES, MessageView, PROTOCOL_VERSION, ResponderPolicy, ResponderScope, RosterSource,
-    SessionState,
+    SessionState, sanitize_avatar_data_uri,
 };
 use emo_store::FactStore;
 use fs2::FileExt;
@@ -35,6 +36,72 @@ pub struct DaemonConfig {
     pub home: EmoHome,
 }
 
+const MAX_LIVE_VISUAL_CACHE: usize = 512;
+
+/// Strictly in-memory visual metadata cache (avatars + group owner info).
+/// NEVER persisted to SQLite or disk.
+#[derive(Debug, Clone, Default)]
+struct LiveVisualMeta {
+    avatar: Option<String>,
+    owner_name: Option<String>,
+    owner_avatar: Option<String>,
+}
+
+#[derive(Default)]
+struct LiveVisualCache {
+    entries: HashMap<(String, String), LiveVisualMeta>,
+    order: VecDeque<(String, String)>,
+}
+
+impl LiveVisualCache {
+    fn upsert(
+        &mut self,
+        channel: &str,
+        id: &str,
+        avatar: Option<&str>,
+        owner_name: Option<&str>,
+        owner_avatar: Option<&str>,
+    ) {
+        let clean_avatar = avatar.and_then(sanitize_avatar_data_uri);
+        let clean_owner_avatar = owner_avatar.and_then(sanitize_avatar_data_uri);
+        let clean_owner_name = owner_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            .map(str::to_owned);
+        if clean_avatar.is_none() && clean_owner_name.is_none() && clean_owner_avatar.is_none() {
+            return;
+        }
+        let key = (channel.to_owned(), id.to_owned());
+        let is_new = !self.entries.contains_key(&key);
+        let slot = self.entries.entry(key.clone()).or_default();
+        if let Some(av) = clean_avatar {
+            slot.avatar = Some(av);
+        }
+        if let Some(on) = clean_owner_name {
+            slot.owner_name = Some(on);
+        }
+        if let Some(oa) = clean_owner_avatar {
+            slot.owner_avatar = Some(oa);
+        }
+        if is_new {
+            self.order.push_back(key);
+            while self.order.len() > MAX_LIVE_VISUAL_CACHE {
+                if let Some(old) = self.order.pop_front() {
+                    self.entries.remove(&old);
+                }
+            }
+        }
+    }
+
+    fn get(&self, channel: &str, id: &str) -> Option<&LiveVisualMeta> {
+        self.entries.get(&(channel.to_owned(), id.to_owned()))
+    }
+
+    fn has_channel(&self, channel: &str) -> bool {
+        self.entries.keys().any(|(ch, _)| ch == channel)
+    }
+}
+
 struct CoreState {
     ring: RingBuffer,
     approvals: ApprovalEngine,
@@ -43,6 +110,7 @@ struct CoreState {
     responder: ResponderEngine,
     dispatch: DispatchEngine,
     pairing: PairingManager,
+    live_visuals: LiveVisualCache,
     store: FactStore,
 }
 
@@ -370,6 +438,7 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
         responder,
         dispatch: DispatchEngine::new(),
         pairing: PairingManager::new(&config.home.root().display().to_string()),
+        live_visuals: LiveVisualCache::default(),
         store,
     }));
     let inbound_notify = Arc::new(Notify::new());
@@ -755,7 +824,16 @@ pub(crate) async fn dispatch_authenticated_command(
                 .await
                 .unwrap_or_default();
             let ring_convs = {
-                let guard = rt.core.lock().expect("core lock poisoned");
+                let mut guard = rt.core.lock().expect("core lock poisoned");
+                for (ch, pc) in &plugin_convs {
+                    guard.live_visuals.upsert(
+                        ch,
+                        &pc.conversation_id,
+                        pc.avatar.as_deref(),
+                        pc.owner_name.as_deref(),
+                        pc.owner_avatar.as_deref(),
+                    );
+                }
                 guard.ring.conversations(channel.as_deref())
             };
 
@@ -782,22 +860,73 @@ pub(crate) async fn dispatch_authenticated_command(
                                 obj.insert("last_timestamp_ms".into(), json!(ts));
                             }
                         }
+                        if let Some(av) = pc.avatar.as_deref().and_then(sanitize_avatar_data_uri) {
+                            obj.insert("avatar".into(), json!(av));
+                        }
+                        if let Some(ref on) = pc.owner_name {
+                            obj.insert("owner_name".into(), json!(on));
+                        }
+                        if let Some(oa) = pc
+                            .owner_avatar
+                            .as_deref()
+                            .and_then(sanitize_avatar_data_uri)
+                        {
+                            obj.insert("owner_avatar".into(), json!(oa));
+                        }
                     }
                 } else {
-                    merged.insert(
-                        key,
-                        json!({
-                            "channel": ch,
-                            "conversation_id": pc.conversation_id,
-                            "title": pc.title,
-                            "kind": pc.kind,
-                            "unread_count": pc.unread_count,
-                            "last_message_id": "",
-                            "last_timestamp_ms": pc.last_activity_ms.unwrap_or(0),
-                            "last_seq": 0,
-                            "message_count": 0,
-                        }),
+                    let mut obj = serde_json::Map::new();
+                    obj.insert("channel".into(), json!(ch));
+                    obj.insert("conversation_id".into(), json!(pc.conversation_id));
+                    obj.insert("title".into(), json!(pc.title));
+                    obj.insert("kind".into(), json!(pc.kind));
+                    obj.insert("unread_count".into(), json!(pc.unread_count));
+                    obj.insert("last_message_id".into(), json!(""));
+                    obj.insert(
+                        "last_timestamp_ms".into(),
+                        json!(pc.last_activity_ms.unwrap_or(0)),
                     );
+                    obj.insert("last_seq".into(), json!(0));
+                    obj.insert("message_count".into(), json!(0));
+                    if let Some(av) = pc.avatar.as_deref().and_then(sanitize_avatar_data_uri) {
+                        obj.insert("avatar".into(), json!(av));
+                    }
+                    if let Some(ref on) = pc.owner_name {
+                        obj.insert("owner_name".into(), json!(on));
+                    }
+                    if let Some(oa) = pc
+                        .owner_avatar
+                        .as_deref()
+                        .and_then(sanitize_avatar_data_uri)
+                    {
+                        obj.insert("owner_avatar".into(), json!(oa));
+                    }
+                    merged.insert(key, serde_json::Value::Object(obj));
+                }
+            }
+            // Enrich any ring-only or partial conversations purely in memory from live visual cache.
+            {
+                let guard = rt.core.lock().expect("core lock poisoned");
+                for ((ch, cid), val) in &mut merged {
+                    if let Some(meta) = guard.live_visuals.get(ch, cid)
+                        && let Some(obj) = val.as_object_mut()
+                    {
+                        if !obj.contains_key("avatar")
+                            && let Some(ref av) = meta.avatar
+                        {
+                            obj.insert("avatar".into(), json!(av));
+                        }
+                        if !obj.contains_key("owner_name")
+                            && let Some(ref on) = meta.owner_name
+                        {
+                            obj.insert("owner_name".into(), json!(on));
+                        }
+                        if !obj.contains_key("owner_avatar")
+                            && let Some(ref oa) = meta.owner_avatar
+                        {
+                            obj.insert("owner_avatar".into(), json!(oa));
+                        }
+                    }
                 }
             }
             let mut conversations: Vec<serde_json::Value> = merged.into_values().collect();
@@ -815,17 +944,41 @@ pub(crate) async fn dispatch_authenticated_command(
                 .await
             {
                 Ok(items) => {
+                    {
+                        let mut guard = rt.core.lock().expect("core lock poisoned");
+                        for (ch, c) in &items {
+                            guard.live_visuals.upsert(
+                                ch,
+                                &c.conversation_id,
+                                c.avatar.as_deref(),
+                                c.owner_name.as_deref(),
+                                c.owner_avatar.as_deref(),
+                            );
+                        }
+                    }
                     let conversations: Vec<_> = items
                         .into_iter()
                         .map(|(ch, c)| {
-                            json!({
-                                "channel": ch,
-                                "conversation_id": c.conversation_id,
-                                "title": c.title,
-                                "kind": c.kind,
-                                "unread_count": c.unread_count,
-                                "last_activity_ms": c.last_activity_ms,
-                            })
+                            let mut obj = serde_json::Map::new();
+                            obj.insert("channel".into(), json!(ch));
+                            obj.insert("conversation_id".into(), json!(c.conversation_id));
+                            obj.insert("title".into(), json!(c.title));
+                            obj.insert("kind".into(), json!(c.kind));
+                            obj.insert("unread_count".into(), json!(c.unread_count));
+                            obj.insert("last_activity_ms".into(), json!(c.last_activity_ms));
+                            if let Some(av) = c.avatar.as_deref().and_then(sanitize_avatar_data_uri)
+                            {
+                                obj.insert("avatar".into(), json!(av));
+                            }
+                            if let Some(ref on) = c.owner_name {
+                                obj.insert("owner_name".into(), json!(on));
+                            }
+                            if let Some(oa) =
+                                c.owner_avatar.as_deref().and_then(sanitize_avatar_data_uri)
+                            {
+                                obj.insert("owner_avatar".into(), json!(oa));
+                            }
+                            serde_json::Value::Object(obj)
                         })
                         .collect();
                     IpcResponse::ok(req_id, json!({ "conversations": conversations }))
@@ -844,16 +997,32 @@ pub(crate) async fn dispatch_authenticated_command(
                 .await
             {
                 Ok(items) => {
+                    {
+                        let mut guard = rt.core.lock().expect("core lock poisoned");
+                        for (ch, c) in &items {
+                            guard.live_visuals.upsert(
+                                ch,
+                                &c.contact_id,
+                                c.avatar.as_deref(),
+                                None,
+                                None,
+                            );
+                        }
+                    }
                     let contacts: Vec<_> = items
                         .into_iter()
                         .map(|(ch, c)| {
-                            json!({
-                                "channel": ch,
-                                "contact_id": c.contact_id,
-                                "display_name": c.display_name,
-                                "kind": c.kind,
-                                "handle": c.handle,
-                            })
+                            let mut obj = serde_json::Map::new();
+                            obj.insert("channel".into(), json!(ch));
+                            obj.insert("contact_id".into(), json!(c.contact_id));
+                            obj.insert("display_name".into(), json!(c.display_name));
+                            obj.insert("kind".into(), json!(c.kind));
+                            obj.insert("handle".into(), json!(c.handle));
+                            if let Some(av) = c.avatar.as_deref().and_then(sanitize_avatar_data_uri)
+                            {
+                                obj.insert("avatar".into(), json!(av));
+                            }
+                            serde_json::Value::Object(obj)
                         })
                         .collect();
                     IpcResponse::ok(req_id, json!({ "contacts": contacts }))
@@ -1593,16 +1762,66 @@ pub(crate) async fn dispatch_authenticated_command(
             ai_only,
         } => {
             let channels = rt.plugins.list_channels().await.unwrap_or_default();
-            let mut entries = {
+            let (mut entries, cold_channels) = {
                 let guard = rt.core.lock().expect("core lock poisoned");
-                guard
+                let list = guard
                     .roster
-                    .list(channel.as_deref(), group_tag.as_deref(), ai_only)
+                    .list(channel.as_deref(), group_tag.as_deref(), ai_only);
+                let cold: HashSet<String> = list
+                    .iter()
+                    .map(|e| e.channel_id.clone())
+                    .filter(|ch| !guard.live_visuals.has_channel(ch))
+                    .collect();
+                (list, cold)
             };
-            // Keep channel display names fresh from installed/running plugin manifests.
-            for entry in &mut entries {
-                if let Some(ch) = channels.iter().find(|c| c.channel_id == entry.channel_id) {
-                    entry.channel_display_name = ch.display_name.clone();
+            // Warm in-memory visual cache for any channel present in the roster (strictly RAM-only).
+            for ch in cold_channels {
+                if let Ok(convs) = rt.plugins.list_plugin_conversations(Some(&ch), None).await {
+                    let mut guard = rt.core.lock().expect("core lock poisoned");
+                    for (cid_ch, pc) in &convs {
+                        guard.live_visuals.upsert(
+                            cid_ch,
+                            &pc.conversation_id,
+                            pc.avatar.as_deref(),
+                            pc.owner_name.as_deref(),
+                            pc.owner_avatar.as_deref(),
+                        );
+                    }
+                }
+                if let Ok(contacts) = rt.plugins.list_contacts(Some(&ch), None, Some(100)).await {
+                    let mut guard = rt.core.lock().expect("core lock poisoned");
+                    for (cid_ch, ct) in &contacts {
+                        guard.live_visuals.upsert(
+                            cid_ch,
+                            &ct.contact_id,
+                            ct.avatar.as_deref(),
+                            None,
+                            None,
+                        );
+                    }
+                }
+            }
+            // Keep channel display names fresh and enrich avatar/owner metadata purely in RAM.
+            {
+                let guard = rt.core.lock().expect("core lock poisoned");
+                for entry in &mut entries {
+                    if let Some(ch) = channels.iter().find(|c| c.channel_id == entry.channel_id) {
+                        entry.channel_display_name = ch.display_name.clone();
+                    }
+                    if let Some(meta) = guard
+                        .live_visuals
+                        .get(&entry.channel_id, &entry.conversation_id)
+                    {
+                        if entry.avatar.is_none() {
+                            entry.avatar = meta.avatar.clone();
+                        }
+                        if entry.owner_avatar.is_none() {
+                            entry.owner_avatar = meta.owner_avatar.clone();
+                        }
+                        if entry.owner_name.is_none() {
+                            entry.owner_name = meta.owner_name.clone();
+                        }
+                    }
                 }
             }
             IpcResponse::ok(req_id, json!({ "roster": entries }))
@@ -1635,9 +1854,20 @@ pub(crate) async fn dispatch_authenticated_command(
                 group_tag,
                 now_ms,
             ) {
-                Ok(entry) => {
+                Ok(mut entry) => {
                     if let Err(err) = guard.store.upsert_roster_entry(&entry) {
                         tracing::warn!(error = %err, "failed to persist roster entry");
+                    }
+                    // Enrich returned response purely in RAM (never persisted to SQLite).
+                    if let Some(meta) = guard
+                        .live_visuals
+                        .get(&entry.channel_id, &entry.conversation_id)
+                    {
+                        entry.avatar = meta.avatar.clone();
+                        entry.owner_avatar = meta.owner_avatar.clone();
+                        if entry.owner_name.is_none() {
+                            entry.owner_name = meta.owner_name.clone();
+                        }
                     }
                     IpcResponse::ok(req_id, json!({ "entry": entry }))
                 }

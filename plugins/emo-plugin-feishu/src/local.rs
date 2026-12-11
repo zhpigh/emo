@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
+use crate::avatar::{AvatarCache, extract_avatar_url};
 use crate::config::CHANNEL_ID;
 use crate::transport::now_unix_ms;
 
@@ -1172,12 +1173,37 @@ pub fn extract_lark_message_text(item: &Value) -> String {
     raw.to_owned()
 }
 
-/// Parse `lark-cli im +chat-list` JSON into `PluginConversation` entries.
-pub fn parse_lark_chat_list(
+const MAX_USER_PROFILE_CACHE: usize = 500;
+const MAX_BATCH_USER_LOOKUPS: usize = 40;
+
+#[derive(Debug, Clone, Default)]
+pub struct CachedUserProfile {
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedLarkChat {
+    pub conversation: PluginConversation,
+    pub avatar_url: Option<String>,
+    pub owner_id: Option<String>,
+    pub p2p_target_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedLarkContact {
+    pub contact: PluginContact,
+    pub open_id: String,
+    pub avatar_url: Option<String>,
+    pub p2p_chat_id: Option<String>,
+}
+
+/// Parse `lark-cli im +chat-list` JSON into detailed entries including `avatar`, `owner_id`, and `p2p_target_id`.
+pub fn parse_lark_chat_list_detailed(
     val: &Value,
     p2p_names: &HashMap<String, String>,
     max: usize,
-) -> Vec<PluginConversation> {
+) -> Vec<ParsedLarkChat> {
     let items = val
         .pointer("/data/chats")
         .or_else(|| val.pointer("/data/items"))
@@ -1216,22 +1242,52 @@ pub fn parse_lark_chat_list(
                 .get("last_message_create_time")
                 .or_else(|| item.get("update_time"))
                 .map(|v| parse_lark_timestamp_ms(Some(v)));
-            Some(PluginConversation {
-                conversation_id: id.to_owned(),
-                title,
-                kind,
-                unread_count: 0,
-                last_activity_ms,
+            let avatar_url = extract_avatar_url(item);
+            let owner_id = item
+                .get("owner_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let p2p_target_id = item
+                .get("p2p_target_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Some(ParsedLarkChat {
+                conversation: PluginConversation {
+                    conversation_id: id.to_owned(),
+                    title,
+                    kind,
+                    unread_count: 0,
+                    last_activity_ms,
+                    avatar: None,
+                    owner_name: None,
+                    owner_avatar: None,
+                },
+                avatar_url,
+                owner_id,
+                p2p_target_id,
             })
         })
         .collect()
 }
 
-/// Parse `lark-cli contact +search-user` JSON into `PluginContact` entries and `(p2p_chat_id, name)` pairs.
-pub fn parse_lark_contact_list(
+/// Parse `lark-cli im +chat-list` JSON into `PluginConversation` entries.
+pub fn parse_lark_chat_list(
     val: &Value,
+    p2p_names: &HashMap<String, String>,
     max: usize,
-) -> (Vec<PluginContact>, Vec<(String, String)>) {
+) -> Vec<PluginConversation> {
+    parse_lark_chat_list_detailed(val, p2p_names, max)
+        .into_iter()
+        .map(|entry| entry.conversation)
+        .collect()
+}
+
+/// Parse `lark-cli contact +search-user` JSON into detailed contact entries with `open_id` and `avatar_url`.
+pub fn parse_lark_contact_list_detailed(val: &Value, max: usize) -> Vec<ParsedLarkContact> {
     let items = val
         .pointer("/data/users")
         .or_else(|| val.pointer("/data/items"))
@@ -1239,10 +1295,9 @@ pub fn parse_lark_contact_list(
         .or_else(|| val.get("items"))
         .and_then(Value::as_array);
     let Some(items) = items else {
-        return (Vec::new(), Vec::new());
+        return Vec::new();
     };
-    let mut contacts = Vec::new();
-    let mut p2p_pairs = Vec::new();
+    let mut out = Vec::new();
     for u in items.iter().take(max) {
         let Some(id) = u
             .get("open_id")
@@ -1268,20 +1323,42 @@ pub fn parse_lark_contact_list(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        if let Some(p2p) = u
+        let p2p_chat_id = u
             .get("p2p_chat_id")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            p2p_pairs.push((p2p.to_owned(), name.to_owned()));
-        }
-        contacts.push(PluginContact {
-            contact_id: format!("user:{id}"),
-            display_name: name.to_owned(),
-            kind: PluginContactKind::Friend,
-            handle,
+            .map(str::to_owned);
+        let avatar_url = extract_avatar_url(u);
+        out.push(ParsedLarkContact {
+            contact: PluginContact {
+                contact_id: format!("user:{id}"),
+                display_name: name.to_owned(),
+                kind: PluginContactKind::Friend,
+                handle,
+                avatar: None,
+            },
+            open_id: id.to_owned(),
+            avatar_url,
+            p2p_chat_id,
         });
+    }
+    out
+}
+
+/// Parse `lark-cli contact +search-user` JSON into `PluginContact` entries and `(p2p_chat_id, name)` pairs.
+pub fn parse_lark_contact_list(
+    val: &Value,
+    max: usize,
+) -> (Vec<PluginContact>, Vec<(String, String)>) {
+    let detailed = parse_lark_contact_list_detailed(val, max);
+    let mut contacts = Vec::with_capacity(detailed.len());
+    let mut p2p_pairs = Vec::new();
+    for item in detailed {
+        if let Some(p2p) = item.p2p_chat_id {
+            p2p_pairs.push((p2p, item.contact.display_name.clone()));
+        }
+        contacts.push(item.contact);
     }
     (contacts, p2p_pairs)
 }
@@ -1390,6 +1467,9 @@ pub struct LocalFeishuAdapter {
     conversations: Mutex<Vec<PluginConversation>>,
     contacts: Mutex<Vec<PluginContact>>,
     p2p_names: Mutex<HashMap<String, String>>,
+    user_profiles: Mutex<HashMap<String, CachedUserProfile>>,
+    self_profile_loaded: Mutex<bool>,
+    avatar_cache: AvatarCache,
     messages: Mutex<HashMap<String, Vec<MessageView>>>,
     seen: Mutex<SeenMessageRing>,
     seq: Mutex<u64>,
@@ -1403,9 +1483,141 @@ impl LocalFeishuAdapter {
             conversations: Mutex::new(Vec::new()),
             contacts: Mutex::new(Vec::new()),
             p2p_names: Mutex::new(HashMap::new()),
+            user_profiles: Mutex::new(HashMap::new()),
+            self_profile_loaded: Mutex::new(false),
+            avatar_cache: AvatarCache::new(offline_mock),
             messages: Mutex::new(HashMap::new()),
             seen: Mutex::new(SeenMessageRing::new()),
             seq: Mutex::new(1),
+        }
+    }
+
+    async fn upsert_user_profile(
+        &self,
+        open_id: &str,
+        name: Option<String>,
+        avatar_url: Option<String>,
+    ) {
+        let clean_id = open_id.trim();
+        if clean_id.is_empty() {
+            return;
+        }
+        let mut guard = self.user_profiles.lock().await;
+        if guard.len() >= MAX_USER_PROFILE_CACHE
+            && !guard.contains_key(clean_id)
+            && let Some(evict) = guard.keys().next().cloned()
+        {
+            guard.remove(&evict);
+        }
+        let slot = guard.entry(clean_id.to_owned()).or_default();
+        if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+            slot.name = Some(n);
+        }
+        if let Some(a) = avatar_url.filter(|s| !s.trim().is_empty()) {
+            slot.avatar_url = Some(a);
+        }
+    }
+
+    async fn ensure_self_profile(&self) {
+        if !self.is_live_cli() {
+            return;
+        }
+        {
+            let mut loaded = self.self_profile_loaded.lock().await;
+            if *loaded {
+                return;
+            }
+            *loaded = true;
+        }
+        if let Ok(val) = run_lark_cli(&[
+            "api",
+            "GET",
+            "/open-apis/authen/v1/user_info",
+            "--as",
+            "user",
+        ])
+        .await
+        {
+            let data = val.get("data").unwrap_or(&val);
+            if let Some(open_id) = data
+                .get("open_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let name = data
+                    .get("name")
+                    .or_else(|| data.get("en_name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let avatar_url = extract_avatar_url(data);
+                self.upsert_user_profile(open_id, name, avatar_url).await;
+            }
+        }
+    }
+
+    /// Bounded single-call batch user resolution via `lark-cli contact +search-user --user-ids`.
+    /// Never makes per-user serial API loops.
+    async fn resolve_missing_user_profiles(&self, open_ids: &[String]) {
+        if !self.is_live_cli() || open_ids.is_empty() {
+            return;
+        }
+        let missing: Vec<String> = {
+            let profiles = self.user_profiles.lock().await;
+            let mut seen = HashSet::new();
+            open_ids
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| {
+                    s.starts_with("ou_")
+                        && !profiles.contains_key(*s)
+                        && seen.insert((*s).to_owned())
+                })
+                .take(MAX_BATCH_USER_LOOKUPS)
+                .map(str::to_owned)
+                .collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        let csv = missing.join(",");
+        if let Ok(val) = run_lark_cli(&[
+            "contact",
+            "+search-user",
+            "--as",
+            "user",
+            "--user-ids",
+            &csv,
+            "--json",
+        ])
+        .await
+        {
+            let detailed = parse_lark_contact_list_detailed(&val, MAX_BATCH_USER_LOOKUPS);
+            let mut p2p_updates = Vec::new();
+            for item in detailed {
+                if let Some(p2p) = item.p2p_chat_id {
+                    p2p_updates.push((p2p, item.contact.display_name.clone()));
+                }
+                self.upsert_user_profile(
+                    &item.open_id,
+                    Some(item.contact.display_name),
+                    item.avatar_url,
+                )
+                .await;
+            }
+            if !p2p_updates.is_empty() {
+                let mut map = self.p2p_names.lock().await;
+                for (cid, name) in p2p_updates {
+                    map.insert(cid, name);
+                }
+            }
+        }
+        // Record negative placeholders for unresolved IDs so repeated calls don't re-query them.
+        let mut profiles = self.user_profiles.lock().await;
+        for id in missing {
+            profiles.entry(id).or_default();
         }
     }
 
@@ -1448,7 +1660,79 @@ impl LocalFeishuAdapter {
             };
             if let Ok(val) = val {
                 let names = self.p2p_names.lock().await.clone();
-                let convs = parse_lark_chat_list(&val, &names, max);
+                let mut detailed = parse_lark_chat_list_detailed(&val, &names, max);
+
+                // Resolve group owner_ids + p2p_target_ids in a single bounded batch.
+                self.ensure_self_profile().await;
+                let mut needed_ids = Vec::new();
+                for item in &detailed {
+                    if item.conversation.kind != PluginConversationKind::Direct
+                        && let Some(ref oid) = item.owner_id
+                    {
+                        needed_ids.push(oid.clone());
+                    }
+                    if item.conversation.kind == PluginConversationKind::Direct
+                        && let Some(ref pid) = item.p2p_target_id
+                    {
+                        needed_ids.push(pid.clone());
+                    }
+                }
+                self.resolve_missing_user_profiles(&needed_ids).await;
+
+                // Collect avatar URLs to download concurrently (bounded LRU, <= 24 KiB, 2s timeout).
+                let profiles = self.user_profiles.lock().await.clone();
+                let mut urls_to_fetch = Vec::new();
+                for item in &mut detailed {
+                    if item.conversation.kind == PluginConversationKind::Direct
+                        && let Some(ref pid) = item.p2p_target_id
+                        && let Some(prof) = profiles.get(pid)
+                    {
+                        if item.conversation.title == item.conversation.conversation_id
+                            && let Some(ref name) = prof.name
+                        {
+                            item.conversation.title = name.clone();
+                        }
+                        if item.avatar_url.is_none()
+                            && let Some(ref u) = prof.avatar_url
+                        {
+                            item.avatar_url = Some(u.clone());
+                        }
+                    }
+                    if item.conversation.kind != PluginConversationKind::Direct
+                        && let Some(ref oid) = item.owner_id
+                        && let Some(prof) = profiles.get(oid)
+                    {
+                        if let Some(ref name) = prof.name {
+                            item.conversation.owner_name = Some(name.clone());
+                        }
+                        if let Some(ref u) = prof.avatar_url {
+                            urls_to_fetch.push(u.clone());
+                        }
+                    }
+                    if let Some(ref u) = item.avatar_url {
+                        urls_to_fetch.push(u.clone());
+                    }
+                }
+
+                let fetched_uris = self.avatar_cache.fetch_many(urls_to_fetch).await;
+                let mut convs = Vec::with_capacity(detailed.len());
+                for mut item in detailed {
+                    if let Some(ref u) = item.avatar_url
+                        && let Some(uri) = fetched_uris.get(u)
+                    {
+                        item.conversation.avatar = Some(uri.clone());
+                    }
+                    if item.conversation.kind != PluginConversationKind::Direct
+                        && let Some(ref oid) = item.owner_id
+                        && let Some(prof) = profiles.get(oid)
+                        && let Some(ref ou) = prof.avatar_url
+                        && let Some(uri) = fetched_uris.get(ou)
+                    {
+                        item.conversation.owner_avatar = Some(uri.clone());
+                    }
+                    convs.push(item.conversation);
+                }
+
                 if !convs.is_empty() {
                     *self.conversations.lock().await = convs.clone();
                 }
@@ -1497,12 +1781,53 @@ impl LocalFeishuAdapter {
             };
 
             if let Ok(val) = cli_res {
-                let (contacts, p2p_pairs) = parse_lark_contact_list(&val, max);
+                self.ensure_self_profile().await;
+                let detailed = parse_lark_contact_list_detailed(&val, max);
+                let mut urls_to_fetch = Vec::new();
+                let mut p2p_pairs = Vec::new();
+                for item in &detailed {
+                    if let Some(ref p2p) = item.p2p_chat_id {
+                        p2p_pairs.push((p2p.clone(), item.contact.display_name.clone()));
+                    }
+                    self.upsert_user_profile(
+                        &item.open_id,
+                        Some(item.contact.display_name.clone()),
+                        item.avatar_url.clone(),
+                    )
+                    .await;
+                    if let Some(ref u) = item.avatar_url {
+                        urls_to_fetch.push(u.clone());
+                    }
+                }
+                let profiles = self.user_profiles.lock().await.clone();
+                for item in &detailed {
+                    if item.avatar_url.is_none()
+                        && let Some(prof) = profiles.get(&item.open_id)
+                        && let Some(ref u) = prof.avatar_url
+                    {
+                        urls_to_fetch.push(u.clone());
+                    }
+                }
                 if !p2p_pairs.is_empty() {
                     let mut map = self.p2p_names.lock().await;
                     for (chat_id, name) in p2p_pairs {
                         map.insert(chat_id, name);
                     }
+                }
+                let fetched_uris = self.avatar_cache.fetch_many(urls_to_fetch).await;
+                let mut contacts = Vec::with_capacity(detailed.len());
+                for mut item in detailed {
+                    let url_opt = item.avatar_url.as_ref().or_else(|| {
+                        profiles
+                            .get(&item.open_id)
+                            .and_then(|p| p.avatar_url.as_ref())
+                    });
+                    if let Some(u) = url_opt
+                        && let Some(uri) = fetched_uris.get(u)
+                    {
+                        item.contact.avatar = Some(uri.clone());
+                    }
+                    contacts.push(item.contact);
                 }
                 if query.map(str::trim).is_none_or(str::is_empty) && !contacts.is_empty() {
                     *self.contacts.lock().await = contacts.clone();

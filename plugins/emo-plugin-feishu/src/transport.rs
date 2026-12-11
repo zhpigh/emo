@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use emo_proto::{
@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
+use crate::avatar::{AvatarCache, extract_avatar_url};
 use crate::config::{CHANNEL_ID, FeishuConfig};
 
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -81,15 +82,25 @@ struct CachedToken {
     expires_at: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+struct CachedRestUser {
+    name: Option<String>,
+    avatar_url: Option<String>,
+}
+
 pub struct FeishuRestClient {
     config: FeishuConfig,
     http: reqwest::Client,
     token: Mutex<Option<CachedToken>>,
     cached_bot_open_id: Mutex<Option<Option<String>>>,
+    user_cache: Mutex<HashMap<String, CachedRestUser>>,
+    avatar_cache: AvatarCache,
 }
 
 impl FeishuRestClient {
     pub fn new(config: FeishuConfig) -> Result<Self, RestError> {
+        let allow_loopback = config.domain_str().starts_with("http://127.0.0.1")
+            || config.domain_str().starts_with("http://localhost");
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .connect_timeout(Duration::from_secs(10))
@@ -104,6 +115,8 @@ impl FeishuRestClient {
             http,
             token: Mutex::new(None),
             cached_bot_open_id: Mutex::new(None),
+            user_cache: Mutex::new(HashMap::new()),
+            avatar_cache: AvatarCache::new(allow_loopback),
         })
     }
 
@@ -219,7 +232,14 @@ impl FeishuRestClient {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let mut out = Vec::with_capacity(items.len());
+        let profiles = self.user_cache.lock().await.clone();
+        struct PendingChat {
+            conv: PluginConversation,
+            avatar_url: Option<String>,
+            owner_avatar_url: Option<String>,
+        }
+        let mut pending = Vec::with_capacity(items.len());
+        let mut urls = Vec::new();
         for item in items {
             let Some(chat_id) = item.get("chat_id").and_then(Value::as_str) else {
                 continue;
@@ -239,14 +259,58 @@ impl FeishuRestClient {
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or(0);
-            out.push(PluginConversation {
-                conversation_id: chat_id.to_owned(),
-                title,
-                kind,
-                unread_count,
-                last_activity_ms: None,
+            let avatar_url = extract_avatar_url(&item);
+            if let Some(ref u) = avatar_url {
+                urls.push(u.clone());
+            }
+            let owner_id = item
+                .get("owner_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let (owner_name, owner_avatar_url) = if kind != PluginConversationKind::Direct
+                && let Some(oid) = owner_id
+                && let Some(prof) = profiles.get(oid)
+            {
+                if let Some(ref u) = prof.avatar_url {
+                    urls.push(u.clone());
+                }
+                (prof.name.clone(), prof.avatar_url.clone())
+            } else {
+                (None, None)
+            };
+            pending.push(PendingChat {
+                conv: PluginConversation {
+                    conversation_id: chat_id.to_owned(),
+                    title,
+                    kind,
+                    unread_count,
+                    last_activity_ms: None,
+                    avatar: None,
+                    owner_name,
+                    owner_avatar: None,
+                },
+                avatar_url,
+                owner_avatar_url,
             });
         }
+        let fetched = self.avatar_cache.fetch_many(urls).await;
+        let out = pending
+            .into_iter()
+            .map(|mut p| {
+                if let Some(ref u) = p.avatar_url
+                    && let Some(uri) = fetched.get(u)
+                {
+                    p.conv.avatar = Some(uri.clone());
+                }
+                if let Some(ref u) = p.owner_avatar_url
+                    && let Some(uri) = fetched.get(u)
+                {
+                    p.conv.owner_avatar = Some(uri.clone());
+                }
+                p.conv
+            })
+            .collect();
         Ok(out)
     }
 
@@ -275,6 +339,8 @@ impl FeishuRestClient {
             && let Ok(data) = parse_api::<Value>(response).await
             && let Some(items) = data.get("items").and_then(Value::as_array)
         {
+            let mut pending_contacts: Vec<(PluginContact, Option<String>)> = Vec::new();
+            let mut urls = Vec::new();
             for u in items {
                 let Some(open_id) = u.get("open_id").and_then(Value::as_str) else {
                     continue;
@@ -296,17 +362,49 @@ impl FeishuRestClient {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+                let avatar_url = extract_avatar_url(u);
+                {
+                    let mut cache = self.user_cache.lock().await;
+                    if cache.len() < 500 || cache.contains_key(open_id) {
+                        cache.insert(
+                            open_id.to_owned(),
+                            CachedRestUser {
+                                name: Some(name.clone()),
+                                avatar_url: avatar_url.clone(),
+                            },
+                        );
+                    }
+                }
                 if matches_query(&name, &cid, handle.as_deref(), needle.as_deref()) {
-                    out.push(PluginContact {
-                        contact_id: cid,
-                        display_name: name,
-                        kind: PluginContactKind::Friend,
-                        handle,
-                    });
+                    if let Some(ref u_url) = avatar_url {
+                        urls.push(u_url.clone());
+                    }
+                    pending_contacts.push((
+                        PluginContact {
+                            contact_id: cid,
+                            display_name: name,
+                            kind: PluginContactKind::Friend,
+                            handle,
+                            avatar: None,
+                        },
+                        avatar_url,
+                    ));
                 }
-                if out.len() >= max {
-                    return Ok(out);
+                if pending_contacts.len() >= max {
+                    break;
                 }
+            }
+            let fetched = self.avatar_cache.fetch_many(urls).await;
+            for (mut ct, av_url) in pending_contacts {
+                if let Some(ref u_url) = av_url
+                    && let Some(uri) = fetched.get(u_url)
+                {
+                    ct.avatar = Some(uri.clone());
+                }
+                out.push(ct);
+            }
+            if out.len() >= max {
+                return Ok(out);
             }
         }
 
@@ -326,6 +424,7 @@ impl FeishuRestClient {
                         display_name: ch.title,
                         kind,
                         handle: None,
+                        avatar: ch.avatar,
                     });
                 }
                 if out.len() >= max {

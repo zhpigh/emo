@@ -250,8 +250,14 @@
     transform: translateX(0);
   }
 
+  .pane-resizer {
+    display: none;
+  }
   @media (min-width: 900px) {
     /* 3-column WhatsApp Desktop layout for HarmonyOS PC (2in1) and wide tablets */
+    .chats-layout {
+      --list-pane-width: 312px;
+    }
     .app {
       flex-direction: row;
       padding-top: 0;
@@ -305,9 +311,43 @@
       display: inline-flex !important;
     }
     .roster-pane {
-      width: 312px;
+      width: var(--list-pane-width);
+      min-width: 0;
       flex-shrink: 0;
       border-right: 1px solid var(--hairline);
+    }
+    .pane-resizer {
+      display: block;
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: calc(var(--list-pane-width) - 3px);
+      width: 6px;
+      z-index: 25;
+      cursor: col-resize;
+      touch-action: none;
+      background: transparent;
+    }
+    .pane-resizer::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 2.5px;
+      width: 1px;
+      background: transparent;
+      transition: background-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .pane-resizer:hover::after,
+    .pane-resizer.dragging::after {
+      background: var(--accent);
+      box-shadow: 0 0 0 0.5px var(--accent-soft);
+    }
+    body.pane-resizing,
+    body.pane-resizing * {
+      cursor: col-resize !important;
+      user-select: none !important;
+      -webkit-user-select: none !important;
     }
     .roster-row:hover {
       background: var(--bg-hover);
@@ -316,6 +356,7 @@
       position: relative;
       transform: none !important;
       flex: 1;
+      min-width: 0;
     }
     .chat-back-btn {
       display: none !important;
@@ -411,6 +452,8 @@
     width: 44px;
     height: 44px;
     border-radius: 50%;
+    position: relative;
+    overflow: hidden;
     background: var(--accent-soft);
     color: var(--accent);
     font-weight: 700;
@@ -419,6 +462,49 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+  }
+  .avatar.has-img {
+    background: var(--bg-surface);
+  }
+  .avatar.has-img::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    .avatar.has-img::after {
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+    }
+  }
+  .avatar-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 50%;
+    display: block;
+  }
+  .owner-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .owner-av {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+    border: 1px solid rgba(0, 0, 0, 0.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    .owner-av {
+      border-color: rgba(255, 255, 255, 0.10);
+    }
   }
   .row-body {
     flex: 1;
@@ -792,6 +878,8 @@
           <div class="roster-list" id="rosterList"></div>
         </aside>
 
+        <div class="pane-resizer" id="paneResizer" role="separator" aria-orientation="vertical" aria-label="Resize conversations list" aria-valuemin="220" aria-valuemax="520" aria-valuenow="312" title="Drag to resize, double-click to reset"></div>
+
         <section class="chat-pane" id="chatPane">
           <div class="chat-header">
             <button class="chat-back-btn" id="chatBackBtn" type="button">‹ Back</button>
@@ -973,6 +1061,54 @@
     }
   }
 
+  function isSafeAvatarDataUri(uri) {
+    if (typeof uri !== "string") return false;
+    const trimmed = uri.trim();
+    if (!trimmed || trimmed.length > 32768) return false;
+    return /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
+  }
+
+  function makeMobileAvatar(title, avatarUri) {
+    const avatar = document.createElement("div");
+    avatar.className = "avatar";
+    const initial = (title || "?").slice(0, 1).toUpperCase();
+    const restore = () => {
+      avatar.classList.remove("has-img");
+      avatar.textContent = initial;
+    };
+    if (isSafeAvatarDataUri(avatarUri)) {
+      avatar.classList.add("has-img");
+      const img = document.createElement("img");
+      img.className = "avatar-img";
+      img.alt = "";
+      img.decoding = "async";
+      img.onerror = restore;
+      img.src = avatarUri.trim();
+      avatar.appendChild(img);
+    } else {
+      restore();
+    }
+    return avatar;
+  }
+
+  function makeMobileOwnerInline(ownerName, ownerAvatar) {
+    const wrap = document.createElement("span");
+    wrap.className = "owner-inline";
+    if (isSafeAvatarDataUri(ownerAvatar)) {
+      const img = document.createElement("img");
+      img.className = "owner-av";
+      img.alt = "";
+      img.decoding = "async";
+      img.onerror = () => img.remove();
+      img.src = ownerAvatar.trim();
+      wrap.appendChild(img);
+    }
+    const lbl = document.createElement("span");
+    lbl.textContent = "群主 · " + ownerName;
+    wrap.appendChild(lbl);
+    return wrap;
+  }
+
   async function renderRoster() {
     const query = $("searchInput").value || "";
     const res = await B.rosterFilter({
@@ -998,9 +1134,7 @@
         (item.conversation_id === activeConversationId ? " selected" : "");
       row.addEventListener("click", () => openConversation(item.conversation_id));
 
-      const avatar = document.createElement("div");
-      avatar.className = "avatar";
-      avatar.textContent = (item.title || "?").slice(0, 1).toUpperCase();
+      const avatar = makeMobileAvatar(item.title, item.avatar);
 
       const body = document.createElement("div");
       body.className = "row-body";
@@ -1033,6 +1167,9 @@
         auto.className = "badge auto";
         auto.textContent = "Auto-Surfaced";
         badges.appendChild(auto);
+      }
+      if (item.owner_name) {
+        badges.appendChild(makeMobileOwnerInline(item.owner_name, item.owner_avatar));
       }
       if (item.pending_approvals > 0) {
         const pend = document.createElement("span");
@@ -1072,9 +1209,18 @@
     }
 
     $("chatTitle").textContent = conv.title;
-    $("chatSub").textContent =
-      conv.channel_badge +
-      (conv.ai_takeover ? " · AI: " + (conv.active_actor_id || "active") : "");
+    const chatSubEl = $("chatSub");
+    chatSubEl.textContent = "";
+    chatSubEl.appendChild(
+      document.createTextNode(
+        conv.channel_badge +
+          (conv.ai_takeover ? " · AI: " + (conv.active_actor_id || "active") : "")
+      )
+    );
+    if (conv.owner_name) {
+      chatSubEl.appendChild(document.createTextNode(" · "));
+      chatSubEl.appendChild(makeMobileOwnerInline(conv.owner_name, conv.owner_avatar));
+    }
 
     const pendingForConv = (snap.approvals || []).find(
       (a) => a.conversation_id === conv.conversation_id && a.status === "pending"
@@ -1407,6 +1553,66 @@
     }
   });
 
+  function initPaneResizer() {
+    const layout = $("chatsLayout");
+    const resizer = $("paneResizer");
+    const rosterPane = layout ? layout.querySelector(".roster-pane") : null;
+    if (!layout || !resizer || !rosterPane) return;
+    const MIN_W = 220;
+    const MAX_W = 520;
+    const DEFAULT_W = 312;
+    const KEY = "emo.mobile.listPaneWidth";
+    const apply = (w) => {
+      const clamped = Math.max(MIN_W, Math.min(MAX_W, Math.round(Number(w) || DEFAULT_W)));
+      layout.style.setProperty("--list-pane-width", clamped + "px");
+      resizer.setAttribute("aria-valuenow", String(clamped));
+    };
+    try {
+      const saved = window.localStorage.getItem(KEY);
+      if (saved !== null) apply(saved);
+    } catch (_) {}
+
+    let dragging = false;
+    let activePointerId = null;
+    let startX = 0;
+    let startW = DEFAULT_W;
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      resizer.classList.remove("dragging");
+      document.body.classList.remove("pane-resizing");
+      if (activePointerId !== null) {
+        try { resizer.releasePointerCapture(activePointerId); } catch (_) {}
+        activePointerId = null;
+      }
+    };
+    resizer.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      e.preventDefault();
+      dragging = true;
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startW = rosterPane.getBoundingClientRect().width || DEFAULT_W;
+      resizer.classList.add("dragging");
+      document.body.classList.add("pane-resizing");
+      try { resizer.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    resizer.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const maxForViewport = Math.max(MIN_W, Math.min(MAX_W, window.innerWidth - 380));
+      const next = Math.max(MIN_W, Math.min(maxForViewport, Math.round(startW + (e.clientX - startX))));
+      apply(next);
+      try { window.localStorage.setItem(KEY, String(next)); } catch (_) {}
+    });
+    resizer.addEventListener("pointerup", endDrag);
+    resizer.addEventListener("pointercancel", endDrag);
+    resizer.addEventListener("dblclick", () => {
+      try { window.localStorage.removeItem(KEY); } catch (_) {}
+      apply(DEFAULT_W);
+    });
+  }
+
+  initPaneResizer();
   refresh();
 })();
 </script>

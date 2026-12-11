@@ -112,4 +112,10 @@ pub struct RosterEntry {
     pub active_actor_id: Option<String>,
     pub pinned: bool,
     pub updated_at_ms: i64,
+    /// Strictly in-memory avatar data URI enriched at response time; NEVER persisted to SQLite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// Strictly in-memory group owner avatar data URI enriched at response time; NEVER persisted to SQLite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_avatar: Option<String>,
 }

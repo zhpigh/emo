@@ -722,6 +722,8 @@ impl FactStore {
                     active_actor_id: row.get(8)?,
                     pinned: pinned_int != 0,
                     updated_at_ms: row.get(10)?,
+                    avatar: None,
+                    owner_avatar: None,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

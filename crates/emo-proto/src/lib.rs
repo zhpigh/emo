@@ -4,6 +4,7 @@
 //! `thiserror`. Metadata types never carry message bodies.
 
 pub mod approval;
+pub mod avatar;
 pub mod collab;
 pub mod dispatch;
 pub mod envelope;
@@ -12,6 +13,10 @@ pub mod plugin;
 pub mod responder;
 
 pub use approval::{ApprovalMetadata, ApprovalState, ApprovalView};
+pub use avatar::{
+    MAX_AVATAR_DATA_URI_BYTES, detect_raster_image_mime, encode_avatar_data_uri,
+    sanitize_avatar_data_uri,
+};
 pub use collab::{
     Actor, ActorKind, Handoff, RosterEntry, RosterSource, Session, SessionState, Visibility,
 };

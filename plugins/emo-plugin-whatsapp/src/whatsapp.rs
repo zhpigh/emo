@@ -309,6 +309,9 @@ impl WhatsAppWebSession {
                 kind,
                 unread_count: item.unread_count,
                 last_activity_ms: item.last_activity_ms,
+                avatar: None,
+                owner_name: None,
+                owner_avatar: None,
             });
         }
         if let Some(lim) = limit {
@@ -404,6 +407,7 @@ impl WhatsAppWebSession {
                 display_name,
                 kind: contact_kind,
                 handle,
+                avatar: None,
             });
         }
         if let Some(lim) = limit {

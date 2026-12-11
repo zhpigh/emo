@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use emo_proto::{
@@ -6,12 +7,18 @@ use emo_proto::{
     PluginConversationKind,
 };
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use url::Url;
 
 use crate::config::SlackConfig;
+use crate::desktop::{AvatarCache, validate_avatar_data_uri};
 use crate::gateway::{http_error, safe_api_code};
 use crate::protocol::{CHANNEL_ID, hash_sender, now_unix_ms};
 
 pub const MAX_TEXT_BYTES: usize = 40_000;
+/// Maximum raw thumbnail bytes that fit inside a 16 KiB `data:image/jpeg;base64,...` URI.
+pub const MAX_AVATAR_RAW_BYTES: usize = 12_270;
+const MAX_AVATAR_FETCHES_PER_LIST_CALL: usize = 24;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
@@ -97,6 +104,7 @@ pub fn valid_ts(value: &str) -> bool {
 pub struct HttpTransport {
     config: SlackConfig,
     client: reqwest::Client,
+    avatar_cache: Arc<Mutex<AvatarCache>>,
 }
 
 impl HttpTransport {
@@ -110,7 +118,68 @@ impl HttpTransport {
             .user_agent(concat!("emo-plugin-slack/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(http_error)?;
-        Ok(Self { config, client })
+        Ok(Self {
+            config,
+            client,
+            avatar_cache: Arc::new(Mutex::new(AvatarCache::default())),
+        })
+    }
+
+    /// Look up a cached in-memory Slack user avatar data URI (keyed by `user:<id>`, `dm:<id>`,
+    /// raw Slack user ID, or display name).
+    pub async fn cached_avatar(&self, key: &str) -> Option<String> {
+        self.avatar_cache.lock().await.get(key)
+    }
+
+    /// Number of avatar entries currently held in the bounded in-memory LRU cache.
+    pub async fn avatar_cache_len(&self) -> usize {
+        self.avatar_cache.lock().await.len()
+    }
+
+    /// Fetch a Slack `profile.image_72` thumbnail purely in RAM (ZERO disk writes, <= 16 KiB
+    /// data URI, bounded LRU cache). Never sends the Slack Bearer token to avatar CDN hosts.
+    pub async fn fetch_user_avatar_data_uri(
+        &self,
+        cache_keys: &[&str],
+        image_url: &str,
+    ) -> Option<String> {
+        {
+            let mut cache = self.avatar_cache.lock().await;
+            for key in cache_keys {
+                if let Some(hit) = cache.get(key) {
+                    return Some(hit);
+                }
+            }
+        }
+
+        if !validate_slack_avatar_url(image_url, self.config.loopback_mode()) {
+            return None;
+        }
+
+        let response = self
+            .client
+            .get(image_url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        if let Some(len) = response.content_length()
+            && len as usize > MAX_AVATAR_RAW_BYTES
+        {
+            return None;
+        }
+
+        let bytes = response.bytes().await.ok()?;
+        let data_uri = encode_avatar_bytes_to_data_uri(&bytes)?;
+
+        let mut cache = self.avatar_cache.lock().await;
+        for key in cache_keys {
+            cache.insert(key, data_uri.clone());
+        }
+        Some(data_uri)
     }
 
     async fn get_api(&self, method_and_query: &str) -> Result<Value, String> {
@@ -198,6 +267,9 @@ impl HttpTransport {
             .cloned()
             .unwrap_or_default();
         let mut out = Vec::with_capacity(channels.len());
+        let mut dm_avatar_fetches = 0usize;
+        let is_user_token = self.config.user_token().is_some();
+
         for ch in channels {
             let Some(id) = ch.get("id").and_then(Value::as_str) else {
                 continue;
@@ -231,12 +303,49 @@ impl HttpTransport {
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or(0);
+
+            // User-Token (`xoxp-`) bonus: resolve DM peer's `profile.image_72` in memory.
+            let mut _avatar: Option<String> = None;
+            if is_user_token
+                && is_im
+                && let Some(uid) = ch.get("user").and_then(Value::as_str)
+            {
+                let user_key = format!("user:{uid}");
+                if let Some(hit) = self.cached_avatar(&conv_id).await {
+                    _avatar = Some(hit);
+                } else if let Some(hit) = self.cached_avatar(&user_key).await {
+                    self.avatar_cache.lock().await.insert(&conv_id, hit.clone());
+                    _avatar = Some(hit);
+                } else if dm_avatar_fetches < MAX_AVATAR_FETCHES_PER_LIST_CALL {
+                    dm_avatar_fetches += 1;
+                    if let Ok(uinfo) = self.get_api(&format!("users.info?user={uid}")).await
+                        && let Some(img_url) = uinfo
+                            .pointer("/user/profile/image_72")
+                            .or_else(|| uinfo.pointer("/user/profile/image_48"))
+                            .and_then(Value::as_str)
+                    {
+                        _avatar = self
+                            .fetch_user_avatar_data_uri(
+                                &[&conv_id, &user_key, uid, &title],
+                                img_url,
+                            )
+                            .await;
+                    }
+                }
+            }
+
+            let avatar = _avatar
+                .as_deref()
+                .and_then(emo_proto::sanitize_avatar_data_uri);
             out.push(PluginConversation {
                 conversation_id: conv_id,
                 title,
                 kind,
                 unread_count,
                 last_activity_ms: None,
+                avatar,
+                owner_name: None,
+                owner_avatar: None,
             });
         }
         Ok(out)
@@ -255,6 +364,8 @@ impl HttpTransport {
         if let Ok(body) = self.get_api(&format!("users.list?limit={max}")).await
             && let Some(members) = body.get("members").and_then(Value::as_array)
         {
+            let is_user_token = self.config.user_token().is_some();
+            let mut avatar_fetches = 0usize;
             for m in members {
                 if m.get("deleted").and_then(Value::as_bool) == Some(true)
                     || m.get("is_bot").and_then(Value::as_bool) == Some(true)
@@ -282,11 +393,31 @@ impl HttpTransport {
                     .filter(|s| !s.is_empty())
                     .map(|u| format!("@{u}"));
                 if matches_query(&name, &cid, handle.as_deref(), needle.as_deref()) {
+                    let mut _avatar: Option<String> = None;
+                    if is_user_token
+                        && let Some(img_url) = m
+                            .pointer("/profile/image_72")
+                            .or_else(|| m.pointer("/profile/image_48"))
+                            .and_then(Value::as_str)
+                    {
+                        if let Some(hit) = self.cached_avatar(&cid).await {
+                            _avatar = Some(hit);
+                        } else if avatar_fetches < MAX_AVATAR_FETCHES_PER_LIST_CALL {
+                            avatar_fetches += 1;
+                            _avatar = self
+                                .fetch_user_avatar_data_uri(&[&cid, uid, &name], img_url)
+                                .await;
+                        }
+                    }
+                    let avatar = _avatar
+                        .as_deref()
+                        .and_then(emo_proto::sanitize_avatar_data_uri);
                     out.push(PluginContact {
                         contact_id: cid,
                         display_name: name,
                         kind: PluginContactKind::Friend,
                         handle,
+                        avatar,
                     });
                 }
                 if out.len() >= max {
@@ -310,6 +441,7 @@ impl HttpTransport {
                         display_name: cv.title,
                         kind,
                         handle: None,
+                        avatar: cv.avatar,
                     });
                 }
                 if out.len() >= max {
@@ -583,8 +715,82 @@ fn matches_query(name: &str, id: &str, handle: Option<&str>, needle: Option<&str
     }
 }
 
+/// Restrict Slack `profile.image_72` fetches to official Slack avatar CDN hosts
+/// (or `127.0.0.1`/`[::1]` in offline loopback test mode).
+pub fn validate_slack_avatar_url(raw: &str, loopback_mode: bool) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if loopback_mode && parsed.scheme() == "http" && matches!(host, "127.0.0.1" | "[::1]" | "::1") {
+        return true;
+    }
+    parsed.scheme() == "https"
+        && (host == "avatars.slack-edge.com"
+            || host == "ca.slack-edge.com"
+            || host == "secure.gravatar.com"
+            || host.ends_with(".slack-edge.com"))
+}
+
+/// Detect image MIME type strictly from magic bytes (never trusts untrusted headers or SVG/HTML).
+pub fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        Some("image/jpeg")
+    } else if bytes.len() >= 8 && bytes[..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+        Some("image/png")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Encode raw thumbnail bytes into a strictly bounded (`<= 16 KiB`) `data:image/...;base64,...` URI.
+pub fn encode_avatar_bytes_to_data_uri(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_RAW_BYTES {
+        return None;
+    }
+    let mime = detect_image_mime(bytes)?;
+    let b64 = encode_base64(bytes);
+    let uri = format!("data:{mime};base64,{b64}");
+    validate_avatar_data_uri(&uri).then_some(uri)
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -619,5 +825,143 @@ mod tests {
         assert!(valid_ts("1700000000.123456"));
         assert!(!valid_ts("1700000000"));
         assert!(!valid_ts("bad.ts"));
+    }
+
+    #[test]
+    fn validates_avatar_urls_mime_sniffing_and_size_caps() {
+        assert!(validate_slack_avatar_url(
+            "https://avatars.slack-edge.com/2026-01-01/abc_72.png",
+            false
+        ));
+        assert!(validate_slack_avatar_url(
+            "https://secure.gravatar.com/avatar/123?s=72",
+            false
+        ));
+        assert!(!validate_slack_avatar_url(
+            "http://avatars.slack-edge.com/a.png",
+            false
+        ));
+        assert!(!validate_slack_avatar_url(
+            "https://evil.example/a.png",
+            false
+        ));
+        assert!(!validate_slack_avatar_url(
+            "http://127.0.0.1:9000/a.png",
+            false
+        ));
+        assert!(validate_slack_avatar_url(
+            "http://127.0.0.1:9000/a.png",
+            true
+        ));
+
+        let fake_png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 1];
+        let png_uri = encode_avatar_bytes_to_data_uri(&fake_png).expect("valid PNG header");
+        assert!(png_uri.starts_with("data:image/png;base64,"));
+        assert!(validate_avatar_data_uri(&png_uri));
+
+        let fake_jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46];
+        let jpg_uri = encode_avatar_bytes_to_data_uri(&fake_jpg).expect("valid JPEG header");
+        assert!(jpg_uri.starts_with("data:image/jpeg;base64,"));
+
+        // Rejects SVG/HTML and oversized payloads (> MAX_AVATAR_RAW_BYTES)
+        assert!(encode_avatar_bytes_to_data_uri(b"<svg></svg>").is_none());
+        let mut oversized = vec![0xFF, 0xD8, 0xFF];
+        oversized.resize(MAX_AVATAR_RAW_BYTES + 1, 0xAA);
+        assert!(encode_avatar_bytes_to_data_uri(&oversized).is_none());
+    }
+
+    #[tokio::test]
+    async fn user_token_mode_fetches_profile_image_72_in_memory_and_hits_lru_cache() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let avatar_hits = Arc::new(AtomicUsize::new(0));
+        let auth_leaked = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&avatar_hits);
+        let auth_srv = Arc::clone(&auth_leaked);
+
+        let fake_png: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52,
+        ];
+        let png_srv = fake_png.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut req_buf = vec![0u8; 4096];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or("");
+
+                if first_line.contains("/api/users.list") {
+                    let body = json!({
+                        "ok": true,
+                        "members": [
+                            {
+                                "id": "U777",
+                                "name": "alice",
+                                "real_name": "Alice Smith",
+                                "deleted": false,
+                                "is_bot": false,
+                                "profile": {
+                                    "image_72": format!("http://{addr}/avatars/u777_72.png")
+                                }
+                            }
+                        ]
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if first_line.contains("/avatars/u777_72.png") {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    if req_str.to_ascii_lowercase().contains("authorization:") {
+                        auth_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png_srv.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&png_srv).await;
+                }
+            }
+        });
+
+        let cfg = SlackConfig::from_env_and_connect_config(&json!({
+            "mode": "user_api",
+            "user_token": "xoxp-test-avatar-fetch-token",
+            "api_base": format!("http://{addr}/api")
+        }))
+        .unwrap();
+        let transport = HttpTransport::new(cfg).unwrap();
+
+        let contacts1 = transport.list_contacts(None, Some(10)).await.unwrap();
+        assert_eq!(contacts1.len(), 1);
+        let cached = transport
+            .cached_avatar("user:U777")
+            .await
+            .expect("xoxp mode should cache profile.image_72 data URI");
+        assert!(cached.starts_with("data:image/png;base64,"));
+        assert!(validate_avatar_data_uri(&cached));
+        assert_eq!(avatar_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            auth_leaked.load(Ordering::SeqCst),
+            0,
+            "Slack Bearer token must NEVER be sent to avatar CDN URLs"
+        );
+
+        // Second call must hit the in-memory LRU cache without another HTTP fetch for the avatar.
+        let contacts2 = transport.list_contacts(None, Some(10)).await.unwrap();
+        assert_eq!(contacts2.len(), 1);
+        assert_eq!(avatar_hits.load(Ordering::SeqCst), 1);
+        assert!(transport.avatar_cache_len().await >= 1);
+
+        server.abort();
     }
 }

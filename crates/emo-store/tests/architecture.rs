@@ -97,11 +97,29 @@ fn schema_sql_contains_no_body_or_content_columns() {
         "secret",
         "message_text",
         "note",
+        "avatar",
+        "avatar_bytes",
+        "owner_avatar",
     ] {
         assert!(
             !sanitized.contains(forbidden),
             "SCHEMA contains forbidden content identifier: {forbidden}"
         );
+    }
+}
+
+#[test]
+fn facts_db_has_zero_avatar_columns_and_never_persists_avatar_bytes() {
+    let store = FactStore::open_in_memory().unwrap();
+    for table in store.schema_tables().unwrap() {
+        for (col, _) in &table.columns {
+            let low = col.to_ascii_lowercase();
+            assert!(
+                !low.contains("avatar"),
+                "table {} must never persist avatar column `{col}` — avatars live strictly in RAM",
+                table.name
+            );
+        }
     }
 }
 
@@ -170,6 +188,8 @@ fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
     let canary_goal_desc = "CANARY_SECRET_GOAL_DESC_55667788";
     let canary_step_input = "CANARY_SECRET_STEP_INPUT_44332211";
     let canary_receipt_out = "CANARY_SECRET_RECEIPT_OUT_88990011";
+    let canary_avatar = "data:image/png;base64,Q0FOQVJZX0FWQVRBUl9CWVRFU18xMTIyMzM=";
+    let canary_owner_avatar = "data:image/png;base64,Q0FOQVJZX09XTkVSX0FWQVRBUl80NDU1NjY=";
 
     {
         let store = FactStore::open(&db_path).unwrap();
@@ -320,10 +340,15 @@ fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
             active_actor_id: Some("ai-b".into()),
             pinned: false,
             updated_at_ms: 1_700_000_002_500,
+            avatar: Some(canary_avatar.into()),
+            owner_avatar: Some(canary_owner_avatar.into()),
         };
         store.upsert_roster_entry(&roster_entry).unwrap();
         let loaded = store.load_roster_entries().unwrap();
-        assert_eq!(loaded, vec![roster_entry]);
+        let mut expected_persisted = roster_entry;
+        expected_persisted.avatar = None;
+        expected_persisted.owner_avatar = None;
+        assert_eq!(loaded, vec![expected_persisted]);
 
         let responder_rule = ResponderRule {
             scope: ResponderScope::Conversation,
@@ -351,6 +376,8 @@ fn on_disk_facts_db_byte_scan_has_zero_message_body_persistence() {
                 ("goal description", canary_goal_desc),
                 ("step input", canary_step_input),
                 ("receipt output", canary_receipt_out),
+                ("avatar data URI", canary_avatar),
+                ("owner_avatar data URI", canary_owner_avatar),
             ] {
                 assert!(
                     !raw.windows(canary.len()).any(|w| w == canary.as_bytes()),

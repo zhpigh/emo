@@ -6,6 +6,7 @@
 //! official Feishu OpenAPI REST endpoints. Message bodies are never persisted
 //! to disk or written to logs.
 
+pub mod avatar;
 pub mod config;
 pub mod frame;
 pub mod local;

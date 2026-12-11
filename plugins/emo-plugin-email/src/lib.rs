@@ -1,4 +1,5 @@
 pub mod config;
+pub mod contacts_avatar;
 pub mod discovery;
 pub mod imap;
 pub mod local_mail;

@@ -246,6 +246,9 @@ impl DingTalkRestClient {
                 },
                 unread_count,
                 last_activity_ms: item.get("lastActivityMs").and_then(Value::as_i64),
+                avatar: None,
+                owner_name: None,
+                owner_avatar: None,
             });
         }
         Ok(out)
@@ -309,6 +312,7 @@ impl DingTalkRestClient {
                         display_name: name,
                         kind: PluginContactKind::Friend,
                         handle,
+                        avatar: None,
                     });
                 }
                 if out.len() >= max {
@@ -332,6 +336,7 @@ impl DingTalkRestClient {
                         display_name: cv.title,
                         kind,
                         handle: None,
+                        avatar: cv.avatar,
                     });
                 }
                 if out.len() >= max {

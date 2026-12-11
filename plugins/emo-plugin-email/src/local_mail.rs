@@ -23,7 +23,9 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
+use crate::contacts_avatar::ContactsAvatarCache;
 use crate::discovery::is_valid_email_address;
+use crate::mime::{decode_rfc2047_header, parse_sender_display_and_email};
 use crate::protocol::{CHANNEL_ID, hash_sender, hash_value, now_unix_ms};
 
 const CMD_TIMEOUT: Duration = Duration::from_secs(8);
@@ -993,41 +995,16 @@ struct LocalThreadMeta {
 
 /// Parse an RFC 5322 `From:` / Mail.app `sender` header such as
 /// `"Alice Smith <alice@example.com>"`, `"\"Zhang, San\" <zs@corp.cn>"`,
-/// or `"bob@example.com"` into `(display_name, Option<lowercase_email>)`.
+/// `"=?UTF-8?B?5byg5LiJ?= <zs@corp.cn>"`, or `"bob@example.com"` into
+/// `(clean_display_name, Option<lowercase_email>)`.
 pub fn parse_sender_header(raw: &str) -> (String, Option<String>) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return ("Unknown".to_owned(), None);
-    }
-
-    if let (Some(lt), Some(gt)) = (trimmed.rfind('<'), trimmed.rfind('>'))
-        && gt > lt + 1
-    {
-        let addr = trimmed[lt + 1..gt].trim().to_ascii_lowercase();
-        let name_part = trimmed[..lt].trim().trim_matches('"').trim();
-        let email = is_valid_email_address(&addr).then_some(addr.clone());
-        let display = if !name_part.is_empty() {
-            name_part.to_owned()
-        } else if let Some(ref e) = email {
-            e.split('@').next().unwrap_or(e).to_owned()
-        } else {
-            trimmed.to_owned()
-        };
-        return (display, email);
-    }
-
-    let cleaned = trimmed.trim_matches(['"', '\'', '<', '>']).trim();
-    let lower = cleaned.to_ascii_lowercase();
-    if is_valid_email_address(&lower) {
-        let display = lower.split('@').next().unwrap_or(&lower).to_owned();
-        return (display, Some(lower));
-    }
-    (cleaned.to_owned(), None)
+    parse_sender_display_and_email(raw)
 }
 
-/// Strip common reply/forward prefixes for thread grouping in memory.
+/// Decode RFC 2047 and strip common reply/forward prefixes for thread grouping in memory.
 pub fn normalize_mail_subject(raw: &str) -> String {
-    let mut s = raw.trim();
+    let decoded = decode_rfc2047_header(raw);
+    let mut s = decoded.trim();
     loop {
         let lower = s.to_ascii_lowercase();
         let next = if lower.starts_with("re:") {
@@ -1508,6 +1485,7 @@ struct LocalMailState {
     threads: HashMap<String, LocalThreadMeta>,
     messages: HashMap<String, Vec<MessageView>>,
     folders: Vec<String>,
+    avatar_cache: ContactsAvatarCache,
     last_refresh_ms: i64,
     seq: u64,
 }
@@ -1521,7 +1499,12 @@ impl LocalMailState {
         }
     }
 
-    fn ingest_headers(&mut self, headers: Vec<LocalMailHeader>, account_emails: &[String]) {
+    fn ingest_headers(
+        &mut self,
+        headers: Vec<LocalMailHeader>,
+        account_emails: &[String],
+        offline_mock: bool,
+    ) {
         let mut thread_order: Vec<String> = Vec::new();
         let mut threads_map: HashMap<String, LocalThreadMeta> = HashMap::new();
         let mut contact_map: HashMap<String, PluginContact> = HashMap::new();
@@ -1530,22 +1513,26 @@ impl LocalMailState {
             let lower = acc.trim().to_ascii_lowercase();
             if is_valid_email_address(&lower) {
                 let display = lower.split('@').next().unwrap_or(&lower).to_owned();
+                let avatar = self.avatar_cache.lookup(&lower, offline_mock);
                 contact_map.entry(lower.clone()).or_insert(PluginContact {
                     contact_id: format!("mailto:{lower}"),
                     display_name: display,
                     kind: PluginContactKind::Other,
                     handle: Some(lower),
+                    avatar,
                 });
             }
         }
 
         for h in headers {
             if let Some(ref email) = h.sender_email {
+                let avatar = self.avatar_cache.lookup(email, offline_mock);
                 contact_map.entry(email.clone()).or_insert(PluginContact {
                     contact_id: format!("mailto:{email}"),
                     display_name: h.sender_name.clone(),
                     kind: PluginContactKind::Friend,
                     handle: Some(email.clone()),
+                    avatar,
                 });
             }
 
@@ -1593,12 +1580,19 @@ impl LocalMailState {
         let mut convs = Vec::with_capacity(thread_order.len());
         for id in &thread_order {
             if let Some(meta) = threads_map.get(id) {
+                let avatar = meta
+                    .reply_address
+                    .as_deref()
+                    .and_then(|addr| self.avatar_cache.lookup(addr, offline_mock));
                 convs.push(PluginConversation {
                     conversation_id: meta.conversation_id.clone(),
                     title: meta.subject.as_str().to_owned(),
                     kind: PluginConversationKind::Direct,
                     unread_count: meta.unread_count,
                     last_activity_ms: Some(meta.last_activity_ms),
+                    avatar,
+                    owner_name: None,
+                    owner_avatar: None,
                 });
             }
         }
@@ -1666,7 +1660,7 @@ impl LocalMailAdapter {
                 {
                     if let Ok(headers) = query_apple_mail_inbox_headers(limit.clamp(1, 20)).await {
                         let mut st = self.state.lock().await;
-                        st.ingest_headers(headers, &self.accounts);
+                        st.ingest_headers(headers, &self.accounts, self.offline_mock);
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
@@ -1683,7 +1677,7 @@ impl LocalMailAdapter {
                 {
                     let headers = parse_lark_mail_triage(&val);
                     let mut st = self.state.lock().await;
-                    st.ingest_headers(headers, &self.accounts);
+                    st.ingest_headers(headers, &self.accounts, self.offline_mock);
                 }
             }
             LocalMailKind::MicrosoftOutlook => {}
@@ -1702,6 +1696,9 @@ impl LocalMailAdapter {
                 kind: PluginConversationKind::Direct,
                 unread_count: 0,
                 last_activity_ms: Some(now_unix_ms()),
+                avatar: None,
+                owner_name: None,
+                owner_avatar: None,
             });
         }
         items.truncate(max);
@@ -1995,11 +1992,13 @@ impl LocalMailAdapter {
         for addr in to.iter().chain(cc.iter()) {
             let cid = format!("mailto:{addr}");
             if !st.contacts.iter().any(|c| c.contact_id == cid) {
+                let avatar = st.avatar_cache.lookup(addr, self.offline_mock);
                 st.contacts.push(PluginContact {
                     contact_id: cid,
                     display_name: addr.split('@').next().unwrap_or(addr).to_owned(),
                     kind: PluginContactKind::Friend,
                     handle: Some(addr.clone()),
+                    avatar,
                 });
             }
         }
@@ -2205,7 +2204,7 @@ mod tests {
         assert!(headers[0].timestamp_ms > headers[1].timestamp_ms);
 
         let mut st = LocalMailState::new();
-        st.ingest_headers(headers, &["me@example.com".to_owned()]);
+        st.ingest_headers(headers, &["me@example.com".to_owned()], true);
         // Same normalized subject collapses into 1 thread with 1 unread message
         assert_eq!(st.conversations.len(), 1);
         assert_eq!(st.conversations[0].unread_count, 1);

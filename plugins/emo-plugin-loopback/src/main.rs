@@ -50,6 +50,12 @@ enum ControlCmd {
         unread_count: u32,
         #[serde(default)]
         last_activity_ms: Option<i64>,
+        #[serde(default)]
+        avatar: Option<String>,
+        #[serde(default)]
+        owner_name: Option<String>,
+        #[serde(default)]
+        owner_avatar: Option<String>,
     },
     SeedContact {
         contact_id: String,
@@ -58,6 +64,8 @@ enum ControlCmd {
         kind: PluginContactKind,
         #[serde(default)]
         handle: Option<String>,
+        #[serde(default)]
+        avatar: Option<String>,
     },
     SeedHistory {
         conversation_id: String,
@@ -186,6 +194,9 @@ fn start_control_socket(
                             kind,
                             unread_count,
                             last_activity_ms,
+                            avatar,
+                            owner_name,
+                            owner_avatar,
                         }) => {
                             let mut dir = directory.lock().expect("dir lock poisoned");
                             dir.conversations
@@ -196,6 +207,9 @@ fn start_control_socket(
                                 kind,
                                 unread_count,
                                 last_activity_ms: last_activity_ms.or_else(|| Some(now_ms())),
+                                avatar,
+                                owner_name,
+                                owner_avatar,
                             });
                             json!({ "ok": true })
                         }
@@ -204,6 +218,7 @@ fn start_control_socket(
                             display_name,
                             kind,
                             handle,
+                            avatar,
                         }) => {
                             let mut dir = directory.lock().expect("dir lock poisoned");
                             dir.contacts.retain(|c| c.contact_id != contact_id);
@@ -212,6 +227,7 @@ fn start_control_socket(
                                 display_name,
                                 kind,
                                 handle,
+                                avatar,
                             });
                             json!({ "ok": true })
                         }

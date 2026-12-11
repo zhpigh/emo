@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 
 use emo_proto::{PluginContactKind, PluginConversationKind};
 
+use crate::desktop::avatar::sanitize_avatar_data_uri;
 use crate::desktop::{
     BubbleBg, DesktopReadiness, DesktopSnapshot, MomentsPost, OcrBox, ParsedChatPane,
     ParsedContact, ParsedConversation, ParsedMessage, ParsedWindow, ScreenRect,
@@ -331,6 +332,7 @@ fn parse_conversation_list(
         preview: Option<String>,
         time_label: Option<String>,
         unread: u32,
+        avatar: Option<String>,
     }
 
     let mut rows: Vec<RawRow> = Vec::new();
@@ -342,7 +344,10 @@ fn parse_conversation_list(
         // Check if this box belongs as a preview/continuation of the previous row.
         let attach_as_preview = if let Some(last) = rows.last() {
             let dy = b.y - last.title_y;
-            let same_line_title = dy.abs() < 0.014 && last.preview.is_none();
+            let same_line_title =
+                dy.abs() < 0.014 && last.preview.is_none() && !looks_like_time_label(txt);
+            let same_line_time =
+                dy.abs() < 0.014 && last.preview.is_none() && looks_like_time_label(txt);
             let preview_line = (0.014..=0.052).contains(&dy) && last.preview.is_none();
             let preview_continuation = (0.014..=0.058).contains(&dy)
                 && last.preview.is_some()
@@ -350,6 +355,8 @@ fn parse_conversation_list(
                 && !timestamps.iter().any(|ts| (ts.y - b.y).abs() < 0.018);
             if same_line_title {
                 Some(0u8)
+            } else if same_line_time {
+                Some(3u8)
             } else if preview_line {
                 Some(1u8)
             } else if preview_continuation {
@@ -381,6 +388,13 @@ fn parse_conversation_list(
                     prev.push_str(txt);
                 }
             }
+            Some(3) => {
+                if let Some(last) = rows.last_mut()
+                    && last.time_label.is_none()
+                {
+                    last.time_label = Some(txt.to_string());
+                }
+            }
             _ => {
                 rows.push(RawRow {
                     title: txt.to_string(),
@@ -388,6 +402,7 @@ fn parse_conversation_list(
                     preview: None,
                     time_label: None,
                     unread: 0,
+                    avatar: sanitize_avatar_data_uri(b.avatar.clone()),
                 });
             }
         }
@@ -436,7 +451,11 @@ fn parse_conversation_list(
         {
             row.unread = row.unread.max(n);
         }
-        let (clean_title, group_count) = strip_group_count_suffix(&row.title);
+        let (title_no_time, inline_time) = strip_trailing_time_label(&row.title);
+        if row.time_label.is_none() {
+            row.time_label = inline_time;
+        }
+        let (clean_title, group_count) = strip_group_count_suffix(&title_no_time);
         if clean_title.is_empty() || is_section_header_only(&clean_title) {
             continue;
         }
@@ -453,6 +472,7 @@ fn parse_conversation_list(
             preview: row.preview,
             time_label: row.time_label,
             row_y: row.title_y,
+            avatar: row.avatar,
         });
     }
 
@@ -608,6 +628,7 @@ fn derive_contacts(
                 display_name: conv.title.clone(),
                 kind,
                 handle: None,
+                avatar: conv.avatar.clone(),
             });
         }
     }
@@ -662,6 +683,7 @@ fn derive_contacts(
                     display_name: clean,
                     kind,
                     handle: None,
+                    avatar: sanitize_avatar_data_uri(b.avatar.clone()),
                 });
             }
         }
@@ -806,9 +828,24 @@ fn looks_like_time_label(s: &str) -> bool {
     if t.is_empty() || t.len() > 24 {
         return false;
     }
-    if t.contains(':') {
-        let parts: Vec<&str> = t.split(':').collect();
+    let stripped_meridiem = t
+        .strip_prefix("上午")
+        .or_else(|| t.strip_prefix("下午"))
+        .or_else(|| t.strip_prefix("凌晨"))
+        .or_else(|| t.strip_prefix("晚上"))
+        .unwrap_or(t)
+        .trim();
+    let stripped_ampm = stripped_meridiem
+        .strip_suffix("AM")
+        .or_else(|| stripped_meridiem.strip_suffix("PM"))
+        .or_else(|| stripped_meridiem.strip_suffix("am"))
+        .or_else(|| stripped_meridiem.strip_suffix("pm"))
+        .unwrap_or(stripped_meridiem)
+        .trim();
+    if stripped_ampm.contains(':') {
+        let parts: Vec<&str> = stripped_ampm.split(':').collect();
         if parts.len() == 2
+            && !parts[0].is_empty()
             && parts[0].len() <= 2
             && parts[1].len() == 2
             && parts[0].chars().all(|c| c.is_ascii_digit())
@@ -820,8 +857,10 @@ fn looks_like_time_label(s: &str) -> bool {
     if matches!(
         t,
         "刚刚"
+            | "今天"
             | "昨天"
             | "前天"
+            | "Today"
             | "Yesterday"
             | "Monday"
             | "Tuesday"
@@ -833,11 +872,35 @@ fn looks_like_time_label(s: &str) -> bool {
     ) {
         return true;
     }
-    if t.starts_with("星期") || t.starts_with("周") && t.chars().count() == 2 {
+    if t.starts_with("星期") || (t.starts_with("周") && t.chars().count() == 2) {
+        return true;
+    }
+    if t.contains('月') && t.ends_with('日') && t.chars().any(|c| c.is_ascii_digit()) {
         return true;
     }
     // Date formats like 2026/12/10 or 12/10 or 26/12/10
     t.contains('/') && t.chars().all(|c| c.is_ascii_digit() || c == '/')
+}
+
+/// Strip a trailing OCR-merged timestamp token (e.g. `"Alice 14:20"` or `"研发群 昨天"`)
+/// from a sidebar title so display names stay clean without timestamp noise.
+fn strip_trailing_time_label(raw: &str) -> (String, Option<String>) {
+    let trimmed = raw.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once(' ') {
+        let h = head.trim();
+        let t = tail.trim();
+        if !h.is_empty() && looks_like_time_label(t) {
+            return (h.to_owned(), Some(t.to_owned()));
+        }
+        // Also handle two-token timestamps like "Alice 上午 10:30" or "Alice 10:30 AM"
+        if let Some((h2, mid)) = h.rsplit_once(' ') {
+            let combined = format!("{} {}", mid.trim(), t);
+            if !h2.trim().is_empty() && looks_like_time_label(&combined) {
+                return (h2.trim().to_owned(), Some(combined));
+            }
+        }
+    }
+    (trimmed.to_owned(), None)
 }
 
 fn looks_like_moments_time(s: &str) -> bool {
@@ -904,6 +967,7 @@ mod tests {
             h,
             confidence: 0.99,
             bg,
+            avatar: None,
         }
     }
 
@@ -1062,5 +1126,44 @@ mod tests {
         assert_eq!(posts[0].author, "Alice");
         assert_eq!(posts[0].text, "Great sunrise today!");
         assert_eq!(posts[1].author, "Bob");
+    }
+
+    #[test]
+    fn propagates_valid_avatars_and_strips_inline_timestamp_noise() {
+        let valid_avatar = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/AAAA".to_owned();
+        let mut title_box = mk_box("Alice 14:20", 0.124, 0.120, 0.15, 0.024, BubbleBg::Neutral);
+        title_box.avatar = Some(valid_avatar.clone());
+
+        let mut bad_avatar_box =
+            mk_box("研发群 昨天", 0.124, 0.230, 0.15, 0.024, BubbleBg::Neutral);
+        bad_avatar_box.avatar = Some("https://evil.example/a.jpg".into());
+
+        let snapshot = DesktopSnapshot {
+            width: 1888,
+            height: 1236,
+            boxes: vec![
+                title_box,
+                mk_box("Hello!", 0.124, 0.154, 0.12, 0.020, BubbleBg::Neutral),
+                bad_avatar_box,
+                mk_box("Bob: ship it", 0.124, 0.264, 0.12, 0.020, BubbleBg::Neutral),
+            ],
+            ..Default::default()
+        };
+
+        let parsed = parse_window_snapshot(&snapshot);
+        assert_eq!(parsed.conversations.len(), 2);
+        assert_eq!(parsed.conversations[0].title, "Alice");
+        assert_eq!(parsed.conversations[0].time_label.as_deref(), Some("14:20"));
+        assert_eq!(
+            parsed.conversations[0].avatar.as_deref(),
+            Some(valid_avatar.as_str())
+        );
+        assert_eq!(parsed.conversations[1].title, "研发群");
+        assert_eq!(parsed.conversations[1].time_label.as_deref(), Some("昨天"));
+        assert_eq!(parsed.conversations[1].avatar, None);
+        assert_eq!(
+            parsed.contacts[0].avatar.as_deref(),
+            Some(valid_avatar.as_str())
+        );
     }
 }

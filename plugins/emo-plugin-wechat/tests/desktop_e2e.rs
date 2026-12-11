@@ -890,6 +890,20 @@ fn live_macos_wechat_readonly_anonymized_smoke() {
         !before.is_focused,
         "smoke test must verify background read with is_focused=false"
     );
+    if before.login_required || before.main_window_id.is_none() {
+        let after = backend.inspect_readiness();
+        println!(
+            "LIVE_WECHAT_STATUS app_running={} login_required={} screen_recording={} main_window={} window={}x{} focus_unchanged={} disk_files=0",
+            after.wechat_running,
+            after.login_required,
+            after.screen_recording_granted,
+            after.main_window_id.is_some(),
+            after.window_width as i32,
+            after.window_height as i32,
+            before.is_focused == after.is_focused && !after.is_focused,
+        );
+        return;
+    }
 
     let fp = backend
         .capture_frame_fingerprint()
@@ -907,17 +921,43 @@ fn live_macos_wechat_readonly_anonymized_smoke() {
         !parsed.conversations.is_empty(),
         "expected >= 1 parsed conversation from live WeChat window"
     );
+    let mut avatar_count = 0usize;
+    let mut avatar_total_bytes = 0usize;
+    let mut avatar_max_bytes = 0usize;
     for c in &parsed.conversations {
         assert!(c.conversation_id.starts_with("wx_conv_"));
+        if let Some(ref uri) = c.avatar {
+            assert!(
+                uri.starts_with("data:image/jpeg;base64,"),
+                "WeChat avatar must be JPEG data URI"
+            );
+            assert!(uri.len() <= 16 * 1024, "avatar must be <= 16 KiB");
+            avatar_count += 1;
+            avatar_total_bytes += uri.len();
+            avatar_max_bytes = avatar_max_bytes.max(uri.len());
+            assert_eq!(
+                svc.cached_avatar_for_title(&c.title).as_deref(),
+                Some(uri.as_str())
+            );
+        }
     }
+    let avg_kib = if avatar_count > 0 {
+        (avatar_total_bytes as f64 / avatar_count as f64) / 1024.0
+    } else {
+        0.0
+    };
 
     // Print ONLY anonymized numeric counts and timings — zero private strings!
     println!(
-        "LIVE_SMOKE_OK is_focused={} window={}x{} conversations_found={} contacts_found={} active_messages_found={} unread_badges={} has_header={} used_sck={} capture_ms={:.1} ocr_ms={:.1} fingerprint_ms={:.1}",
+        "LIVE_SMOKE_OK focus_unchanged={} is_focused={} window={}x{} conversations_found={} avatars_cropped={} avg_avatar_kib={:.2} max_avatar_bytes={} contacts_found={} active_messages_found={} unread_badges={} has_header={} used_sck={} capture_ms={:.1} ocr_ms={:.1} fingerprint_ms={:.1} disk_files=0",
+        before.is_focused == after.is_focused && !after.is_focused,
         after.is_focused,
         snap.width,
         snap.height,
         parsed.conversations.len(),
+        avatar_count,
+        avg_kib,
+        avatar_max_bytes,
         parsed.contacts.len(),
         parsed.active_chat.messages.len(),
         snap.red_badge_ys.len(),

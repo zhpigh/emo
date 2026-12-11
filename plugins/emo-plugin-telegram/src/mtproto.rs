@@ -245,6 +245,9 @@ impl MtprotoClient {
                 kind,
                 unread_count,
                 last_activity_ms,
+                avatar: None,
+                owner_name: None,
+                owner_avatar: None,
             });
         }
         self.persist_session_if_configured();
@@ -295,6 +298,7 @@ impl MtprotoClient {
                             display_name: name,
                             kind: PluginContactKind::Friend,
                             handle,
+                            avatar: None,
                         });
                     }
                     if out.len() >= max {
@@ -332,6 +336,7 @@ impl MtprotoClient {
                     display_name: name,
                     kind,
                     handle,
+                    avatar: None,
                 });
             }
         }

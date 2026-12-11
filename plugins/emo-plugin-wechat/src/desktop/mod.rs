@@ -22,6 +22,7 @@ use emo_proto::{PluginContactKind, PluginConversationKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod avatar;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod mock;
@@ -152,9 +153,12 @@ pub struct OcrBox {
     pub confidence: f32,
     #[serde(default)]
     pub bg: BubbleBg,
+    /// Ephemeral in-memory cropped avatar (`data:image/jpeg;base64,...`, <= 16 KiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
-/// Redacted Debug impl: never logs OCR text content.
+/// Redacted Debug impl: never logs OCR text content or avatar payloads.
 impl fmt::Debug for OcrBox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OcrBox")
@@ -164,6 +168,7 @@ impl fmt::Debug for OcrBox {
             .field("w", &self.w)
             .field("h", &self.h)
             .field("bg", &self.bg)
+            .field("has_avatar", &self.avatar.is_some())
             .finish()
     }
 }
@@ -335,6 +340,7 @@ pub struct ParsedConversation {
     pub preview: Option<String>,
     pub time_label: Option<String>,
     pub row_y: f64,
+    pub avatar: Option<String>,
 }
 
 impl fmt::Debug for ParsedConversation {
@@ -345,6 +351,7 @@ impl fmt::Debug for ParsedConversation {
             .field("kind", &self.kind)
             .field("unread_count", &self.unread_count)
             .field("has_preview", &self.preview.is_some())
+            .field("has_avatar", &self.avatar.is_some())
             .finish()
     }
 }
@@ -355,6 +362,7 @@ pub struct ParsedContact {
     pub display_name: String,
     pub kind: PluginContactKind,
     pub handle: Option<String>,
+    pub avatar: Option<String>,
 }
 
 impl fmt::Debug for ParsedContact {
@@ -363,6 +371,7 @@ impl fmt::Debug for ParsedContact {
             .field("contact_id", &self.contact_id)
             .field("name_len", &self.display_name.len())
             .field("kind", &self.kind)
+            .field("has_avatar", &self.avatar.is_some())
             .finish()
     }
 }
