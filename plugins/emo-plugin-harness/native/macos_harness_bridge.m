@@ -2,6 +2,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#include <libproc.h>
 #import <stdint.h>
 #import <string.h>
 
@@ -286,4 +287,31 @@ int32_t emo_harness_activate_app(const char *app_name, int32_t pid) {
         BOOL ok = [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
         return ok ? 0 : -2;
     }
+}
+
+// Strictly read-only OS metadata lookup: copies the process's current working
+// directory path into `out_buf` (NUL-terminated). Never reads files, transcripts,
+// or message bodies, and never touches GUI/AX/focus.
+int32_t emo_harness_pid_cwd(int32_t pid, char *out_buf, size_t out_cap) {
+    if (pid <= 0 || !out_buf || out_cap == 0) {
+        return -1;
+    }
+    out_buf[0] = '\0';
+    struct proc_vnodepathinfo vpi;
+    memset(&vpi, 0, sizeof(vpi));
+    int ret = proc_pidinfo((pid_t)pid, PROC_PIDVNODEPATHINFO, 0, &vpi, (int)sizeof(vpi));
+    if (ret != (int)sizeof(vpi)) {
+        return -2;
+    }
+    const char *path = vpi.pvi_cdir.vip_path;
+    if (!path || path[0] == '\0') {
+        return -3;
+    }
+    size_t len = strnlen(path, sizeof(vpi.pvi_cdir.vip_path));
+    if (len == 0 || len >= out_cap) {
+        return -4;
+    }
+    memcpy(out_buf, path, len);
+    out_buf[len] = '\0';
+    return (int32_t)len;
 }
