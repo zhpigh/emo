@@ -15,9 +15,7 @@ use std::ffi::CString;
 use std::ffi::c_char;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -66,6 +64,7 @@ unsafe extern "C" {
         out: *mut EmoHarnessWindowC,
     );
     fn emo_harness_activate_app(app_name: *const c_char, pid: i32) -> i32;
+    fn emo_harness_pid_cwd(pid: i32, out_buf: *mut c_char, out_cap: usize) -> i32;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +118,7 @@ struct DiscoveredSession {
     model: String,
     pid: Option<i32>,
     host_app: Option<String>,
+    short_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +180,7 @@ struct SessionRecord {
     origin: SessionOrigin,
     pid: Option<i32>,
     host_app: Option<String>,
+    short_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -229,13 +230,27 @@ impl HarnessState {
         pid: Option<i32>,
         host_app: Option<String>,
     ) -> SessionRecord {
+        let resolved_harness = harness
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| self.sessions.get(&session_id).map(|s| s.harness.clone()))
+            .unwrap_or_else(|| "harness".into());
+        let normalized_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|t| normalize_session_title(t, &resolved_harness));
         let entry = self
             .sessions
             .entry(session_id.clone())
             .or_insert_with(|| SessionRecord {
                 session_id: session_id.clone(),
-                title: title.clone().unwrap_or_else(|| session_id.clone()),
-                harness: harness.clone().unwrap_or_else(|| "harness".into()),
+                title: normalized_title
+                    .clone()
+                    .unwrap_or_else(|| normalize_session_title(&session_id, &resolved_harness)),
+                harness: resolved_harness.clone(),
                 model: model.clone().unwrap_or_default(),
                 kind: kind.unwrap_or(PluginConversationKind::Direct),
                 unread_count: 0,
@@ -244,16 +259,17 @@ impl HarnessState {
                 origin,
                 pid,
                 host_app: host_app.clone(),
+                short_id: None,
             });
-        if let Some(t) = title
-            && !t.trim().is_empty()
-        {
-            entry.title = t;
-        }
         if let Some(h) = harness
             && !h.trim().is_empty()
         {
             entry.harness = h;
+        }
+        if let Some(t) = normalized_title {
+            entry.title = t;
+        } else {
+            entry.title = normalize_session_title(&entry.title, &entry.harness);
         }
         if let Some(m) = model
             && !m.trim().is_empty()
@@ -333,7 +349,7 @@ impl HarnessState {
                 continue;
             }
             self.upsert_session_with_meta(
-                d.session_id,
+                d.session_id.clone(),
                 Some(d.title),
                 Some(d.harness),
                 (!d.model.is_empty()).then_some(d.model),
@@ -343,7 +359,29 @@ impl HarnessState {
                 d.pid,
                 d.host_app,
             );
+            if let Some(rec) = self.sessions.get_mut(&d.session_id) {
+                rec.short_id = d.short_id;
+            }
         }
+    }
+
+    fn resolved_display_titles(&self) -> HashMap<String, String> {
+        let mut entries: Vec<TitleDisambigItem> = self
+            .sessions
+            .values()
+            .map(|s| TitleDisambigItem {
+                session_id: s.session_id.clone(),
+                title: normalize_session_title(&s.title, &s.harness),
+                harness: s.harness.clone(),
+                pid: s.pid,
+                short_id: s.short_id.clone(),
+            })
+            .collect();
+        disambiguate_title_items(&mut entries);
+        entries
+            .into_iter()
+            .map(|e| (e.session_id, e.title))
+            .collect()
     }
 
     fn find_session_for_locate(
@@ -359,15 +397,24 @@ impl HarnessState {
         if let Some(name) = display_name {
             let needle = name.trim().to_ascii_lowercase();
             if !needle.is_empty() {
-                if let Some(rec) = self
-                    .sessions
-                    .values()
-                    .find(|s| s.title.to_ascii_lowercase() == needle)
-                {
+                let resolved = self.resolved_display_titles();
+                if let Some(rec) = self.sessions.values().find(|s| {
+                    s.title.to_ascii_lowercase() == needle
+                        || resolved
+                            .get(&s.session_id)
+                            .is_some_and(|t| t.to_ascii_lowercase() == needle)
+                        || normalize_session_title(name, &s.harness).eq_ignore_ascii_case(&s.title)
+                }) {
                     return Some(rec.clone());
                 }
                 if let Some(rec) = self.sessions.values().find(|s| {
+                    let norm_needle =
+                        normalize_session_title(name, &s.harness).to_ascii_lowercase();
                     s.title.to_ascii_lowercase().contains(&needle)
+                        || s.title.to_ascii_lowercase().contains(&norm_needle)
+                        || resolved
+                            .get(&s.session_id)
+                            .is_some_and(|t| t.to_ascii_lowercase().contains(&needle))
                         || s.harness.to_ascii_lowercase() == needle
                 }) {
                     return Some(rec.clone());
@@ -411,12 +458,16 @@ impl HarnessState {
     }
 
     fn list_conversations(&self, limit: Option<usize>) -> Vec<PluginConversation> {
+        let resolved_titles = self.resolved_display_titles();
         let mut out: Vec<PluginConversation> = self
             .sessions
             .values()
             .map(|s| PluginConversation {
                 conversation_id: s.session_id.clone(),
-                title: s.title.clone(),
+                title: resolved_titles
+                    .get(&s.session_id)
+                    .cloned()
+                    .unwrap_or_else(|| s.title.clone()),
                 kind: s.kind,
                 unread_count: s.unread_count,
                 last_activity_ms: Some(s.last_activity_ms),
@@ -438,10 +489,18 @@ impl HarnessState {
     }
 
     fn list_contacts(&self, query: Option<&str>, limit: Option<usize>) -> Vec<PluginContact> {
+        let resolved_titles = self.resolved_display_titles();
         let q_low = query.map(|q| q.trim().to_ascii_lowercase());
         let mut out: Vec<PluginContact> = self
             .contacts
             .values()
+            .map(|c| {
+                let mut cloned = c.clone();
+                if let Some(resolved) = resolved_titles.get(&c.contact_id) {
+                    cloned.display_name = resolved.clone();
+                }
+                cloned
+            })
             .filter(|c| match q_low.as_deref() {
                 Some(q) if !q.is_empty() => {
                     c.display_name.to_ascii_lowercase().contains(q)
@@ -452,7 +511,6 @@ impl HarnessState {
                 }
                 _ => true,
             })
-            .cloned()
             .collect();
         if let Some(lim) = limit {
             out.truncate(lim);
@@ -850,9 +908,279 @@ fn resolve_harness_family(harness: &str, host_app: Option<&str>) -> &'static str
     "harness"
 }
 
-/// Extract ONLY a safe directory basename from workspace flags (`--cwd`, `-C`, `--workspace`, `--dir`).
-/// Never exposes full paths, prompts, or user arguments.
-fn extract_safe_workspace_basename(args: &str) -> Option<String> {
+fn harness_aliases(harness: &str) -> &'static [&'static str] {
+    match resolve_harness_family(harness, None) {
+        "antigravity" => &["antigravity", "agy"],
+        "codex" => &["codex", "codex-cli"],
+        "claude-code" => &["claude code", "claude-code", "claude_code", "claude"],
+        "gemini" => &["gemini", "gemini-cli"],
+        "orca" => &["orca"],
+        "cursor" => &["cursor", "cursor-agent"],
+        _ => &["ai harness", "harness"],
+    }
+}
+
+fn harness_name_matches(segment: &str, harness: &str) -> bool {
+    let seg = segment.trim().to_ascii_lowercase();
+    if seg.is_empty() {
+        return false;
+    }
+    if seg == harness.trim().to_ascii_lowercase()
+        || seg == default_display_name(harness).to_ascii_lowercase()
+    {
+        return true;
+    }
+    harness_aliases(harness).iter().any(|alias| *alias == seg)
+}
+
+fn is_known_harness_label(segment: &str) -> bool {
+    matches!(
+        segment.trim().to_ascii_lowercase().as_str(),
+        "antigravity"
+            | "agy"
+            | "codex"
+            | "codex-cli"
+            | "claude"
+            | "claude code"
+            | "claude-code"
+            | "claude_code"
+            | "gemini"
+            | "gemini-cli"
+            | "orca"
+            | "cursor"
+            | "cursor-agent"
+            | "ai harness"
+            | "harness"
+    )
+}
+
+fn split_leading_title_segment(input: &str) -> Option<(&str, &str)> {
+    const SEPARATORS: &[&str] = &[" · ", "·", " — ", " - ", ": ", " | ", " / "];
+    let mut best: Option<(usize, usize)> = None;
+    for sep in SEPARATORS {
+        if let Some(pos) = input.find(sep)
+            && pos > 0
+            && best.is_none_or(|(best_pos, _)| pos < best_pos)
+        {
+            best = Some((pos, sep.len()));
+        }
+    }
+    best.map(|(pos, sep_len)| (input[..pos].trim(), input[pos + sep_len..].trim()))
+}
+
+fn is_bare_short_id_token(s: &str) -> bool {
+    let trimmed = s.trim();
+    if let Some(rest) = trimmed.strip_prefix('#') {
+        !rest.is_empty()
+            && rest.len() <= 12
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    } else {
+        false
+    }
+}
+
+/// Normalize a session display title so it NEVER repeats `<Harness> · <Harness>...`
+/// and leads directly with the meaningful project/workspace/session title (since the
+/// brand SVG avatar already identifies Antigravity/Codex/Claude/Gemini/Orca).
+fn normalize_session_title(raw: &str, harness: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut cur = collapsed.trim().to_owned();
+    if cur.is_empty() {
+        return default_display_name(harness);
+    }
+
+    let is_generic_harness = resolve_harness_family(harness, None) == "harness";
+    for _ in 0..4 {
+        let Some((head, rest)) = split_leading_title_segment(&cur) else {
+            break;
+        };
+        if rest.is_empty() {
+            cur = head.to_owned();
+            break;
+        }
+        let head_matches_own = harness_name_matches(head, harness);
+        let rest_starts_with_same_head = {
+            let head_low = head.to_ascii_lowercase();
+            let rest_low = rest.to_ascii_lowercase();
+            rest_low == head_low
+                || rest_low.starts_with(&format!("{head_low} "))
+                || rest_low.starts_with(&format!("{head_low}·"))
+                || rest_low.starts_with(&format!("{head_low}-"))
+                || rest_low.starts_with(&format!("{head_low}:"))
+        };
+        let duplicate_known_prefix = is_known_harness_label(head) && rest_starts_with_same_head;
+        let generic_known_prefix =
+            is_generic_harness && is_known_harness_label(head) && !is_known_harness_label(rest);
+
+        if head_matches_own || duplicate_known_prefix || generic_known_prefix {
+            if is_bare_short_id_token(rest) {
+                let label = if head_matches_own {
+                    default_display_name(harness)
+                } else {
+                    head.to_owned()
+                };
+                return format!("{label} {rest}");
+            }
+            cur = rest.to_owned();
+        } else {
+            break;
+        }
+    }
+
+    if cur.is_empty() {
+        default_display_name(harness)
+    } else {
+        cur
+    }
+}
+
+fn is_safe_workspace_component(seg: &str) -> bool {
+    let s = seg.trim();
+    (1..=40).contains(&s.len())
+        && !s.starts_with('.')
+        && !s.chars().any(char::is_control)
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b' '))
+}
+
+fn is_generic_container_dir(seg: &str) -> bool {
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        "users"
+            | "home"
+            | "workspaces"
+            | "worktrees"
+            | "projects"
+            | "repos"
+            | "repositories"
+            | "src"
+            | "code"
+            | "dev"
+            | "desktop"
+            | "documents"
+            | "downloads"
+            | "orca"
+            | "bots"
+            | "tmp"
+            | "private"
+            | "var"
+            | "opt"
+            | "library"
+            | "applications"
+            | "system"
+            | "volumes"
+    )
+}
+
+fn is_generic_leaf_dir(seg: &str) -> bool {
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        "main"
+            | "master"
+            | "trunk"
+            | "app"
+            | "src"
+            | "core"
+            | "web"
+            | "server"
+            | "client"
+            | "api"
+            | "frontend"
+            | "backend"
+            | "ui"
+            | "cli"
+            | "docs"
+            | "packages"
+    )
+}
+
+/// Convert a local filesystem path into a concise, privacy-safe workspace label
+/// (e.g. `~/orca/workspaces/emo/penguin` -> `"emo · penguin"`, `~/.orca/bots/emo` -> `"emo · Bot"`,
+/// `~` -> `"Home"`, `/Users/dev/projects/myapp` -> `"myapp"`).
+/// Never exposes full paths, usernames, hidden directories, or system paths.
+fn workspace_label_from_path(path: &Path) -> Option<String> {
+    let raw = path.to_str()?.trim().trim_end_matches('/');
+    if raw.is_empty() || raw == "/" {
+        return None;
+    }
+
+    let comps: Vec<&str> = raw.split('/').filter(|s| !s.is_empty()).collect();
+    if comps.is_empty() {
+        return None;
+    }
+
+    // Check explicit $HOME match or `/Users/<name>` / `/home/<name>` home root.
+    if let Ok(home) = std::env::var("HOME") {
+        let home_trim = home.trim().trim_end_matches('/');
+        if !home_trim.is_empty() && raw == home_trim {
+            return Some("Home".to_owned());
+        }
+    }
+    if comps.len() == 2 && matches!(comps[0], "Users" | "home") {
+        return Some("Home".to_owned());
+    }
+
+    // Reject system / temp top-level paths that aren't user project workspaces.
+    if matches!(
+        comps[0],
+        "System" | "Applications" | "Library" | "usr" | "bin" | "sbin" | "etc" | "var" | "tmp"
+    ) || (comps.len() >= 2 && comps[0] == "private" && matches!(comps[1], "tmp" | "var" | "etc"))
+    {
+        return None;
+    }
+
+    let leaf = comps[comps.len() - 1];
+    if !is_safe_workspace_component(leaf) {
+        return None;
+    }
+
+    let parent = comps.len().checked_sub(2).map(|i| comps[i]);
+    let grand = comps.len().checked_sub(3).map(|i| comps[i]);
+
+    // `.../.orca/bots/<name>` or `.../bots/<name>` -> `<name> · Bot`
+    if let Some(p) = parent
+        && p.eq_ignore_ascii_case("bots")
+    {
+        return Some(format!("{leaf} · Bot"));
+    }
+
+    // `.../workspaces/<repo>/<worktree>` or `.../worktrees/<repo>/<worktree>` -> `<repo> · <worktree>`
+    if let (Some(g), Some(p)) = (grand, parent)
+        && matches!(
+            g.to_ascii_lowercase().as_str(),
+            "workspaces" | "worktrees" | ".worktrees"
+        )
+        && is_safe_workspace_component(p)
+        && !is_generic_container_dir(p)
+    {
+        return Some(format!("{p} · {leaf}"));
+    }
+
+    // `.../<repo>/.worktrees/<worktree>` or `.../<repo>/worktrees/<worktree>` -> `<repo> · <worktree>`
+    if let (Some(g), Some(p)) = (grand, parent)
+        && matches!(p.to_ascii_lowercase().as_str(), "worktrees" | ".worktrees")
+        && is_safe_workspace_component(g)
+        && !is_generic_container_dir(g)
+    {
+        return Some(format!("{g} · {leaf}"));
+    }
+
+    // If leaf itself is generic (`main`, `src`, `app`, `web`), qualify with its parent repo name.
+    if is_generic_leaf_dir(leaf)
+        && let Some(p) = parent
+        && is_safe_workspace_component(p)
+        && !is_generic_container_dir(p)
+        && !(comps.len() == 3 && matches!(comps[0], "Users" | "home"))
+    {
+        return Some(format!("{p} · {leaf}"));
+    }
+
+    Some(leaf.to_owned())
+}
+
+fn extract_safe_workspace_path(args: &str) -> Option<String> {
     let tokens: Vec<&str> = args.split_whitespace().collect();
     for (idx, tok) in tokens.iter().enumerate() {
         let raw_path = tok
@@ -872,21 +1200,101 @@ fn extract_safe_workspace_basename(args: &str) -> Option<String> {
             });
         if let Some(p) = raw_path {
             let trimmed = p.trim_matches(['"', '\'']).trim_end_matches('/');
-            let base = Path::new(trimmed)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::trim)
-                .unwrap_or("");
-            if (2..=40).contains(&base.len())
-                && !base.starts_with('.')
-                && base
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-            {
-                return Some(base.to_owned());
+            if !trimmed.is_empty() && !trimmed.starts_with('-') {
+                return Some(trimmed.to_owned());
             }
         }
     }
+    None
+}
+
+/// Extract ONLY a safe, concise workspace label from workspace flags (`--cwd`, `-C`, `--workspace`, `--dir`).
+/// Never exposes full paths, prompts, or user arguments.
+fn extract_safe_workspace_label(args: &str) -> Option<String> {
+    let raw = extract_safe_workspace_path(args)?;
+    workspace_label_from_path(Path::new(&raw))
+}
+
+/// Extract ONLY a concise, safe alphanumeric session short-id from metadata flags
+/// (such as `agy-sessions/<hash>`, `--session-id`, `--session`, `--resume`).
+/// Never extracts prompts or arbitrary text.
+fn extract_safe_session_short_id(args: &str) -> Option<String> {
+    if let Some(idx) = args.find("agy-sessions/") {
+        let tail = &args[idx + "agy-sessions/".len()..];
+        let seg = tail
+            .split(['/', ' ', '\t', '"', '\''])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if seg.len() >= 4 && seg.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(seg[..seg.len().min(4)].to_ascii_lowercase());
+        }
+    }
+
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let candidate = tok
+            .strip_prefix("--session-id=")
+            .or_else(|| tok.strip_prefix("--session="))
+            .or_else(|| tok.strip_prefix("--resume="))
+            .or_else(|| {
+                if matches!(*tok, "--session-id" | "--session" | "--resume") {
+                    tokens.get(idx + 1).copied()
+                } else {
+                    None
+                }
+            });
+        if let Some(raw) = candidate {
+            let clean = raw.trim_matches(['"', '\'']);
+            if (4..=64).contains(&clean.len())
+                && !clean.starts_with('-')
+                && clean
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                let compact: String = clean
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .take(4)
+                    .collect();
+                if compact.len() >= 4 {
+                    return Some(compact.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Strictly read-only OS metadata lookup for a live process's current working directory.
+#[cfg(target_os = "macos")]
+fn read_process_cwd(pid: i32) -> Option<PathBuf> {
+    if pid <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; 4096];
+    let len = unsafe { emo_harness_pid_cwd(pid, buf.as_mut_ptr().cast::<c_char>(), buf.len()) };
+    if len <= 0 {
+        return None;
+    }
+    let slice = &buf[..len as usize];
+    let raw = std::str::from_utf8(slice).ok()?.trim();
+    if raw.is_empty() || raw == "/" {
+        return None;
+    }
+    Some(PathBuf::from(raw))
+}
+
+#[cfg(target_os = "linux")]
+fn read_process_cwd(pid: i32) -> Option<PathBuf> {
+    if pid <= 0 {
+        return None;
+    }
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn read_process_cwd(_pid: i32) -> Option<PathBuf> {
     None
 }
 
@@ -894,18 +1302,145 @@ fn extract_safe_workspace_basename(args: &str) -> Option<String> {
 fn clean_bridge_session_title(harness: &str, stem: &str) -> String {
     let disp = default_display_name(harness);
     let slug = sanitize_slug(stem);
-    let trimmed_suffix = slug
-        .strip_prefix(harness)
-        .or_else(|| slug.strip_prefix(&harness.replace('-', "_")))
-        .unwrap_or(&slug)
-        .trim_matches(['-', '_', '.']);
-    if trimmed_suffix.is_empty()
-        || trimmed_suffix.eq_ignore_ascii_case("bridge")
-        || trimmed_suffix.eq_ignore_ascii_case("sock")
+    let mut cur = slug.as_str();
+    let harness_us = harness.replace('-', "_");
+    for _ in 0..3 {
+        let low = cur.to_ascii_lowercase();
+        let next = if low.starts_with(&harness.to_ascii_lowercase()) {
+            &cur[harness.len()..]
+        } else if low.starts_with(&harness_us.to_ascii_lowercase()) {
+            &cur[harness_us.len()..]
+        } else {
+            break;
+        };
+        let trimmed = next.trim_matches(['-', '_', '.']);
+        if trimmed == cur {
+            break;
+        }
+        cur = trimmed;
+    }
+    if cur.is_empty()
+        || cur.eq_ignore_ascii_case("bridge")
+        || cur.eq_ignore_ascii_case("sock")
+        || cur.eq_ignore_ascii_case("socket")
+        || cur.eq_ignore_ascii_case("ipc")
+        || harness_name_matches(cur, harness)
     {
         disp
     } else {
-        format!("{disp} · {trimmed_suffix}")
+        cur.to_owned()
+    }
+}
+
+struct TitleDisambigItem {
+    session_id: String,
+    title: String,
+    harness: String,
+    pid: Option<i32>,
+    short_id: Option<String>,
+}
+
+fn fallback_short_id(session_id: &str, pid: Option<i32>) -> String {
+    if let Some(p) = pid {
+        return format!("{}", p % 10_000);
+    }
+    let tail: String = session_id
+        .chars()
+        .rev()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if tail.is_empty() {
+        "1".to_owned()
+    } else {
+        tail.to_ascii_lowercase()
+    }
+}
+
+/// Two-stage collision disambiguator:
+/// 1. If colliding sessions come from DIFFERENT harnesses, append ` · <Harness>`.
+/// 2. If sessions STILL collide (same title & same harness), append concise `#<short_id>`.
+fn disambiguate_title_items(items: &mut [TitleDisambigItem]) {
+    // Stage 1: append harness suffix only when different harnesses share a title.
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        groups
+            .entry(item.title.to_ascii_lowercase())
+            .or_default()
+            .push(idx);
+    }
+    for indices in groups.values() {
+        if indices.len() <= 1 {
+            continue;
+        }
+        let distinct_harnesses: HashSet<&str> = indices
+            .iter()
+            .map(|&i| resolve_harness_family(&items[i].harness, None))
+            .collect();
+        if distinct_harnesses.len() > 1 {
+            for &i in indices {
+                let disp = default_display_name(&items[i].harness);
+                if !items[i]
+                    .title
+                    .to_ascii_lowercase()
+                    .contains(&disp.to_ascii_lowercase())
+                {
+                    items[i].title = format!("{} · {}", items[i].title, disp);
+                }
+            }
+        }
+    }
+
+    // Stage 2: append concise `#<short_id>` for any remaining collisions.
+    let mut groups2: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        groups2
+            .entry(item.title.to_ascii_lowercase())
+            .or_default()
+            .push(idx);
+    }
+    for indices in groups2.values() {
+        if indices.len() <= 1 {
+            continue;
+        }
+        let mut used: HashSet<String> = HashSet::new();
+        for (ord, &i) in indices.iter().enumerate() {
+            let primary = items[i]
+                .short_id
+                .clone()
+                .unwrap_or_else(|| fallback_short_id(&items[i].session_id, items[i].pid));
+            let mut candidate = format!("{} #{primary}", items[i].title);
+            if !used.insert(candidate.to_ascii_lowercase()) {
+                if let Some(pid) = items[i].pid {
+                    candidate = format!("{} #{pid}", items[i].title);
+                }
+                if !used.insert(candidate.to_ascii_lowercase()) {
+                    candidate = format!("{} #{primary}-{}", items[i].title, ord + 1);
+                    used.insert(candidate.to_ascii_lowercase());
+                }
+            }
+            items[i].title = candidate;
+        }
+    }
+}
+
+fn disambiguate_discovered_sessions(sessions: &mut [DiscoveredSession]) {
+    let mut items: Vec<TitleDisambigItem> = sessions
+        .iter()
+        .map(|s| TitleDisambigItem {
+            session_id: s.session_id.clone(),
+            title: s.title.clone(),
+            harness: s.harness.clone(),
+            pid: s.pid,
+            short_id: s.short_id.clone(),
+        })
+        .collect();
+    disambiguate_title_items(&mut items);
+    for (session, item) in sessions.iter_mut().zip(items) {
+        session.title = item.title;
     }
 }
 
@@ -1057,6 +1592,67 @@ struct PsProcess {
     args: String,
 }
 
+#[cfg(any(unix, test))]
+fn extract_comm_from_args(args: &str) -> String {
+    let trimmed = args.trim();
+    if let Some(marker_idx) = trimmed.find(".app/Contents/MacOS/") {
+        let after_marker = &trimmed[marker_idx + ".app/Contents/MacOS/".len()..];
+        let exe_end = after_marker
+            .find(" -")
+            .map(|rel| marker_idx + ".app/Contents/MacOS/".len() + rel)
+            .unwrap_or(trimmed.len());
+        return trimmed[..exe_end].trim().to_owned();
+    }
+    trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or(trimmed)
+        .to_owned()
+}
+
+/// Parse `ps -eo pid=,ppid=,args=` cleanly without space-splitting executable paths
+/// (macOS `.app` helpers like `Antigravity Helper (Renderer)` contain spaces in `comm`).
+#[cfg(any(unix, test))]
+fn parse_ps_args_output(raw: &str) -> Vec<PsProcess> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut iter = trimmed.splitn(3, char::is_whitespace);
+        let Some(pid_s) = iter.next() else {
+            continue;
+        };
+        let Some(rest_after_pid) = trimmed.strip_prefix(pid_s).map(str::trim_start) else {
+            continue;
+        };
+        let Some(ppid_s) = rest_after_pid.split_whitespace().next() else {
+            continue;
+        };
+        let Some(args) = rest_after_pid.strip_prefix(ppid_s).map(str::trim_start) else {
+            continue;
+        };
+        if args.is_empty() {
+            continue;
+        }
+        let Ok(pid) = pid_s.parse::<i32>() else {
+            continue;
+        };
+        let Ok(ppid) = ppid_s.parse::<i32>() else {
+            continue;
+        };
+        let comm = extract_comm_from_args(args);
+        out.push(PsProcess {
+            pid,
+            ppid,
+            comm,
+            args: args.to_owned(),
+        });
+    }
+    out
+}
+
 fn parse_ps_output(raw: &str) -> Vec<PsProcess> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -1109,14 +1705,42 @@ fn classify_harness_process(comm: &str, args: &str) -> Option<&'static str> {
     let comm_base = basename_lower(comm);
     let args_low = args.to_ascii_lowercase();
 
-    // Never classify emo itself, build tools, shells, or inspectors as AI Harness sessions.
+    // Never classify emo itself, build tools, shells, inspectors, or Electron/Chromium
+    // helper/renderer/GPU/utility/sidecar sub-processes as AI Harness sessions.
     if comm_base.starts_with("emo-")
+        || comm_base.starts_with("terminal-host")
+        || comm_base.contains("helper")
         || matches!(
             comm_base.as_str(),
-            "emo" | "ps" | "pgrep" | "grep" | "rg" | "cargo" | "rustc" | "sh" | "zsh" | "bash"
+            "emo"
+                | "ps"
+                | "pgrep"
+                | "grep"
+                | "rg"
+                | "cargo"
+                | "rustc"
+                | "sh"
+                | "zsh"
+                | "bash"
+                | "orca-provider-exec"
+                | "orca-sidecar"
+                | "orca-menu-bar"
+                | "chrome_crashpad_handler"
         )
         || args_low.contains("emo-plugin-harness")
         || args_low.contains("emo-daemon")
+        || args_low.contains("--type=renderer")
+        || args_low.contains("--type=gpu-process")
+        || args_low.contains("--type=utility")
+        || args_low.contains("--type=zygote")
+        || args_low.contains("--type=ppapi")
+        || args_low.contains("--type=broker")
+        || args_low.contains("--type=crashpad-handler")
+        || args_low.contains("--type=extensionhost")
+        || args_low.contains("helper.app")
+        || args_low.contains("helper (")
+        || args_low.contains("chrome_crashpad_handler")
+        || args_low.contains("sidecar_sdk")
     {
         return None;
     }
@@ -1330,6 +1954,7 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
             model: "bridge".to_owned(),
             pid: None,
             host_app: Some("Orca".to_owned()),
+            short_id: None,
         });
     }
 
@@ -1338,35 +1963,73 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
         .ok()
         .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
     if !proc_disabled {
-        #[cfg(unix)]
-        let raw_ps = std::env::var("EMO_HARNESS_MOCK_PS").ok().or_else(|| {
-            Command::new("ps")
-                .args(["-eo", "pid=,ppid=,comm=,args="])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        });
-        #[cfg(not(unix))]
-        let raw_ps = std::env::var("EMO_HARNESS_MOCK_PS").ok();
+        let (procs, is_mock_ps) = if let Ok(mock) = std::env::var("EMO_HARNESS_MOCK_PS") {
+            (parse_ps_output(&mock), true)
+        } else {
+            #[cfg(unix)]
+            {
+                let parsed = Command::new("ps")
+                    .args(["-eo", "pid=,ppid=,args="])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| parse_ps_args_output(&String::from_utf8_lossy(&o.stdout)))
+                    .unwrap_or_default();
+                (parsed, false)
+            }
+            #[cfg(not(unix))]
+            {
+                (Vec::new(), false)
+            }
+        };
 
-        if let Some(raw) = raw_ps {
+        if !procs.is_empty() {
             let self_pid = std::process::id() as i32;
-            let procs = parse_ps_output(&raw);
             let by_pid: HashMap<i32, &PsProcess> = procs.iter().map(|p| (p.pid, p)).collect();
+            let mut matched_harnesses: HashMap<i32, &'static str> = HashMap::new();
             for p in &procs {
                 if p.pid == self_pid || p.pid <= 0 {
                     continue;
                 }
-                let Some(harness) = classify_harness_process(&p.comm, &p.args) else {
+                if let Some(harness) = classify_harness_process(&p.comm, &p.args) {
+                    matched_harnesses.insert(p.pid, harness);
+                }
+            }
+
+            for p in &procs {
+                let Some(&harness) = matched_harnesses.get(&p.pid) else {
                     continue;
                 };
                 if channel_filter != "harness" && harness != channel_filter {
                     continue;
                 }
+                // Skip internal child sub-processes whose ancestor is already classified as the
+                // exact same harness (e.g. `Antigravity.app` -> child `language_server` hub).
+                let mut has_same_harness_ancestor = false;
+                let mut cur_ppid = p.ppid;
+                for _ in 0..16 {
+                    if cur_ppid <= 1 || cur_ppid == p.pid {
+                        break;
+                    }
+                    if matched_harnesses.get(&cur_ppid).copied() == Some(harness) {
+                        has_same_harness_ancestor = true;
+                        break;
+                    }
+                    let Some(parent) = by_pid.get(&cur_ppid) else {
+                        break;
+                    };
+                    if parent.ppid == cur_ppid {
+                        break;
+                    }
+                    cur_ppid = parent.ppid;
+                }
+                if has_same_harness_ancestor {
+                    continue;
+                }
+
                 let session_id = format!("local:{harness}:pid-{}", p.pid);
                 if !seen_ids.insert(session_id.clone()) {
                     continue;
@@ -1374,14 +2037,20 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
                 let model =
                     extract_safe_model_arg(&p.args).unwrap_or_else(|| default_model.to_owned());
                 let host_app = infer_host_app(p.pid, &by_pid);
-                let workspace = extract_safe_workspace_basename(&p.args);
-                let title = match (&workspace, &host_app) {
-                    (Some(ws), _) => format!("{} · {}", default_display_name(harness), ws),
-                    (None, Some(app)) => format!("{} · {}", default_display_name(harness), app),
-                    (None, None) => {
-                        format!("{} · #{}", default_display_name(harness), p.pid % 10_000)
+                let workspace = extract_safe_workspace_label(&p.args).or_else(|| {
+                    if is_mock_ps {
+                        None
+                    } else {
+                        read_process_cwd(p.pid).and_then(|cwd| workspace_label_from_path(&cwd))
                     }
+                });
+                let short_id = extract_safe_session_short_id(&p.args);
+                let raw_title = match (&workspace, &host_app) {
+                    (Some(ws), _) => ws.clone(),
+                    (None, Some(app)) if !harness_name_matches(app, harness) => app.clone(),
+                    (None, _) => default_display_name(harness),
                 };
+                let title = normalize_session_title(&raw_title, harness);
                 out.push(DiscoveredSession {
                     session_id,
                     title,
@@ -1389,24 +2058,14 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
                     model,
                     pid: Some(p.pid),
                     host_app,
+                    short_id,
                 });
-            }
-            // Disambiguate duplicate human-friendly titles cleanly with a short session suffix.
-            let mut title_counts: HashMap<String, usize> = HashMap::new();
-            for item in &out {
-                *title_counts.entry(item.title.clone()).or_insert(0) += 1;
-            }
-            for item in &mut out {
-                if title_counts.get(&item.title).copied().unwrap_or(0) > 1
-                    && let Some(pid) = item.pid
-                {
-                    item.title = format!("{} #{}", item.title, pid % 10_000);
-                }
             }
         }
     }
 
     out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    disambiguate_discovered_sessions(&mut out);
     out
 }
 
@@ -1442,39 +2101,65 @@ fn parse_locate_params(
 }
 
 /// Extract a concise workspace/title match hint from a harness session title such as
-/// `"Codex · cerith (pid 555)"` -> `"cerith"`, or `"Claude Code · emo/coral"` -> `"coral"`.
+/// `"Codex · cerith (pid 555)"` -> `"cerith"`, `"emo · penguin"` -> `"penguin"`,
+/// `"emo · penguin · Codex"` -> `"penguin"`, or `"emo · Bot"` -> `"emo"`.
 fn extract_workspace_hint(title: Option<&str>) -> Option<String> {
     let raw = title?.trim();
     if raw.is_empty() {
         return None;
     }
-    let after_sep = raw
-        .rsplit_once('·')
-        .or_else(|| raw.rsplit_once(" - "))
-        .map(|(_, rhs)| rhs)
-        .unwrap_or(raw)
-        .trim();
-    let without_pid = after_sep.split("(pid").next().unwrap_or(after_sep).trim();
-    let base = without_pid.rsplit('/').next().unwrap_or(without_pid).trim();
-    if base.len() >= 2
-        && !matches!(
-            base.to_ascii_lowercase().as_str(),
-            "orca"
-                | "terminal"
-                | "iterm2"
-                | "cursor"
-                | "vscode"
-                | "visual studio code"
-                | "codex"
-                | "claude code"
-                | "gemini"
-                | "antigravity"
-        )
-    {
-        Some(base.to_owned())
-    } else {
-        None
+    let segments: Vec<&str> = raw
+        .split('·')
+        .flat_map(|part| part.split(" - "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    for seg in segments.into_iter().rev() {
+        let without_pid = seg.split("(pid").next().unwrap_or(seg).trim();
+        let without_hash = without_pid
+            .rsplit_once(" #")
+            .filter(|(_, tail)| is_bare_short_id_token(&format!("#{tail}")))
+            .map(|(head, _)| head.trim())
+            .unwrap_or(without_pid);
+        let base = without_hash
+            .rsplit('/')
+            .next()
+            .unwrap_or(without_hash)
+            .trim();
+        if base.len() >= 2
+            && !is_bare_short_id_token(base)
+            && !matches!(
+                base.to_ascii_lowercase().as_str(),
+                "orca"
+                    | "terminal"
+                    | "iterm2"
+                    | "ghostty"
+                    | "wezterm"
+                    | "warp"
+                    | "alacritty"
+                    | "kitty"
+                    | "cursor"
+                    | "vscode"
+                    | "visual studio code"
+                    | "codex"
+                    | "claude"
+                    | "claude code"
+                    | "claude-code"
+                    | "gemini"
+                    | "antigravity"
+                    | "ai harness"
+                    | "harness"
+                    | "bot"
+                    | "home"
+                    | "desktop"
+                    | "bridge"
+                    | "live"
+            )
+        {
+            return Some(base.to_owned());
+        }
     }
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -2127,23 +2812,19 @@ fn handle_local_action(
                 .filter(|s| !s.is_empty())
                 .unwrap_or(default_model)
                 .to_string();
-            let cwd_label = params.get("cwd").and_then(Value::as_str).and_then(|p| {
-                Path::new(p.trim().trim_end_matches('/'))
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && s.len() <= 40)
-                    .map(ToOwned::to_owned)
-            });
+            let cwd_label = params
+                .get("cwd")
+                .and_then(Value::as_str)
+                .and_then(|p| workspace_label_from_path(Path::new(p.trim())));
             let title = params
                 .get("title")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
+                .map(|t| normalize_session_title(t, &harness))
                 .unwrap_or_else(|| match cwd_label {
-                    Some(ws) => format!("{} · {}", default_display_name(&harness), ws),
-                    None => format!("{} · {}", default_display_name(&harness), session_id),
+                    Some(ws) => normalize_session_title(&ws, &harness),
+                    None => normalize_session_title(&session_id, &harness),
                 });
             let rec = state.lock().expect("state lock poisoned").upsert_session(
                 session_id,
@@ -2766,6 +3447,7 @@ mod tests {
                     model: "gpt-5.4".into(),
                     pid: Some(111),
                     host_app: Some("Orca".into()),
+                    short_id: None,
                 },
                 DiscoveredSession {
                     session_id: "local:gemini:pid-222".into(),
@@ -2774,6 +3456,7 @@ mod tests {
                     model: String::new(),
                     pid: Some(222),
                     host_app: Some("Terminal".into()),
+                    short_id: None,
                 },
             ],
             200,
@@ -2790,6 +3473,7 @@ mod tests {
                 model: "gpt-5.4".into(),
                 pid: Some(111),
                 host_app: Some("Orca".into()),
+                short_id: None,
             }],
             300,
         );
@@ -2810,6 +3494,7 @@ mod tests {
                 model: "claude-sonnet-4-5".into(),
                 pid: Some(555),
                 host_app: Some("Orca".into()),
+                short_id: None,
             }],
             1000,
         );
@@ -2956,16 +3641,280 @@ mod tests {
             );
         }
 
-        // Workspace extraction & clean titles
+        // Workspace extraction & clean titles (leading with meaningful names, no duplicate prefix)
         assert_eq!(
-            extract_safe_workspace_basename("codex --cwd /Users/dev/emo/fulmar --model gpt-5.4")
+            extract_safe_workspace_label("codex --cwd /Users/dev/emo/fulmar --model gpt-5.4")
                 .as_deref(),
             Some("fulmar")
         );
-        assert_eq!(
-            clean_bridge_session_title("gemini", "gemini-live"),
-            "Gemini · live"
-        );
+        assert_eq!(clean_bridge_session_title("gemini", "gemini-live"), "live");
         assert_eq!(clean_bridge_session_title("codex", "codex-bridge"), "Codex");
+        assert_eq!(
+            clean_bridge_session_title("antigravity", "antigravity-antigravity"),
+            "Antigravity"
+        );
+        assert_eq!(
+            clean_bridge_session_title("antigravity", "antigravity-emo-home"),
+            "emo-home"
+        );
+    }
+
+    #[test]
+    fn normalize_session_title_strips_duplicate_and_leading_harness_prefixes() {
+        assert_eq!(
+            normalize_session_title("Antigravity · Antigravity", "antigravity"),
+            "Antigravity"
+        );
+        assert_eq!(
+            normalize_session_title("Antigravity · Antigravity #4821", "antigravity"),
+            "Antigravity #4821"
+        );
+        assert_eq!(
+            normalize_session_title("Antigravity · Antigravity · emo · Home", "antigravity"),
+            "emo · Home"
+        );
+        assert_eq!(
+            normalize_session_title("Antigravity · emo · Home", "antigravity"),
+            "emo · Home"
+        );
+        assert_eq!(
+            normalize_session_title("Antigravity - Antigravity", "antigravity"),
+            "Antigravity"
+        );
+        assert_eq!(
+            normalize_session_title("Codex · Release v0.3.0", "codex"),
+            "Release v0.3.0"
+        );
+        assert_eq!(
+            normalize_session_title("Claude Code · Claude Code · mgo · Fix CI", "claude-code"),
+            "mgo · Fix CI"
+        );
+        assert_eq!(
+            normalize_session_title("Antigravity · #1234", "antigravity"),
+            "Antigravity #1234"
+        );
+        // Generic harness channel still strips duplicate prefixes.
+        assert_eq!(
+            normalize_session_title("Antigravity · Antigravity", "harness"),
+            "Antigravity"
+        );
+        assert_eq!(
+            normalize_session_title("Antigravity · Antigravity · emo", "harness"),
+            "emo"
+        );
+        // Preserves host-app + different harness suffix cleanly (idempotent).
+        assert_eq!(
+            normalize_session_title("Orca · Codex", "codex"),
+            "Orca · Codex"
+        );
+        assert_eq!(
+            normalize_session_title("emo · penguin · Antigravity", "antigravity"),
+            "emo · penguin · Antigravity"
+        );
+        // Already clean titles remain unchanged.
+        assert_eq!(
+            normalize_session_title("Release v0.3.0", "antigravity"),
+            "Release v0.3.0"
+        );
+    }
+
+    #[test]
+    fn workspace_label_and_session_short_id_extract_meaningful_metadata_only() {
+        assert_eq!(
+            workspace_label_from_path(Path::new("/Users/dev/orca/workspaces/emo/penguin"))
+                .as_deref(),
+            Some("emo · penguin")
+        );
+        assert_eq!(
+            workspace_label_from_path(Path::new("/Users/dev/orca/workspaces/mgo/wreckfish"))
+                .as_deref(),
+            Some("mgo · wreckfish")
+        );
+        assert_eq!(
+            workspace_label_from_path(Path::new("/Users/dev/.orca/bots/emo")).as_deref(),
+            Some("emo · Bot")
+        );
+        assert_eq!(
+            workspace_label_from_path(Path::new("/Users/dev/emo/.worktrees/fix-ci")).as_deref(),
+            Some("emo · fix-ci")
+        );
+        assert_eq!(
+            workspace_label_from_path(Path::new("/Users/dev/projects/my-app")).as_deref(),
+            Some("my-app")
+        );
+        assert_eq!(
+            workspace_label_from_path(Path::new("/Users/dev/emo/main")).as_deref(),
+            Some("emo · main")
+        );
+        assert_eq!(
+            workspace_label_from_path(Path::new("/Users/dev")).as_deref(),
+            Some("Home")
+        );
+        assert_eq!(workspace_label_from_path(Path::new("/")), None);
+        assert_eq!(workspace_label_from_path(Path::new("/tmp/scratch")), None);
+
+        assert_eq!(
+            extract_safe_session_short_id(
+                "/Users/dev/.local/bin/agy acp --app-data-dir /Users/dev/Library/Application Support/orca/agy-sessions/7915c08c477b450733fde699f7951ab1"
+            )
+            .as_deref(),
+            Some("7915")
+        );
+        assert_eq!(
+            extract_safe_session_short_id("claude --session-id abcd1234 -p \"secret prompt\"")
+                .as_deref(),
+            Some("abcd")
+        );
+
+        assert_eq!(
+            extract_workspace_hint(Some("emo · penguin")).as_deref(),
+            Some("penguin")
+        );
+        assert_eq!(
+            extract_workspace_hint(Some("emo · penguin · Codex")).as_deref(),
+            Some("penguin")
+        );
+        assert_eq!(
+            extract_workspace_hint(Some("emo · penguin #7915")).as_deref(),
+            Some("penguin")
+        );
+        assert_eq!(
+            extract_workspace_hint(Some("emo · Bot")).as_deref(),
+            Some("emo")
+        );
+        assert_eq!(extract_workspace_hint(Some("Antigravity")), None);
+    }
+
+    #[test]
+    fn ps_args_parser_filters_electron_helpers_and_handles_spaces_in_app_paths() {
+        let macos_ps = "\
+83234 1 /Applications/Antigravity.app/Contents/MacOS/Antigravity
+83240 83234 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper --type=gpu-process --user-data-dir=/tmp/x
+83242 83234 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper --type=utility --service-sandbox-type=network
+96724 83234 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Renderer).app/Contents/MacOS/Antigravity Helper (Renderer) --type=renderer
+83613 83234 /Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity
+83767 83613 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper --import=/tmp/sidecar_sdk/register_loader.js
+13759 72410 /Applications/Orca.app/Contents/MacOS/orca-provider-exec --cli-input-fd7 -- --dangerously-skip-permissions
+13760 13759 /Users/dev/.local/bin/agy acp --dangerously-skip-permissions --app-data-dir /Users/dev/Library/Application Support/orca/agy-sessions/7915c08c477b450733fde699f7951ab1
+";
+        let parsed = parse_ps_args_output(macos_ps);
+        let classified: Vec<(i32, &'static str)> = parsed
+            .iter()
+            .filter_map(|p| classify_harness_process(&p.comm, &p.args).map(|h| (p.pid, h)))
+            .collect();
+        // Helpers (83240, 83242, 96724, 83767) and orca-provider-exec (13759) must be excluded.
+        assert_eq!(
+            classified,
+            vec![
+                (83234, "antigravity"),
+                (83613, "antigravity"),
+                (13760, "antigravity"),
+            ]
+        );
+    }
+
+    #[test]
+    fn collision_disambiguation_uses_harness_suffix_then_short_id_and_syncs_state() {
+        let mut sessions = vec![
+            // Distinct workspaces: stay clean with zero prefix/suffix.
+            DiscoveredSession {
+                session_id: "local:antigravity:pid-101".into(),
+                title: "emo · char".into(),
+                harness: "antigravity".into(),
+                model: String::new(),
+                pid: Some(101),
+                host_app: Some("Orca".into()),
+                short_id: Some("aaaa".into()),
+            },
+            // Same workspace, different harnesses: disambiguate via concise harness suffix.
+            DiscoveredSession {
+                session_id: "local:antigravity:pid-201".into(),
+                title: "emo · penguin".into(),
+                harness: "antigravity".into(),
+                model: String::new(),
+                pid: Some(201),
+                host_app: Some("Orca".into()),
+                short_id: Some("bbbb".into()),
+            },
+            DiscoveredSession {
+                session_id: "local:codex:pid-202".into(),
+                title: "emo · penguin".into(),
+                harness: "codex".into(),
+                model: String::new(),
+                pid: Some(202),
+                host_app: Some("Orca".into()),
+                short_id: None,
+            },
+            // Same workspace, SAME harness: disambiguate via concise short id.
+            DiscoveredSession {
+                session_id: "local:antigravity:pid-301".into(),
+                title: "mgo · Bot".into(),
+                harness: "antigravity".into(),
+                model: String::new(),
+                pid: Some(301),
+                host_app: Some("Orca".into()),
+                short_id: Some("7915".into()),
+            },
+            DiscoveredSession {
+                session_id: "local:antigravity:pid-302".into(),
+                title: "mgo · Bot".into(),
+                harness: "antigravity".into(),
+                model: String::new(),
+                pid: Some(302),
+                host_app: Some("Orca".into()),
+                short_id: Some("a20e".into()),
+            },
+        ];
+
+        disambiguate_discovered_sessions(&mut sessions);
+        let titles: Vec<&str> = sessions.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "emo · char",
+                "emo · penguin · Antigravity",
+                "emo · penguin · Codex",
+                "mgo · Bot #7915",
+                "mgo · Bot #a20e",
+            ]
+        );
+        let unique: HashSet<&str> = titles.iter().copied().collect();
+        assert_eq!(unique.len(), titles.len());
+
+        // Also verify HarnessState normalizes duplicate bridge titles & disambiguates collisions.
+        let mut st = HarnessState::default();
+        st.upsert_session(
+            "s1".into(),
+            Some("Antigravity · Antigravity".into()),
+            Some("antigravity".into()),
+            None,
+            None,
+            100,
+        );
+        st.upsert_session(
+            "s2".into(),
+            Some("Antigravity · Antigravity".into()),
+            Some("antigravity".into()),
+            None,
+            None,
+            200,
+        );
+        let convs = st.list_conversations(None);
+        let contacts = st.list_contacts(None, None);
+        assert_eq!(convs.len(), 2);
+        assert_ne!(convs[0].title, convs[1].title);
+        for c in &convs {
+            assert!(
+                !c.title
+                    .to_ascii_lowercase()
+                    .starts_with("antigravity · antigravity"),
+                "duplicate prefix leaked: {}",
+                c.title
+            );
+        }
+        let conv_titles: HashSet<&str> = convs.iter().map(|c| c.title.as_str()).collect();
+        let contact_titles: HashSet<&str> =
+            contacts.iter().map(|c| c.display_name.as_str()).collect();
+        assert_eq!(conv_titles, contact_titles);
     }
 }
