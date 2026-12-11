@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Build and package the standalone Windows desktop bundle for emo:
-      emo-desktop-<version>-x86_64-pc-windows-msvc.zip
+      emo-app-<version>-<platform>.zip (default: emo-app-<version>-windows-x64.zip)
 
 .DESCRIPTION
     Assembles emo-desktop.exe, optional sibling emo.exe, official Plan-1 Flat 2D
@@ -11,7 +11,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "",
-    [string]$Target = "x86_64-pc-windows-msvc",
+    [string]$Target = "windows-x64",
     [string]$OutDir = "",
     [string]$DesktopBin = "",
     [string]$EmoBin = "",
@@ -52,6 +52,30 @@ function Assert-SafeToken {
     }
     if ($Value -match '[/\\\s]' -or $Value.Contains("..")) {
         throw "$Label contains invalid characters: $Value"
+    }
+}
+
+function Resolve-PlatformSlug {
+    param([string]$Raw)
+    switch ($Raw) {
+        "x86_64-pc-windows-msvc"    { return "windows-x64" }
+        "x86_64-pc-windows-gnu"     { return "windows-x64" }
+        "windows-x64"               { return "windows-x64" }
+        "aarch64-pc-windows-msvc"   { return "windows-arm64" }
+        "aarch64-pc-windows-gnu"    { return "windows-arm64" }
+        "windows-arm64"             { return "windows-arm64" }
+        "aarch64-apple-darwin"      { return "macos-arm64" }
+        "arm64-apple-darwin"        { return "macos-arm64" }
+        "macos-arm64"               { return "macos-arm64" }
+        "x86_64-apple-darwin"       { return "macos-x64" }
+        "macos-x64"                 { return "macos-x64" }
+        "x86_64-unknown-linux-gnu"  { return "linux-x64" }
+        "x86_64-unknown-linux-musl" { return "linux-x64" }
+        "linux-x64"                 { return "linux-x64" }
+        "aarch64-unknown-linux-gnu" { return "linux-arm64" }
+        "aarch64-unknown-linux-musl"{ return "linux-arm64" }
+        "linux-arm64"               { return "linux-arm64" }
+        default                     { return $Raw }
     }
 }
 
@@ -331,6 +355,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = Read-DesktopVersion -CargoTomlPath (Join-Path $AppCrateDir "Cargo.toml")
 }
 $Version = $Version.TrimStart("v")
+$Target = Resolve-PlatformSlug -Raw $Target
 Assert-SafeToken -Label "Version" -Value $Version
 Assert-SafeToken -Label "Target" -Value $Target
 
@@ -361,7 +386,7 @@ if (-not (Test-Path -LiteralPath $DesktopBin -PathType Leaf)) {
     throw "emo-desktop.exe not found: $DesktopBin"
 }
 
-$PkgPrefix = "emo-desktop-$Version-$Target"
+$PkgPrefix = "emo-app-$Version-$Target"
 $ZipName = "$PkgPrefix.zip"
 $ZipPath = Join-Path $OutDir $ZipName
 

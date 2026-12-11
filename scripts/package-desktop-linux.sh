@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Build and package the standalone Linux desktop bundle for emo:
-#   emo-desktop-<version>-<target>.tar.gz
+#   emo-app-<version>-<platform>.tar.gz
+# (e.g. emo-app-0.3.0-linux-x64.tar.gz)
 # containing emo-desktop, optional sibling emo binary, official Plan-1 Flat 2D
 # Swiss Interlock PNG/SVG icons, Freedesktop .desktop entry, and user installer.
 #
@@ -28,11 +29,11 @@ usage() {
 Usage: scripts/package-desktop-linux.sh [OPTIONS]
 
 Build apps/emo-desktop (release) and package a standalone Linux desktop tarball:
-  emo-desktop-<version>-<target>.tar.gz
+  emo-app-<version>-<platform>.tar.gz   (e.g. emo-app-0.3.0-linux-x64.tar.gz)
 
 Options:
-  --version <ver>       Release version (default: apps/emo-desktop/Cargo.toml version)
-  --target <triple>     Target triple (default: rustc host or uname -m)
+  --version <ver>            Release version (default: apps/emo-desktop/Cargo.toml version)
+  --target <platform|triple> Platform slug or Rust triple (default: host slug, e.g. linux-x64)
   --out-dir <dir>       Output directory for the tarball (default: target/dist)
   --desktop-bin <path>  Explicit prebuilt emo-desktop binary path
   --emo-bin <path>      Explicit emo CLI binary path to bundle alongside emo-desktop
@@ -62,21 +63,40 @@ read_desktop_version() {
   ' "${APP_CRATE_DIR}/Cargo.toml"
 }
 
+normalize_platform_slug() {
+  case "$1" in
+    x86_64-unknown-linux-gnu|x86_64-unknown-linux-musl|linux-x64)
+      printf 'linux-x64\n' ;;
+    aarch64-unknown-linux-gnu|aarch64-unknown-linux-musl|linux-arm64)
+      printf 'linux-arm64\n' ;;
+    aarch64-apple-darwin|arm64-apple-darwin|macos-arm64)
+      printf 'macos-arm64\n' ;;
+    x86_64-apple-darwin|macos-x64)
+      printf 'macos-x64\n' ;;
+    x86_64-pc-windows-msvc|x86_64-pc-windows-gnu|windows-x64)
+      printf 'windows-x64\n' ;;
+    aarch64-pc-windows-msvc|aarch64-pc-windows-gnu|windows-arm64)
+      printf 'windows-arm64\n' ;;
+    *)
+      printf '%s\n' "$1" ;;
+  esac
+}
+
 detect_target() {
   if command -v rustc >/dev/null 2>&1; then
     local host=""
     host="$(rustc -vV | awk '/^host: / { h = $2 } END { if (h != "") print h }')"
     if [ -n "${host}" ]; then
-      printf '%s\n' "${host}"
+      normalize_platform_slug "${host}"
       return 0
     fi
   fi
   local arch=""
   arch="$(uname -m)"
   case "${arch}" in
-    x86_64|amd64)   printf 'x86_64-unknown-linux-gnu\n' ;;
-    aarch64|arm64)  printf 'aarch64-unknown-linux-gnu\n' ;;
-    *)              die "unable to detect Linux target triple for arch=${arch}; pass --target" ;;
+    x86_64|amd64)   printf 'linux-x64\n' ;;
+    aarch64|arm64)  printf 'linux-arm64\n' ;;
+    *)              die "unable to detect Linux platform slug for arch=${arch}; pass --target" ;;
   esac
 }
 
@@ -411,6 +431,8 @@ validate_token "version" "${VERSION}"
 
 if [ -z "${TARGET}" ]; then
   TARGET="$(detect_target)"
+else
+  TARGET="$(normalize_platform_slug "${TARGET}")"
 fi
 validate_token "target" "${TARGET}"
 
@@ -428,7 +450,7 @@ if [ -z "${DESKTOP_BIN}" ]; then
 fi
 [ -f "${DESKTOP_BIN}" ] && [ -x "${DESKTOP_BIN}" ] || die "emo-desktop binary not found or not executable: ${DESKTOP_BIN}"
 
-PKG_PREFIX="emo-desktop-${VERSION}-${TARGET}"
+PKG_PREFIX="emo-app-${VERSION}-${TARGET}"
 TARBALL_NAME="${PKG_PREFIX}.tar.gz"
 
 mkdir -p "${OUT_DIR}"

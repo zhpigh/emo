@@ -18,8 +18,11 @@ use emo_proto::{
 use emo_store::FactStore;
 use fs2::FileExt;
 use serde_json::json;
-use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::net::UnixListener;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::ServerOptions;
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
@@ -364,6 +367,8 @@ pub fn read_process_rss_kb(pid: u32) -> Option<u64> {
             return text.trim().parse::<u64>().ok();
         }
     }
+    #[cfg(not(unix))]
+    let _ = pid;
     None
 }
 
@@ -406,17 +411,28 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
         let _ = write_private_file_atomic(&config.home.meta_path(), &meta_bytes);
     }
 
-    // Clean any stale socket only after acquiring exclusive home lock.
+    // Clean any stale socket marker only after acquiring exclusive home lock.
     let sock_path = config.home.socket_path();
     if sock_path.exists() {
         let _ = fs::remove_file(&sock_path);
     }
-    let listener = UnixListener::bind(&sock_path)?;
     #[cfg(unix)]
-    {
+    let listener = {
         use std::os::unix::fs::PermissionsExt;
+        let l = UnixListener::bind(&sock_path)?;
         fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))?;
-    }
+        l
+    };
+    #[cfg(windows)]
+    let (pipe_name, mut pipe_server) = {
+        let name = config.home.windows_pipe_name();
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(&name)?;
+        write_private_file_atomic(&sock_path, name.as_bytes())?;
+        (name, server)
+    };
 
     let mut roster = RosterEngine::new();
     match store.load_roster_entries() {
@@ -521,6 +537,7 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
 
     tokio::pin!(shutdown_signal);
 
+    #[cfg(unix)]
     loop {
         tokio::select! {
             _ = &mut shutdown_signal => {
@@ -545,6 +562,42 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
         }
     }
 
+    #[cfg(windows)]
+    loop {
+        tokio::select! {
+            _ = &mut shutdown_signal => {
+                tracing::info!("emo-daemon shutting down");
+                break;
+            }
+            accepted = pipe_server.connect() => {
+                match accepted {
+                    Ok(()) => {
+                        let connected = pipe_server;
+                        match ServerOptions::new()
+                            .reject_remote_clients(true)
+                            .create(&pipe_name)
+                        {
+                            Ok(next) => pipe_server = next,
+                            Err(err) => {
+                                tracing::warn!(error = %err, "failed to create next Windows named pipe instance");
+                                break;
+                            }
+                        }
+                        let rt = Arc::clone(&runtime);
+                        tokio::spawn(async move {
+                            if let Err(err) = handle_connection(connected, rt).await {
+                                tracing::debug!(error = %err, "IPC connection closed with error");
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "IPC accept error");
+                    }
+                }
+            }
+        }
+    }
+
     runtime.mobile_listener.stop().await;
     runtime.plugins.shutdown_all().await;
     let _ = fs::remove_file(runtime.home.socket_path());
@@ -555,11 +608,11 @@ pub async fn run_daemon(config: DaemonConfig) -> Result<(), DaemonError> {
     Ok(())
 }
 
-async fn handle_connection(
-    stream: UnixStream,
-    runtime: Arc<DaemonRuntime>,
-) -> Result<(), DaemonError> {
-    let (reader, mut writer) = stream.into_split();
+async fn handle_connection<S>(stream: S, runtime: Arc<DaemonRuntime>) -> Result<(), DaemonError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (reader, mut writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
 

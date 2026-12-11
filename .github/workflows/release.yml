@@ -24,7 +24,7 @@ env:
 
 jobs:
   build:
-    name: Build & package (${{ matrix.target }})
+    name: Build & package (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -32,9 +32,9 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            target: aarch64-apple-darwin
+            platform: macos-arm64
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            platform: linux-x64
     steps:
       - uses: actions/checkout@v4
 
@@ -125,41 +125,41 @@ jobs:
           /bin/bash scripts/package-release.sh \
             --skip-build \
             --version "${RELEASE_VERSION}" \
-            --target "${{ matrix.target }}" \
+            --target "${{ matrix.platform }}" \
             --emo-bin "${{ github.workspace }}/target/release/emo" \
             --plugins-target-dir "${{ github.workspace }}/target/plugins" \
-            --out-dir "${{ github.workspace }}/dist/${{ matrix.target }}"
+            --out-dir "${{ github.workspace }}/dist/${{ matrix.platform }}"
 
-      - name: Build and package Linux emo-desktop bundle
+      - name: Build and package Linux emo-app bundle
         if: runner.os == 'Linux'
         shell: /bin/bash {0}
         run: |
           set -euo pipefail
           /bin/bash scripts/package-desktop-linux.sh \
             --version "${RELEASE_VERSION}" \
-            --target "${{ matrix.target }}" \
+            --target "${{ matrix.platform }}" \
             --emo-bin "${{ github.workspace }}/target/release/emo" \
-            --out-dir "${{ github.workspace }}/dist/${{ matrix.target }}"
-          desktop_sha="${{ github.workspace }}/dist/${{ matrix.target }}/emo-desktop-${RELEASE_VERSION}-${{ matrix.target }}.tar.gz.sha256"
-          cat "${{ github.workspace }}/dist/${{ matrix.target }}/SHA256SUMS" "${desktop_sha}" \
+            --out-dir "${{ github.workspace }}/dist/${{ matrix.platform }}"
+          app_sha="${{ github.workspace }}/dist/${{ matrix.platform }}/emo-app-${RELEASE_VERSION}-${{ matrix.platform }}.tar.gz.sha256"
+          cat "${{ github.workspace }}/dist/${{ matrix.platform }}/SHA256SUMS" "${app_sha}" \
             | LC_ALL=C sort -k2,2 -u \
-            > "${{ github.workspace }}/dist/${{ matrix.target }}/SHA256SUMS.new"
-          mv "${{ github.workspace }}/dist/${{ matrix.target }}/SHA256SUMS.new" \
-             "${{ github.workspace }}/dist/${{ matrix.target }}/SHA256SUMS"
-          rm -f "${desktop_sha}"
-          (cd "${{ github.workspace }}/dist/${{ matrix.target }}" && sha256sum -c SHA256SUMS)
+            > "${{ github.workspace }}/dist/${{ matrix.platform }}/SHA256SUMS.new"
+          mv "${{ github.workspace }}/dist/${{ matrix.platform }}/SHA256SUMS.new" \
+             "${{ github.workspace }}/dist/${{ matrix.platform }}/SHA256SUMS"
+          rm -f "${app_sha}"
+          (cd "${{ github.workspace }}/dist/${{ matrix.platform }}" && sha256sum -c SHA256SUMS)
 
       - name: Upload target artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.target }}
-          path: dist/${{ matrix.target }}/*
+          name: release-${{ matrix.platform }}
+          path: dist/${{ matrix.platform }}/*
           if-no-files-found: error
 
-  build-desktop-windows:
-    name: Build & package desktop (x86_64-pc-windows-msvc)
+  build-windows:
+    name: Build & package (windows-x64)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -167,8 +167,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v2-release-desktop-windows
+          prefix-key: v2-release-windows
           workspaces: |
+            . -> target
+            plugins/emo-plugin-wechat -> target/plugins
+            plugins/emo-plugin-whatsapp
+            plugins/emo-plugin-telegram
+            plugins/emo-plugin-feishu
+            plugins/emo-plugin-dingtalk
+            plugins/emo-plugin-slack
+            plugins/emo-plugin-email
+            plugins/emo-plugin-harness
             apps/emo-desktop
 
       - name: Resolve release version
@@ -198,28 +207,53 @@ jobs:
           "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Resolved release version: $ver"
 
-      - name: Build and package Windows emo-desktop bundle
+      - name: Build release emo.exe
         shell: pwsh
         run: |
-          $outDir = Join-Path $PWD "dist\x86_64-pc-windows-msvc"
-          & ./scripts/package-desktop-windows.ps1 `
-            -Version $env:RELEASE_VERSION `
-            -Target "x86_64-pc-windows-msvc" `
-            -NoBundleEmo `
-            -OutDir $outDir
-          $shaFile = Join-Path $outDir "emo-desktop-$($env:RELEASE_VERSION)-x86_64-pc-windows-msvc.zip.sha256"
-          Move-Item -LiteralPath $shaFile -Destination (Join-Path $outDir "SHA256SUMS") -Force
+          cargo build --release --locked --bin emo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload Windows desktop artifacts
+      - name: Build release plugins (8 standalone Windows .exes)
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target\plugins
+        run: |
+          foreach ($id in @("wechat", "whatsapp", "telegram", "feishu", "dingtalk", "slack", "email", "harness")) {
+            Write-Host "::group::Build release emo-plugin-$id"
+            cargo build --release --locked --manifest-path "plugins\emo-plugin-$id\Cargo.toml"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "::endgroup::"
+          }
+
+      - name: Build release emo-desktop.exe
+        shell: pwsh
+        run: |
+          cargo build --release --locked --manifest-path apps\emo-desktop\Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package all 3 Windows release archives, verify checksums, and smoke-test
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $PWD "dist\windows-x64"
+          & ./scripts/package-release-windows.ps1 `
+            -SkipBuild `
+            -Version $env:RELEASE_VERSION `
+            -Target "windows-x64" `
+            -EmoBin (Join-Path $PWD "target\release\emo.exe") `
+            -DesktopBin (Join-Path $PWD "apps\emo-desktop\target\release\emo-desktop.exe") `
+            -PluginsTargetDir (Join-Path $PWD "target\plugins") `
+            -OutDir $outDir
+
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-desktop-x86_64-pc-windows-msvc
-          path: dist/x86_64-pc-windows-msvc/*
+          name: release-windows-x64
+          path: dist/windows-x64/*
           if-no-files-found: error
 
   publish:
     name: Publish GitHub Release
-    needs: [build, build-desktop-windows]
+    needs: [build, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -249,8 +283,17 @@ jobs:
               cp "${dir}/INSTALL.md" publish/INSTALL.md
             fi
           done
-          cat dist/release-*/SHA256SUMS | tr -d '\r' | LC_ALL=C sort -k2,2 > publish/SHA256SUMS
+          cat dist/release-*/SHA256SUMS | tr -d '\r' | LC_ALL=C sort -k2,2 -u > publish/SHA256SUMS
           (cd publish && sha256sum -c SHA256SUMS)
+          for f in publish/*.tar.gz publish/*.zip; do
+            base="$(basename "${f}")"
+            case "${base}" in
+              *unknown*|*darwin*|*msvc*|*-pc-*)
+                echo "error: forbidden raw target triple token in release filename: ${base}" >&2
+                exit 1
+                ;;
+            esac
+          done
           ls -lh publish/
 
       - name: Create or update GitHub Release

@@ -46,10 +46,31 @@ pub fn load_plugin_dir(dir: &Path) -> Result<InstalledPlugin, DaemonError> {
 }
 
 fn resolve_safe_entrypoint(dir: &Path, rel: &str) -> Result<PathBuf, DaemonError> {
+    let segments: Vec<&str> = rel.split('/').collect();
     let mut current = dir.to_path_buf();
-    for segment in rel.split('/') {
-        current.push(segment);
-        let meta = fs::symlink_metadata(&current).map_err(|e| {
+    for (idx, segment) in segments.iter().enumerate() {
+        let is_last = idx + 1 == segments.len();
+        #[cfg(windows)]
+        let next = {
+            let candidate = current.join(segment);
+            if is_last && !candidate.exists() && !segment.to_ascii_lowercase().ends_with(".exe") {
+                let exe_candidate = current.join(format!("{segment}.exe"));
+                if exe_candidate.exists() {
+                    exe_candidate
+                } else {
+                    candidate
+                }
+            } else {
+                candidate
+            }
+        };
+        #[cfg(not(windows))]
+        let next = {
+            let _ = is_last;
+            current.join(segment)
+        };
+
+        let meta = fs::symlink_metadata(&next).map_err(|e| {
             DaemonError::Plugin(format!("entrypoint component `{segment}` invalid: {e}"))
         })?;
         if meta.file_type().is_symlink() {
@@ -57,6 +78,7 @@ fn resolve_safe_entrypoint(dir: &Path, rel: &str) -> Result<PathBuf, DaemonError
                 "entrypoint must not traverse symlink `{segment}`"
             )));
         }
+        current = next;
     }
     let meta = fs::symlink_metadata(&current)?;
     if !meta.is_file() {
@@ -119,7 +141,10 @@ pub fn install_plugin(home: &EmoHome, source_dir: &Path) -> Result<PluginInfo, D
 
     fs::write(dest_dir.join("plugin.json"), raw.as_bytes())?;
 
-    let dest_entry = dest_dir.join(&manifest.entrypoint);
+    let rel_entry = src_entry
+        .strip_prefix(source_dir)
+        .unwrap_or_else(|_| Path::new(&manifest.entrypoint));
+    let dest_entry = dest_dir.join(rel_entry);
     if let Some(parent) = dest_entry.parent() {
         fs::create_dir_all(parent)?;
     }

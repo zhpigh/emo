@@ -15,7 +15,9 @@ use std::ffi::CString;
 use std::ffi::c_char;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -888,6 +890,7 @@ fn extract_safe_workspace_basename(args: &str) -> Option<String> {
     None
 }
 
+#[cfg(any(unix, test))]
 fn clean_bridge_session_title(harness: &str, stem: &str) -> String {
     let disp = default_display_name(harness);
     let slug = sanitize_slug(stem);
@@ -1262,7 +1265,7 @@ fn infer_host_app(pid: i32, by_pid: &HashMap<i32, &PsProcess>) -> Option<String>
     None
 }
 
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 fn classify_harness_from_socket_stem(stem: &str) -> &'static str {
     let low = stem.to_ascii_lowercase();
     if low.contains("codex") {
@@ -1335,26 +1338,20 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
         .ok()
         .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
     if !proc_disabled {
-        let raw_ps = if let Ok(mock) = std::env::var("EMO_HARNESS_MOCK_PS") {
-            Some(mock)
-        } else {
-            #[cfg(unix)]
-            {
-                Command::new("ps")
-                    .args(["-eo", "pid=,ppid=,comm=,args="])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            }
-            #[cfg(not(unix))]
-            {
-                None
-            }
-        };
+        #[cfg(unix)]
+        let raw_ps = std::env::var("EMO_HARNESS_MOCK_PS").ok().or_else(|| {
+            Command::new("ps")
+                .args(["-eo", "pid=,ppid=,comm=,args="])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        });
+        #[cfg(not(unix))]
+        let raw_ps = std::env::var("EMO_HARNESS_MOCK_PS").ok();
 
         if let Some(raw) = raw_ps {
             let self_pid = std::process::id() as i32;
