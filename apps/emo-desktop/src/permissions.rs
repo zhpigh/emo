@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::json::JsonValue;
+
 pub const APP_BUNDLE_ID: &str = "io.emo.desktop";
 
 #[cfg(target_os = "macos")]
@@ -49,55 +51,23 @@ pub enum DesktopIpcRequest {
     RelaunchApp { req_id: u64 },
 }
 
-/// Parse non-overlay `window.__EMO_DESKTOP__` IPC messages without adding
-/// `serde_json` to `emo-desktop`.
+/// Parse non-overlay `window.__EMO_DESKTOP__` IPC messages via the shared
+/// zero-dependency RFC 8259 JSON parser.
 pub fn parse_desktop_ipc_message(body: &str) -> Option<DesktopIpcRequest> {
-    let trimmed = body.trim();
-    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+    if body.len() > 8192 {
         return None;
     }
-    let msg_type = extract_json_string(trimmed, "type")?;
-    let req_id = extract_json_u64(trimmed, "id").unwrap_or(0);
-    match msg_type.as_str() {
+    let root = JsonValue::parse(body).ok()?;
+    let obj = root.as_object()?;
+    let msg_type = obj.get("type")?.as_str()?;
+    let req_id = obj.get("id").and_then(JsonValue::as_u64).unwrap_or(0);
+    match msg_type {
         "check_permissions" => Some(DesktopIpcRequest::CheckPermissions { req_id }),
         "request_screen_recording" => Some(DesktopIpcRequest::RequestScreenRecording { req_id }),
         "request_accessibility" => Some(DesktopIpcRequest::RequestAccessibility { req_id }),
         "relaunch_app" => Some(DesktopIpcRequest::RelaunchApp { req_id }),
         _ => None,
     }
-}
-
-fn extract_json_string(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let start = json.find(&needle)? + needle.len();
-    let rest = json[start..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => {
-                let esc = chars.next()?;
-                out.push(esc);
-            }
-            _ => out.push(c),
-        }
-    }
-    None
-}
-
-fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\"");
-    let start = json.find(&needle)? + needle.len();
-    let rest = json[start..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse::<u64>().ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -334,6 +304,12 @@ mod tests {
                 r#"{"type":"flash_rect","rect":{"x":1,"y":2,"width":3,"height":4}}"#
             ),
             None
+        );
+        assert_eq!(
+            parse_desktop_ipc_message(
+                "{\n  \"note\": \"\\\"type\\\": \\\"relaunch_app\\\"\",\n  \"type\": \"check_permissions\",\n  \"id\": 42\n}\n"
+            ),
+            Some(DesktopIpcRequest::CheckPermissions { req_id: 42 })
         );
         assert_eq!(parse_desktop_ipc_message("not-json"), None);
     }
