@@ -701,9 +701,23 @@ async fn handle_http(
             if let Some(obj) = daemon.as_object_mut() {
                 obj.insert("macos_permissions".into(), macos_permissions.clone());
             }
+            let readiness = compute_readiness_summary(&ReadinessInputs {
+                channels: &channels,
+                plugins: &plugins,
+                conversations: &conversations,
+                contacts: &contacts,
+                roster: &roster,
+                actors: &actors,
+                responder_global: &responder_global,
+                #[cfg(target_os = "macos")]
+                macos_permissions: Some(&macos_permissions),
+                #[cfg(not(target_os = "macos"))]
+                macos_permissions: None,
+            });
             let state_payload = json!({
                 "daemon": daemon,
                 "rsi": rsi,
+                "readiness": readiness,
                 "channels": channels,
                 "plugins": plugins,
                 "conversations": conversations,
@@ -728,6 +742,101 @@ async fn handle_http(
                 obj.insert("macos_permissions".into(), macos_permissions);
             }
             write_json(&mut write_half, 200, &state_payload).await
+        }
+        ("GET", "/api/readiness") => {
+            let channels = client
+                .call(IpcCommand::ListChannels)
+                .await
+                .map(|v| v["channels"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let plugins = client
+                .call(IpcCommand::ListPlugins)
+                .await
+                .map(|v| v["plugins"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let conversations = client
+                .call(IpcCommand::ListConversations { channel: None })
+                .await
+                .map(|v| v["conversations"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let contacts = client
+                .call(IpcCommand::ListContacts {
+                    channel: None,
+                    query: None,
+                    limit: Some(200),
+                })
+                .await
+                .map(|v| v["contacts"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let roster = client
+                .call(IpcCommand::ListRoster {
+                    channel: None,
+                    group_tag: None,
+                    ai_only: false,
+                })
+                .await
+                .map(|v| v["roster"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let sessions = client
+                .call(IpcCommand::ListSessions)
+                .await
+                .map(|v| v["sessions"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let actors = client
+                .call(IpcCommand::ListActors)
+                .await
+                .map(|v| v["actors"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let responder_global = client
+                .call(IpcCommand::ResponderGet {
+                    channel: None,
+                    conversation_id: None,
+                    contact_id: None,
+                    group_id: None,
+                })
+                .await
+                .map(|v| v["effective"].clone())
+                .unwrap_or_else(|_| json!({}));
+            let contact_scopes_map = load_sync_scopes_map(home, SyncResourceType::Contacts);
+            let conversation_scopes_map =
+                load_sync_scopes_map(home, SyncResourceType::Conversations);
+            let scoped_conversations = Value::Array(deduplicate_and_scope_conversations(
+                &conversations,
+                &roster,
+                &sessions,
+                &conversation_scopes_map,
+                false,
+                None,
+                None,
+                None,
+            ));
+            let scoped_contacts = Value::Array(deduplicate_and_scope_contacts(
+                &contacts,
+                &conversations,
+                &roster,
+                &sessions,
+                &contact_scopes_map,
+                false,
+                None,
+                None,
+                None,
+            ));
+            #[cfg(target_os = "macos")]
+            let macos_permissions = macos_perms::probe();
+            let readiness = compute_readiness_summary(&ReadinessInputs {
+                channels: &channels,
+                plugins: &plugins,
+                conversations: &scoped_conversations,
+                contacts: &scoped_contacts,
+                roster: &roster,
+                actors: &actors,
+                responder_global: &responder_global,
+                #[cfg(target_os = "macos")]
+                macos_permissions: Some(&macos_permissions),
+                #[cfg(not(target_os = "macos"))]
+                macos_permissions: None,
+            });
+            write_json(&mut write_half, 200, &readiness).await
         }
         ("GET", "/api/status") => match client.call(IpcCommand::DaemonStatus).await {
             Ok(data) => {
@@ -2656,6 +2765,172 @@ fn enrich_state_visuals_in_memory(
     }
 }
 
+struct ReadinessInputs<'a> {
+    channels: &'a Value,
+    plugins: &'a Value,
+    conversations: &'a Value,
+    contacts: &'a Value,
+    roster: &'a Value,
+    actors: &'a Value,
+    responder_global: &'a Value,
+    macos_permissions: Option<&'a Value>,
+}
+
+/// Computes a strictly metadata-only 3-step readiness summary in RAM.
+/// Never touches message bodies or persists anything to disk.
+fn compute_readiness_summary(inp: &ReadinessInputs<'_>) -> Value {
+    let plugins_arr = inp.plugins.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let channels_arr = inp.channels.as_array().map(Vec::as_slice).unwrap_or(&[]);
+
+    let mut connected_ids = BTreeSet::new();
+    let mut enabled_count = 0usize;
+    let mut desktop_perm_needed = false;
+    let scr_missing = inp
+        .macos_permissions
+        .and_then(|p| p.get("screen_recording"))
+        .and_then(Value::as_bool)
+        == Some(false);
+
+    for p in plugins_arr {
+        let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let connected = p.get("connected").and_then(Value::as_bool).unwrap_or(false);
+        let ch_id = p
+            .get("channel_id")
+            .or_else(|| p.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if enabled {
+            enabled_count += 1;
+        }
+        if enabled && connected && !ch_id.is_empty() {
+            connected_ids.insert(ch_id.to_string());
+        }
+        let low = ch_id.to_ascii_lowercase();
+        let last_err = p
+            .get("last_error")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if scr_missing
+            && (matches!(low.as_str(), "wechat" | "dingtalk" | "slack")
+                || last_err.contains("屏幕录制")
+                || last_err.to_ascii_lowercase().contains("screen_recording"))
+        {
+            desktop_perm_needed = true;
+        }
+    }
+    for c in channels_arr {
+        let ch_id = c
+            .get("channel_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let connected = c.get("connected").and_then(Value::as_bool).unwrap_or(true);
+        if connected && !ch_id.is_empty() {
+            connected_ids.insert(ch_id.to_string());
+        }
+    }
+
+    let loaded_chats = {
+        let mut keys = BTreeSet::new();
+        if let Some(arr) = inp.conversations.as_array() {
+            for cv in arr {
+                if let (Some(ch), Some(cid)) = (
+                    cv.get("channel").and_then(Value::as_str),
+                    cv.get("conversation_id").and_then(Value::as_str),
+                ) {
+                    keys.insert((ch.to_string(), cid.to_string()));
+                }
+            }
+        }
+        if let Some(arr) = inp.roster.as_array() {
+            for r in arr {
+                if let (Some(ch), Some(cid)) = (
+                    r.get("channel_id").and_then(Value::as_str),
+                    r.get("conversation_id").and_then(Value::as_str),
+                ) {
+                    keys.insert((ch.to_string(), cid.to_string()));
+                }
+            }
+        }
+        keys.len()
+    };
+    let loaded_contacts = inp.contacts.as_array().map(Vec::len).unwrap_or(0);
+
+    let default_harness = inp
+        .responder_global
+        .get("harness")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let default_model = inp
+        .responder_global
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let default_policy = inp
+        .responder_global
+        .get("policy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("require_approval");
+
+    let mut live_harnesses = Vec::new();
+    if let Some(arr) = inp.actors.as_array() {
+        for a in arr {
+            if let Some(aid) = a.get("actor_id").and_then(Value::as_str)
+                && aid != "human"
+                && !live_harnesses.iter().any(|x: &String| x == aid)
+            {
+                live_harnesses.push(aid.to_string());
+            }
+        }
+    }
+
+    let channels_ready = !connected_ids.is_empty();
+    let scope_ready = loaded_chats > 0 || loaded_contacts > 0;
+    let ai_ready = !default_harness.is_empty();
+
+    let mut missing_steps = Vec::new();
+    if !channels_ready {
+        missing_steps.push("channels");
+    }
+    if !scope_ready {
+        missing_steps.push("scope");
+    }
+    if !ai_ready {
+        missing_steps.push("ai");
+    }
+    let completed_steps = 3 - missing_steps.len();
+
+    json!({
+        "all_ready": missing_steps.is_empty(),
+        "completed_steps": completed_steps,
+        "total_steps": 3,
+        "missing_steps": missing_steps,
+        "channels": {
+            "total": plugins_arr.len().max(connected_ids.len()),
+            "enabled": enabled_count,
+            "connected": connected_ids.len(),
+            "needs_screen_recording": desktop_perm_needed,
+            "ready": channels_ready
+        },
+        "scope": {
+            "loaded_chats": loaded_chats,
+            "loaded_contacts": loaded_contacts,
+            "ready": scope_ready
+        },
+        "ai": {
+            "configured": ai_ready,
+            "default_harness": default_harness,
+            "default_model": default_model,
+            "policy": default_policy,
+            "live_harnesses": live_harnesses,
+            "ready": ai_ready
+        }
+    })
+}
+
 fn load_sync_scopes_map(home: &EmoHome, rt: SyncResourceType) -> BTreeMap<String, SyncScope> {
     let Ok(store) = FactStore::open(home.facts_db_path()) else {
         return BTreeMap::new();
@@ -3348,18 +3623,18 @@ async fn handle_put_sync_scope<W: AsyncWriteExt + Unpin>(
         return write_json(writer, 400, &json!({"error": "missing `channel`"})).await;
     };
 
-    let Some(mode) = req_body
-        .get("mode")
+    let add_id = req_body
+        .get("add_id")
         .and_then(Value::as_str)
-        .and_then(SyncScopeMode::parse)
-    else {
-        return write_json(
-            writer,
-            400,
-            &json!({"error": "invalid `mode` (expected `selected` or `all`)"}),
-        )
-        .await;
-    };
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let remove_id = req_body
+        .get("remove_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
 
     let store = match FactStore::open(home.facts_db_path()) {
         Ok(s) => s,
@@ -3373,8 +3648,35 @@ async fn handle_put_sync_scope<W: AsyncWriteExt + Unpin>(
         }
     };
 
-    // Preserve previously picked selected_ids when toggling mode without passing selected_ids explicitly.
-    let selected_ids: Vec<String> = match req_body.get("selected_ids") {
+    let existing_scope = store.get_sync_scope(rt, channel).ok().flatten();
+    let mode = match req_body.get("mode").and_then(Value::as_str) {
+        Some(raw) => match SyncScopeMode::parse(raw) {
+            Some(m) => m,
+            None => {
+                return write_json(
+                    writer,
+                    400,
+                    &json!({"error": "invalid `mode` (expected `selected` or `all`)"}),
+                )
+                .await;
+            }
+        },
+        None if add_id.is_some() || remove_id.is_some() => existing_scope
+            .as_ref()
+            .map(|s| s.mode)
+            .unwrap_or(SyncScopeMode::Selected),
+        None => {
+            return write_json(
+                writer,
+                400,
+                &json!({"error": "invalid `mode` (expected `selected` or `all`)"}),
+            )
+            .await;
+        }
+    };
+
+    // Preserve previously picked selected_ids when toggling mode or applying incremental add_id/remove_id.
+    let mut selected_ids: Vec<String> = match req_body.get("selected_ids") {
         Some(Value::Array(arr)) => arr
             .iter()
             .filter_map(Value::as_str)
@@ -3382,12 +3684,7 @@ async fn handle_put_sync_scope<W: AsyncWriteExt + Unpin>(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect(),
-        Some(Value::Null) | None => store
-            .get_sync_scope(rt, channel)
-            .ok()
-            .flatten()
-            .map(|s| s.selected_ids)
-            .unwrap_or_default(),
+        Some(Value::Null) | None => existing_scope.map(|s| s.selected_ids).unwrap_or_default(),
         Some(_) => {
             return write_json(
                 writer,
@@ -3397,6 +3694,15 @@ async fn handle_put_sync_scope<W: AsyncWriteExt + Unpin>(
             .await;
         }
     };
+
+    if let Some(ref id) = add_id
+        && !selected_ids.iter().any(|existing| existing == id)
+    {
+        selected_ids.push(id.clone());
+    }
+    if let Some(ref id) = remove_id {
+        selected_ids.retain(|existing| existing != id);
+    }
 
     let now_ms = now_unix_ms();
     let scope = SyncScope {
@@ -4171,6 +4477,28 @@ async fn resolve_ai_harness_info(
         harness_name = Some(aid.to_string());
     }
 
+    if harness_id.is_none()
+        && let Ok(Ok(resp_cfg)) = tokio::time::timeout(
+            lookup_timeout,
+            client.call(IpcCommand::ResponderGet {
+                channel: None,
+                conversation_id: None,
+                contact_id: None,
+                group_id: None,
+            }),
+        )
+        .await
+        && let Some(h) = resp_cfg
+            .get("effective")
+            .and_then(|e| e.get("harness"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        harness_id = Some(h.to_string());
+        harness_name = Some(h.to_string());
+    }
+
     let final_id = harness_id.unwrap_or_else(|| "ai-copilot".to_string());
     let final_name = harness_name.unwrap_or_else(|| final_id.clone());
     (final_id, final_name, harness_channel)
@@ -4794,5 +5122,54 @@ mod tests {
             .filter_map(|v| v["conversation_id"].as_str())
             .collect();
         assert_eq!(ids, vec!["oc_1", "mail_1"]);
+    }
+
+    #[test]
+    fn readiness_summary_tracks_channels_scope_and_ai_prerequisites() {
+        let channels = json!([{ "channel_id": "feishu", "connected": true }]);
+        let plugins = json!([
+            { "id": "feishu", "channel_id": "feishu", "enabled": true, "connected": true },
+            { "id": "wechat", "channel_id": "wechat", "enabled": true, "connected": false, "last_error": "需要屏幕录制权限" }
+        ]);
+        let perms = json!({ "supported": true, "screen_recording": false, "accessibility": true });
+        let empty = json!([]);
+        let unset_ai = json!({ "harness": "", "model": "", "policy": "require_approval" });
+
+        let r0 = compute_readiness_summary(&ReadinessInputs {
+            channels: &channels,
+            plugins: &plugins,
+            conversations: &empty,
+            contacts: &empty,
+            roster: &empty,
+            actors: &empty,
+            responder_global: &unset_ai,
+            macos_permissions: Some(&perms),
+        });
+        assert_eq!(r0["all_ready"], json!(false));
+        assert_eq!(r0["completed_steps"], json!(1));
+        assert_eq!(r0["channels"]["ready"], json!(true));
+        assert_eq!(r0["channels"]["needs_screen_recording"], json!(true));
+        assert_eq!(r0["scope"]["ready"], json!(false));
+        assert_eq!(r0["ai"]["configured"], json!(false));
+
+        let convs = json!([{ "channel": "feishu", "conversation_id": "oc_1" }]);
+        // Picking a local Harness alone makes AI ready (model override is optional).
+        let ready_ai_harness_only =
+            json!({ "harness": "claude-code", "model": "", "policy": "require_approval" });
+        let r1 = compute_readiness_summary(&ReadinessInputs {
+            channels: &channels,
+            plugins: &plugins,
+            conversations: &convs,
+            contacts: &empty,
+            roster: &empty,
+            actors: &json!([{ "actor_id": "claude-code" }]),
+            responder_global: &ready_ai_harness_only,
+            macos_permissions: Some(&perms),
+        });
+        assert_eq!(r1["all_ready"], json!(true));
+        assert_eq!(r1["completed_steps"], json!(3));
+        assert_eq!(r1["missing_steps"], json!([]));
+        assert_eq!(r1["ai"]["configured"], json!(true));
+        assert_eq!(r1["ai"]["live_harnesses"], json!(["claude-code"]));
     }
 }

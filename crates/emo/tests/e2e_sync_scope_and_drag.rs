@@ -406,6 +406,101 @@ fn e2e_per_channel_opt_in_contact_and_chat_scopes_dedup_and_drag_markup() {
     let v2_json: Value = serde_json::from_str(&v2_raw).unwrap();
     assert_eq!(v2_json["conversations"].as_array().unwrap().len(), 3);
 
+    // 5b. Incremental add_id / remove_id on /api/conversation-scope (Contacts -> 发消息 / 在 Chats 中显示 / 从 Chats 移出)
+    let put_cv_empty = json!({
+        "channel": "scope-ch",
+        "mode": "selected",
+        "selected_ids": []
+    })
+    .to_string();
+    let (st_pe, _) = http_request(
+        ui_addr,
+        "PUT",
+        "/api/conversation-scope",
+        Some(ui_token),
+        Some(&put_cv_empty),
+    );
+    assert_eq!(st_pe, 200);
+
+    let add_one = json!({
+        "channel": "scope-ch",
+        "add_id": "oc_dm_gu"
+    })
+    .to_string();
+    let (st_add, add_raw) = http_request(
+        ui_addr,
+        "PUT",
+        "/api/conversation-scope",
+        Some(ui_token),
+        Some(&add_one),
+    );
+    assert_eq!(st_add, 200, "incremental add_id failed: {add_raw}");
+    let (st_va, va_raw) = http_request(ui_addr, "GET", "/api/conversations", Some(ui_token), None);
+    assert_eq!(st_va, 200);
+    let va_json: Value = serde_json::from_str(&va_raw).unwrap();
+    let va_arr = va_json["conversations"].as_array().unwrap();
+    assert_eq!(va_arr.len(), 1);
+    assert_eq!(va_arr[0]["conversation_id"], json!("oc_dm_gu"));
+
+    let rem_one = json!({
+        "channel": "scope-ch",
+        "remove_id": "oc_dm_gu"
+    })
+    .to_string();
+    let (st_rem, rem_raw) = http_request(
+        ui_addr,
+        "PUT",
+        "/api/conversation-scope",
+        Some(ui_token),
+        Some(&rem_one),
+    );
+    assert_eq!(st_rem, 200, "incremental remove_id failed: {rem_raw}");
+    let (st_vr, vr_raw) = http_request(ui_addr, "GET", "/api/conversations", Some(ui_token), None);
+    assert_eq!(st_vr, 200);
+    let vr_json: Value = serde_json::from_str(&vr_raw).unwrap();
+    assert_eq!(vr_json["conversations"].as_array().unwrap().len(), 0);
+
+    // Restore conversation scope so readiness reflects loaded chats.
+    let (st_add2, _) = http_request(
+        ui_addr,
+        "PUT",
+        "/api/conversation-scope",
+        Some(ui_token),
+        Some(&add_one),
+    );
+    assert_eq!(st_add2, 200);
+
+    // 5c. Readiness API: before default AI is chosen, ai.configured is false; choosing a local Harness alone makes it true!
+    let (st_r0, r0_raw) = http_request(ui_addr, "GET", "/api/readiness", Some(ui_token), None);
+    assert_eq!(st_r0, 200, "GET /api/readiness failed: {r0_raw}");
+    let r0: Value = serde_json::from_str(&r0_raw).unwrap();
+    assert_eq!(r0["channels"]["ready"], json!(true));
+    assert_eq!(r0["scope"]["ready"], json!(true));
+    assert_eq!(r0["ai"]["configured"], json!(false));
+    assert_eq!(r0["all_ready"], json!(false));
+
+    let set_ai = json!({
+        "harness": "claude-code",
+        "model": "",
+        "policy": "require_approval"
+    })
+    .to_string();
+    let (st_ai, ai_raw) = http_request(
+        ui_addr,
+        "POST",
+        "/api/responder/global",
+        Some(ui_token),
+        Some(&set_ai),
+    );
+    assert_eq!(st_ai, 200, "POST /api/responder/global failed: {ai_raw}");
+
+    let (st_r1, r1_raw) = http_request(ui_addr, "GET", "/api/readiness", Some(ui_token), None);
+    assert_eq!(st_r1, 200);
+    let r1: Value = serde_json::from_str(&r1_raw).unwrap();
+    assert_eq!(r1["ai"]["configured"], json!(true));
+    assert_eq!(r1["all_ready"], json!(true));
+    assert_eq!(r1["completed_steps"], json!(3));
+
     // 6. Verify HTML serves 3-region drag markup, scope sheet UI, safe Markdown link/bold, and sha256 sender hiding.
     let (st_html, html) = http_request(ui_addr, "GET", "/", Some(ui_token), None);
     assert_eq!(st_html, 200);
@@ -539,4 +634,41 @@ fn regression_scope_modal_compact_layout_and_toast_clear_of_send_button() {
         filter_seg.contains("width: auto;") && filter_seg.contains("min-width: 0;"),
         "filter-bar .seg-ctrl must keep width: auto + min-width: 0: {filter_seg}"
     );
+
+    // 5. Product maturity & consumer simplicity invariants:
+    // - Instant auto-save (NO clunky manual "保存默认配置" / "保存接管设置" / "保存覆盖" submit buttons!)
+    assert!(!desktop_html.contains("\"保存默认配置\""));
+    assert!(!desktop_html.contains("\"保存接管设置\""));
+    assert!(!desktop_html.contains("\"保存覆盖\""));
+    assert!(desktop_html.contains("data-autosave-key"));
+    assert!(desktop_html.contains("已保存 ✓"));
+
+    // - Optional model override tucked inside collapsed 高级选项; local Harness alone makes AI ready
+    assert!(desktop_html.contains("跟随该 AI 当前默认模型（自动）"));
+    assert!(desktop_html.contains("高级选项"));
+    assert!(desktop_html.contains("data-model-presets"));
+
+    // - Unified readiness & prerequisite guardrails across @AI, Contacts, Goals, and Approvals
+    assert!(desktop_html.contains("function getReadiness("));
+    assert!(desktop_html.contains("function requireAiConfigured("));
+    assert!(desktop_html.contains("function navigateToSetting("));
+    assert!(desktop_html.contains("data-readiness-card"));
+    assert!(desktop_html.contains("data-ai-missing-guide"));
+    assert!(desktop_html.contains("data-ai-guardrail"));
+    assert!(desktop_html.contains("data-goals-prereq"));
+    assert!(desktop_html.contains("data-approvals-guide"));
+    assert!(desktop_html.contains("data-channel-offline-strip"));
+    assert!(desktop_html.contains("data-goal-template"));
+
+    // - Zero duplicate orange permission banner in Settings -> General; zero developer clutter in Channels
+    assert!(!desktop_html.contains("data-permission-card"));
+    assert!(!desktop_html.contains("配置凭据（只写）"));
+    assert!(!desktop_html.contains("扩展动作 ("));
+    assert!(desktop_html.contains("系统权限已全部就绪 ✓"));
+    assert!(desktop_html.contains("\"需授权\""));
+
+    // - Zero "+ 手动添加会话" in Contacts top-right header; zero raw internal IDs in Contact hero
+    assert!(!desktop_html.contains("+ 手动添加会话"));
+    assert!(desktop_html.contains("isOpaqueTechnicalId"));
+    assert!(desktop_html.contains("在 Chats 中显示"));
 }

@@ -1528,7 +1528,10 @@
     if (!res.roster || res.roster.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "No surfaced conversations in RAM.";
+      const paired = !!(lastSnapshot && lastSnapshot.pairing && lastSnapshot.pairing.paired);
+      empty.textContent = paired
+        ? "暂无显示中的会话。请在桌面端「加载范围」挑选会话，或等待 AI 接管自动上浮。"
+        : "尚未配对本机 emo。点右上角「未配对」扫码连接后，会话将实时驻留内存显示。";
       list.appendChild(empty);
       return;
     }
@@ -1847,7 +1850,8 @@
     if (!approvals.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "No approval requests in RAM.";
+      empty.textContent =
+        "暂无待确认草稿。在桌面端将回复策略设为「需确认」并在聊天中 @AI 起草后，草稿会实时进入这里（0 字节落盘）。";
       list.appendChild(empty);
       return;
     }
