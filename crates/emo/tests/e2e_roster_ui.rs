@@ -1408,7 +1408,8 @@ fn e2e_live_conversations_messages_exe_sha256_and_permissions_api() {
     );
     assert_eq!(st_bad_perm, 400);
 
-    // 5. Verify embedded UI HTML wires /api/conversations, /api/messages, 已纳入, permission notice, & classifyPluginDetail.
+    // 5. Verify embedded UI HTML wires /api/conversations, /api/messages, 已纳入, permission notice,
+    //    5-category macOS System Settings IA, native TCC bridge, locate precision, & classifyPluginDetail.
     let (st_html, html_body) = http_request(ui_addr, "GET", "/", Some(ui_token), None);
     assert_eq!(st_html, 200);
     assert!(html_body.contains("/api/conversations"));
@@ -1417,6 +1418,21 @@ fn e2e_live_conversations_messages_exe_sha256_and_permissions_api() {
     assert!(html_body.contains("授予屏幕录制权限以读取微信 / 钉钉 / Slack 桌面会话"));
     assert!(html_body.contains("/api/permissions/open"));
     assert!(html_body.contains("classifyPluginDetail"));
+    assert!(html_body.contains("data-settings-nav"));
+    assert!(html_body.contains("data-settings-section"));
+    assert!(html_body.contains("通用与权限"));
+    assert!(html_body.contains("渠道连接"));
+    assert!(html_body.contains("默认 AI 接管"));
+    assert!(html_body.contains("跨端配对"));
+    assert!(html_body.contains("系统与隐私"));
+    assert!(html_body.contains("requestScreenRecording"));
+    assert!(html_body.contains("requestAccessibility"));
+    assert!(html_body.contains("checkPermissions"));
+    assert!(html_body.contains("relaunchApp"));
+    assert!(html_body.contains("重启 emo 生效"));
+    assert!(html_body.contains("window_fallback"));
+    assert!(html_body.contains("已精准定位并高亮"));
+    assert!(html_body.contains("grid-template-columns: 50px 252px minmax(0, 1fr);"));
 
     drop(_ui_guard);
     let (ok, stopped, _) = run_emo(&emo_bin, &emo_home, &["daemon", "stop"], None);

@@ -7,6 +7,7 @@ mod lifecycle;
 #[cfg(target_os = "macos")]
 mod menu;
 mod overlay;
+mod permissions;
 mod security;
 mod tray;
 
@@ -27,9 +28,13 @@ use crate::cli::{CliAction, LaunchOptions, parse_args, usage_text};
 use crate::desktop_js::{build_init_script, current_platform, uses_native_titlebar};
 use crate::lifecycle::{
     DEFAULT_UI_STARTUP_TIMEOUT, DesktopInstanceLock, UiChildGuard, ensure_daemon_running,
-    resolve_emo_binary, resolve_emo_home, spawn_emo_ui,
+    resolve_emo_binary, resolve_emo_home, spawn_emo_ui, stop_daemon_best_effort,
 };
 use crate::overlay::{ActiveOverlay, FlashRequest, parse_ipc_flash_message, spawn_overlay};
+use crate::permissions::{
+    DesktopIpcRequest, check_permissions, parse_desktop_ipc_message, request_accessibility,
+    request_screen_recording, spawn_detached_relaunch,
+};
 use crate::security::{
     AllowedOrigin, NavigationDecision, classify_navigation, open_external_url,
     parse_loopback_origin,
@@ -48,6 +53,10 @@ pub enum UserEvent {
     CloseWindow,
     FlashRect(FlashRequest),
     ClearOverlay(u64),
+    CheckPermissions(u64),
+    RequestScreenRecording(u64),
+    RequestAccessibility(u64),
+    RelaunchApp(u64),
 }
 
 fn shutdown_child(shared: &Arc<Mutex<Option<UiChildGuard>>>) {
@@ -63,6 +72,7 @@ fn apply_window_command(
     window: &Window,
     active_overlay: &mut Option<ActiveOverlay>,
     tray_handle: &mut Option<TrayHandle>,
+    instance_lock: &mut Option<DesktopInstanceLock>,
     loop_child: &Arc<Mutex<Option<UiChildGuard>>>,
     control_flow: &mut ControlFlow,
 ) {
@@ -86,9 +96,20 @@ fn apply_window_command(
             }
             tray_handle.take();
             shutdown_child(loop_child);
+            instance_lock.take();
             *control_flow = ControlFlow::Exit;
         }
     }
+}
+
+fn resolve_ipc_js(webview: &wry::WebView, req_id: u64, payload_json: &str) {
+    if req_id == 0 {
+        return;
+    }
+    let script = format!(
+        "window.__EMO_DESKTOP_RESOLVE__ && window.__EMO_DESKTOP_RESOLVE__({req_id}, {payload_json});"
+    );
+    let _ = webview.evaluate_script(&script);
 }
 
 fn main() -> ExitCode {
@@ -180,7 +201,7 @@ fn run_flash_overlay(req: FlashRequest) -> Result<(), String> {
 fn run_app(opts: LaunchOptions) -> Result<(), String> {
     // Enforce single-instance desktop window via non-blocking file lock on
     // `$EMO_HOME/run/desktop.lock` unless running short-lived smoke mode.
-    let _instance_lock = if opts.smoke_exit_ms.is_none() {
+    let mut instance_lock = if opts.smoke_exit_ms.is_none() {
         match DesktopInstanceLock::try_acquire(&resolve_emo_home())? {
             Some(lock) => Some(lock),
             None => {
@@ -192,19 +213,23 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
         None
     };
 
-    let (target_url, allowed_origin, child_guard): (String, AllowedOrigin, Option<UiChildGuard>) =
-        match opts.url.clone() {
-            Some(url) => {
-                let origin = parse_loopback_origin(&url)?;
-                (url, origin, None)
-            }
-            None => {
-                let emo_bin = resolve_emo_binary()?;
-                ensure_daemon_running(&emo_bin)?;
-                let (url, origin, guard) = spawn_emo_ui(&emo_bin, DEFAULT_UI_STARTUP_TIMEOUT)?;
-                (url, origin, Some(guard))
-            }
-        };
+    let (target_url, allowed_origin, child_guard, resolved_emo_bin): (
+        String,
+        AllowedOrigin,
+        Option<UiChildGuard>,
+        Option<std::path::PathBuf>,
+    ) = match opts.url.clone() {
+        Some(url) => {
+            let origin = parse_loopback_origin(&url)?;
+            (url, origin, None, resolve_emo_binary().ok())
+        }
+        None => {
+            let emo_bin = resolve_emo_binary()?;
+            ensure_daemon_running(&emo_bin)?;
+            let (url, origin, guard) = spawn_emo_ui(&emo_bin, DEFAULT_UI_STARTUP_TIMEOUT)?;
+            (url, origin, Some(guard), Some(emo_bin))
+        }
+    };
 
     let shared_child = Arc::new(Mutex::new(child_guard));
 
@@ -301,6 +326,22 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
             }
             if let Ok(Some(flash_req)) = parse_ipc_flash_message(req.body()) {
                 let _ = ipc_proxy.send_event(UserEvent::FlashRect(flash_req));
+                return;
+            }
+            if let Some(desktop_req) = parse_desktop_ipc_message(req.body()) {
+                let ev = match desktop_req {
+                    DesktopIpcRequest::CheckPermissions { req_id } => {
+                        UserEvent::CheckPermissions(req_id)
+                    }
+                    DesktopIpcRequest::RequestScreenRecording { req_id } => {
+                        UserEvent::RequestScreenRecording(req_id)
+                    }
+                    DesktopIpcRequest::RequestAccessibility { req_id } => {
+                        UserEvent::RequestAccessibility(req_id)
+                    }
+                    DesktopIpcRequest::RelaunchApp { req_id } => UserEvent::RelaunchApp(req_id),
+                };
+                let _ = ipc_proxy.send_event(ev);
             }
         })
         .with_navigation_handler(move |url| match classify_navigation(&url, &nav_origin) {
@@ -372,9 +413,7 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
 
     event_loop.run(move |event, target, control_flow| {
         // Keep window, webview, tray handle, single-instance lock, and macOS menu alive for the loop duration.
-        let _keep_lock = &_instance_lock;
         let _keep_window = &window;
-        let _keep_webview = &_webview;
         #[cfg(target_os = "macos")]
         let _keep_menu = &_mac_menu;
 
@@ -398,6 +437,7 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
                     &window,
                     &mut active_overlay,
                     &mut tray_handle,
+                    &mut instance_lock,
                     &loop_child,
                     control_flow,
                 );
@@ -409,6 +449,7 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
                     &window,
                     &mut active_overlay,
                     &mut tray_handle,
+                    &mut instance_lock,
                     &loop_child,
                     control_flow,
                 );
@@ -420,6 +461,7 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
                     &window,
                     &mut active_overlay,
                     &mut tray_handle,
+                    &mut instance_lock,
                     &loop_child,
                     control_flow,
                 );
@@ -431,9 +473,38 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
                     &window,
                     &mut active_overlay,
                     &mut tray_handle,
+                    &mut instance_lock,
                     &loop_child,
                     control_flow,
                 );
+            }
+            Event::UserEvent(UserEvent::CheckPermissions(req_id)) => {
+                let snap = check_permissions();
+                resolve_ipc_js(&_webview, req_id, &snap.to_json());
+            }
+            Event::UserEvent(UserEvent::RequestScreenRecording(req_id)) => {
+                let (snap, opened) = request_screen_recording();
+                resolve_ipc_js(&_webview, req_id, &snap.to_action_json(opened));
+            }
+            Event::UserEvent(UserEvent::RequestAccessibility(req_id)) => {
+                let (snap, opened) = request_accessibility();
+                resolve_ipc_js(&_webview, req_id, &snap.to_action_json(opened));
+            }
+            Event::UserEvent(UserEvent::RelaunchApp(req_id)) => {
+                resolve_ipc_js(&_webview, req_id, r#"{"ok":true,"relaunching":true}"#);
+                if let Some(ov) = active_overlay.take() {
+                    ov.dismiss();
+                }
+                tray_handle.take();
+                shutdown_child(&loop_child);
+                if let Some(ref emo_bin) = resolved_emo_bin {
+                    stop_daemon_best_effort(emo_bin);
+                }
+                instance_lock.take();
+                if let Err(err) = spawn_detached_relaunch() {
+                    eprintln!("warning: {err}");
+                }
+                *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::FlashRect(req)) => {
                 if let Some(prev) = active_overlay.take() {
@@ -467,6 +538,7 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
                     &window,
                     &mut active_overlay,
                     &mut tray_handle,
+                    &mut instance_lock,
                     &loop_child,
                     control_flow,
                 );
@@ -477,6 +549,7 @@ fn run_app(opts: LaunchOptions) -> Result<(), String> {
                 }
                 tray_handle.take();
                 shutdown_child(&loop_child);
+                instance_lock.take();
             }
             _ => {}
         }
