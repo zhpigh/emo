@@ -837,7 +837,7 @@ fn e2e_daemon_lifecycle_secret_isolation_generic_auth_desktop_parity_and_ui() {
     let (st_ct, ct_raw) = http_request(
         ui_addr,
         "GET",
-        "/api/contacts?query=zhangsan",
+        "/api/contacts?include_unscoped=1&query=zhangsan",
         Some(ui_token),
         None,
     );
