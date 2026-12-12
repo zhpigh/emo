@@ -7,7 +7,7 @@ use emo_core::{generate_hex_token, now_unix_ms};
 use emo_proto::{
     AuthChallengeKind, AuthFieldSpec, ChannelStatus, Envelope, HostToPlugin, MAX_FRAME_BYTES,
     MessageView, PROTOCOL_VERSION, PluginActionSpec, PluginContact, PluginConversation, PluginInfo,
-    PluginToHost,
+    PluginToHost, resolve_host_apps_icon, sanitize_avatar_data_uri,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,6 +114,8 @@ impl ActiveAuthSession {
 struct LiveStatus {
     connected: bool,
     last_error: Option<String>,
+    /// Strictly in-memory sanitized runtime channel icon override (<= 32 KiB).
+    icon: Option<String>,
 }
 
 pub struct PluginHost {
@@ -488,6 +490,11 @@ impl PluginHost {
                             {
                                 let _ = waiter.send(res);
                             }
+                        }
+                        PluginToHost::ChannelIcon { icon } => {
+                            let sanitized = icon.as_deref().and_then(sanitize_avatar_data_uri);
+                            let mut st = status_reader.lock().await;
+                            st.icon = sanitized;
                         }
                         PluginToHost::Hello { .. }
                         | PluginToHost::AuthChallenge { .. }
@@ -1340,12 +1347,14 @@ impl PluginHost {
         let spawn_errors = self.spawn_errors.lock().await;
         let mut out = Vec::with_capacity(installed.len());
         for item in installed {
-            let (connected, last_error) = if let Some(rp) = running.get(&item.manifest.channel_id) {
-                let st = rp.status.lock().await;
-                (st.connected, st.last_error.clone())
-            } else {
-                (false, spawn_errors.get(&item.manifest.id).cloned())
-            };
+            let (connected, last_error, live_icon) =
+                if let Some(rp) = running.get(&item.manifest.channel_id) {
+                    let st = rp.status.lock().await;
+                    (st.connected, st.last_error.clone(), st.icon.clone())
+                } else {
+                    (false, spawn_errors.get(&item.manifest.id).cloned(), None)
+                };
+            let icon = live_icon.or_else(|| resolve_host_apps_icon(&item.manifest.host_apps));
             out.push(ChannelStatus {
                 channel_id: item.manifest.channel_id,
                 plugin_id: item.manifest.id,
@@ -1354,6 +1363,7 @@ impl PluginHost {
                 enabled: item.enabled,
                 capabilities: item.manifest.capabilities,
                 last_error,
+                icon,
             });
         }
         Ok(out)
@@ -1365,17 +1375,24 @@ impl PluginHost {
         let spawn_errors = self.spawn_errors.lock().await;
         let mut out = Vec::with_capacity(installed.len());
         for item in installed {
-            let (connected, last_error, actions) =
+            let (connected, last_error, actions, live_icon) =
                 if let Some(rp) = running.get(&item.manifest.channel_id) {
                     let st = rp.status.lock().await;
-                    (st.connected, st.last_error.clone(), rp.actions.clone())
+                    (
+                        st.connected,
+                        st.last_error.clone(),
+                        rp.actions.clone(),
+                        st.icon.clone(),
+                    )
                 } else {
                     (
                         false,
                         spawn_errors.get(&item.manifest.id).cloned(),
                         item.manifest.actions.clone(),
+                        None,
                     )
                 };
+            let icon = live_icon.or_else(|| resolve_host_apps_icon(&item.manifest.host_apps));
             let secret_status = inspect_plugin_secrets(&self.home, &item.manifest.id).ok();
             out.push(PluginInfo {
                 id: item.manifest.id,
@@ -1391,6 +1408,7 @@ impl PluginHost {
                 configured_keys: secret_status.map(|s| s.configured_keys).unwrap_or_default(),
                 last_error,
                 actions,
+                icon,
             });
         }
         Ok(out)

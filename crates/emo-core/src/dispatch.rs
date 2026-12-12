@@ -1865,6 +1865,7 @@ mod tests {
             enabled: true,
             capabilities: vec!["receive_text".into(), "send_text".into()],
             last_error: None,
+            icon: None,
         }
     }
 

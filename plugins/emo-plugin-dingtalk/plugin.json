@@ -6,6 +6,10 @@
   "version": "0.3.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-dingtalk",
+  "host_apps": [
+    "DingTalk.app",
+    "钉钉.app"
+  ],
   "capabilities": [
     "receive_text",
     "send_text",

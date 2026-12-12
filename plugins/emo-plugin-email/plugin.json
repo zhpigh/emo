@@ -6,6 +6,12 @@
   "version": "0.3.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-email",
+  "host_apps": [
+    "/System/Applications/Mail.app",
+    "Mail.app",
+    "MailMaster.app",
+    "Microsoft Outlook.app"
+  ],
   "capabilities": [
     "receive_text",
     "send_text",
