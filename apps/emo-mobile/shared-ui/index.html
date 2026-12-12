@@ -462,11 +462,28 @@
     height: 10px;
     display: block;
   }
+  .ch-micro.has-icon {
+    border-radius: 5px;
+    background: var(--bg-surface);
+    padding: 0;
+    overflow: hidden;
+    box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.16);
+  }
+  .ch-micro.has-icon img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    pointer-events: none;
+  }
   .av-wrap.hdr .ch-micro {
     width: 15px;
     height: 15px;
     font-size: 8px;
     border-color: var(--bg-surface);
+  }
+  .av-wrap.hdr .ch-micro.has-icon {
+    border-radius: 4.5px;
   }
   .av-wrap.hdr .ch-micro svg {
     width: 8.5px;
@@ -1531,6 +1548,25 @@
     return /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
   }
 
+  function resolveMobileChannelIcon(channelId) {
+    if (!channelId || !currentSnapshot) return null;
+    const target = String(channelId).trim().toLowerCase();
+    if (!target) return null;
+    if (currentSnapshot.channel_icons && typeof currentSnapshot.channel_icons === "object") {
+      const direct = currentSnapshot.channel_icons[channelId] || currentSnapshot.channel_icons[target];
+      if (isSafeAvatarDataUri(direct)) return direct.trim();
+    }
+    for (const p of (currentSnapshot.plugins || [])) {
+      if (!p) continue;
+      const pid = String(p.id || "").trim().toLowerCase();
+      const cid = String(p.channel_id || "").trim().toLowerCase();
+      if ((cid === target || pid === target) && isSafeAvatarDataUri(p.icon)) {
+        return p.icon.trim();
+      }
+    }
+    return null;
+  }
+
   function makeMobileAvatar(title, seed, channelId, channelName, variant, avatarUri) {
     const wrap = document.createElement("div");
     wrap.className = "av-wrap" + (variant ? " " + variant : "");
@@ -1561,13 +1597,30 @@
     wrap.appendChild(avatar);
 
     if (channelId) {
-      const m = resolveChannelMicro(channelId, channelName);
       const badge = document.createElement("span");
       badge.className = "ch-micro";
-      if (m.svg) badge.innerHTML = m.svg;
-      else badge.textContent = m.glyph || "C";
-      badge.style.background = m.bg;
       badge.title = channelName || channelId;
+      const renderFallback = () => {
+        badge.classList.remove("has-icon");
+        badge.replaceChildren();
+        const m = resolveChannelMicro(channelId, channelName);
+        if (m.svg) badge.innerHTML = m.svg;
+        else badge.textContent = m.glyph || "C";
+        badge.style.background = m.bg;
+      };
+      const chIcon = resolveMobileChannelIcon(channelId);
+      if (chIcon) {
+        badge.classList.add("has-icon");
+        badge.style.background = "";
+        const bImg = document.createElement("img");
+        bImg.alt = "";
+        bImg.decoding = "async";
+        bImg.onerror = renderFallback;
+        bImg.src = chIcon;
+        badge.appendChild(bImg);
+      } else {
+        renderFallback();
+      }
       wrap.appendChild(badge);
     }
     return wrap;

@@ -714,12 +714,14 @@ async fn handle_http(
                 #[cfg(not(target_os = "macos"))]
                 macos_permissions: None,
             });
+            let ai_harnesses = fetch_ai_harnesses_catalog(client, &plugins).await;
             let state_payload = json!({
                 "daemon": daemon,
                 "rsi": rsi,
                 "readiness": readiness,
                 "channels": channels,
                 "plugins": plugins,
+                "ai_harnesses": ai_harnesses,
                 "conversations": conversations,
                 "contacts": contacts,
                 "contact_scopes": contact_scopes,
@@ -1103,6 +1105,15 @@ async fn handle_http(
         // ---- Generic Channels / Plugins / Secrets / Interactive Auth ----
         ("GET", "/api/plugins") => {
             forward_ipc(&mut write_half, client, IpcCommand::ListPlugins).await
+        }
+        ("GET", "/api/ai-harnesses") => {
+            let plugins = client
+                .call(IpcCommand::ListPlugins)
+                .await
+                .map(|v| v["plugins"].clone())
+                .unwrap_or_else(|_| json!([]));
+            let harnesses = fetch_ai_harnesses_catalog(client, &plugins).await;
+            write_json(&mut write_half, 200, &json!({ "harnesses": harnesses })).await
         }
         ("POST", "/api/plugins/enable-all") => {
             let listed = match client.call(IpcCommand::ListPlugins).await {
@@ -2554,6 +2565,97 @@ async fn handle_http(
 
         _ => write_json(&mut write_half, 404, &json!({"error": "not found"})).await,
     }
+}
+
+/// Channel-agnostic RAM-only AI Harness catalog lookup.
+/// Queries any connected plugin that declares the read-only `harness.catalog` action
+/// and sanitizes every returned `icon` data URI strictly in memory.
+async fn fetch_ai_harnesses_catalog(client: &IpcClient, plugins: &Value) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let Some(arr) = plugins.as_array() else {
+        return Value::Array(out);
+    };
+    for p in arr {
+        let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let connected = p.get("connected").and_then(Value::as_bool).unwrap_or(false);
+        if !enabled || !connected {
+            continue;
+        }
+        let has_catalog = p
+            .get("actions")
+            .and_then(Value::as_array)
+            .is_some_and(|acts| {
+                acts.iter()
+                    .any(|a| a.get("name").and_then(Value::as_str) == Some("harness.catalog"))
+            });
+        if !has_catalog {
+            continue;
+        }
+        let Some(channel) = p
+            .get("channel_id")
+            .or_else(|| p.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Ok(Ok(res)) = tokio::time::timeout(
+            Duration::from_millis(1500),
+            client.call(IpcCommand::InvokePluginAction {
+                channel: channel.to_owned(),
+                action: "harness.catalog".to_owned(),
+                params: json!({}),
+                approved: false,
+            }),
+        )
+        .await
+        else {
+            continue;
+        };
+        let items = res
+            .get("data")
+            .and_then(|d| d.get("harnesses"))
+            .or_else(|| res.get("harnesses"))
+            .and_then(Value::as_array);
+        let Some(items) = items else {
+            continue;
+        };
+        for item in items {
+            let Some(mut obj) = item.as_object().cloned() else {
+                continue;
+            };
+            let Some(id) = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+            else {
+                continue;
+            };
+            if !seen_ids.insert(id) {
+                continue;
+            }
+            let clean_icon = obj
+                .get("icon")
+                .and_then(Value::as_str)
+                .and_then(sanitize_avatar_data_uri);
+            match clean_icon {
+                Some(uri) => {
+                    obj.insert("icon".into(), json!(uri));
+                }
+                None => {
+                    obj.remove("icon");
+                }
+            }
+            obj.entry("channel".to_owned())
+                .or_insert_with(|| json!(channel));
+            out.push(Value::Object(obj));
+        }
+    }
+    Value::Array(out)
 }
 
 /// Cross-enriches `conversations`, `contacts`, and `roster` payloads purely in memory

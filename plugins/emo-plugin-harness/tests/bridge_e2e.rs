@@ -138,11 +138,16 @@ fn bidirectional_bridge_over_unix_socket_end_to_end() {
         } => {
             assert_eq!(plugin_id, "codex");
             assert_eq!(channel_id, "codex");
-            assert_eq!(actions.len(), 4);
+            assert_eq!(actions.len(), 5);
             assert!(
                 actions
                     .iter()
                     .any(|a| a.name == "locate_target" && !a.requires_approval)
+            );
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| a.name == "harness.catalog" && !a.requires_approval)
             );
         }
         other => panic!("expected Hello, got {other:?}"),
@@ -386,11 +391,16 @@ fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() 
             ..
         } => {
             assert_eq!(channel_id, "harness");
-            assert_eq!(actions.len(), 4);
+            assert_eq!(actions.len(), 5);
             assert!(
                 actions
                     .iter()
                     .any(|a| a.name == "locate_target" && !a.requires_approval)
+            );
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| a.name == "harness.catalog" && !a.requires_approval)
             );
         }
         other => panic!("expected Hello, got {other:?}"),
@@ -472,9 +482,15 @@ fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() 
                 let av = conv
                     .avatar
                     .as_deref()
-                    .expect("harness conversation must include flat-2D SVG avatar");
-                assert!(av.starts_with("data:image/svg+xml;base64,"));
-                assert!(av.len() < 1024);
+                    .expect("harness conversation must include sanitized avatar");
+                assert!(
+                    av.starts_with("data:image/png;base64,")
+                        || av.starts_with("data:image/svg+xml;base64,"),
+                    "unexpected avatar prefix: {}",
+                    &av[..av.len().min(32)]
+                );
+                assert_eq!(emo_proto::sanitize_avatar_data_uri(av).as_deref(), Some(av));
+                assert!(av.len() <= emo_proto::MAX_AVATAR_DATA_URI_BYTES);
             }
             let agy_ws = conversations
                 .iter()
@@ -513,12 +529,52 @@ fn local_auto_discovery_surfaces_harnesses_locate_target_and_zero_disk_writes() 
                 let av = ct
                     .avatar
                     .as_deref()
-                    .expect("harness contact must include flat-2D SVG avatar");
-                assert!(av.starts_with("data:image/svg+xml;base64,"));
-                assert!(av.len() < 1024);
+                    .expect("harness contact must include sanitized avatar");
+                assert!(
+                    av.starts_with("data:image/png;base64,")
+                        || av.starts_with("data:image/svg+xml;base64,"),
+                    "unexpected avatar prefix: {}",
+                    &av[..av.len().min(32)]
+                );
+                assert_eq!(emo_proto::sanitize_avatar_data_uri(av).as_deref(), Some(av));
+                assert!(av.len() <= emo_proto::MAX_AVATAR_DATA_URI_BYTES);
             }
         }
         other => panic!("expected Contacts, got {other:?}"),
+    }
+
+    // Verify `harness.catalog` returns sanitized RAM-only icons for local AI Harnesses
+    send_host(
+        &mut stdin,
+        &HostToPlugin::InvokeAction {
+            request_id: "cat1".into(),
+            action: "harness.catalog".into(),
+            params: json!({}),
+        },
+    );
+    match read_plugin(&mut stdout) {
+        PluginToHost::ActionResult {
+            request_id,
+            ok,
+            data,
+            ..
+        } => {
+            assert_eq!(request_id, "cat1");
+            assert!(ok);
+            let harnesses = data
+                .as_ref()
+                .and_then(|d| d["harnesses"].as_array())
+                .expect("harness.catalog returns harnesses array");
+            assert!(harnesses.len() >= 10);
+            for h in harnesses {
+                let icon = h["icon"].as_str().expect("catalog entry has icon");
+                assert_eq!(
+                    emo_proto::sanitize_avatar_data_uri(icon).as_deref(),
+                    Some(icon)
+                );
+            }
+        }
+        other => panic!("expected ActionResult for harness.catalog, got {other:?}"),
     }
 
     // Send & fetch local RAM-only message

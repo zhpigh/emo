@@ -99,4 +99,7 @@ pub struct ChannelStatus {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Strictly in-memory sanitized `data:image/...;base64,...` icon (<= 32 KiB). Never persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }

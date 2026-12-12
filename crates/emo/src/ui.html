@@ -658,6 +658,68 @@
     display: block;
     pointer-events: none;
   }
+  .avatar.app-squircle {
+    border-radius: 10px;
+    background: transparent;
+    box-shadow: none;
+  }
+  .avatar.app-squircle::after { display: none; }
+  .avatar.app-squircle .avatar-img {
+    object-fit: contain;
+    border-radius: 10px;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.10));
+  }
+  html[data-theme="dark"] .avatar.app-squircle .avatar-img {
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.30));
+  }
+  .av-wrap.hdr .avatar.app-squircle,
+  .av-wrap.sm .avatar.app-squircle { border-radius: 8.5px; }
+  .av-wrap.hdr .avatar.app-squircle .avatar-img,
+  .av-wrap.sm .avatar.app-squircle .avatar-img { border-radius: 8.5px; }
+  .av-wrap.lg .avatar.app-squircle { border-radius: 15px; }
+  .av-wrap.lg .avatar.app-squircle .avatar-img { border-radius: 15px; }
+
+  /* Real installed macOS .app channel icon (Settings & Scope Modal) — crisp squircle, no letter circle */
+  .ch-app-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 9px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 700;
+    user-select: none;
+    position: relative;
+  }
+  .ch-app-icon.sm {
+    width: 36px;
+    height: 36px;
+    border-radius: 8.5px;
+  }
+  .ch-app-icon img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    border-radius: 9px;
+    display: block;
+    pointer-events: none;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.11));
+  }
+  html[data-theme="dark"] .ch-app-icon img {
+    filter: drop-shadow(0 1px 2.5px rgba(0, 0, 0, 0.32));
+  }
+  .ch-app-icon.fallback {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.10);
+  }
+  .ch-app-icon.fallback svg {
+    width: 20px;
+    height: 20px;
+    display: block;
+  }
   .owner-inline {
     display: inline-flex;
     align-items: center;
@@ -736,6 +798,20 @@
     user-select: none;
   }
   .ch-micro svg { width: 10px; height: 10px; display: block; }
+  .ch-micro.has-icon {
+    border-radius: 5px;
+    background: var(--bg-surface);
+    padding: 0;
+    overflow: hidden;
+    box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.18);
+  }
+  .ch-micro.has-icon img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    pointer-events: none;
+  }
   .chat-row:hover .ch-micro { border-color: var(--bg-sidebar); }
   .av-wrap.hdr .ch-micro {
     width: 16px;
@@ -743,6 +819,7 @@
     font-size: 8px;
     border-color: var(--bg-surface);
   }
+  .av-wrap.hdr .ch-micro.has-icon { border-radius: 4.5px; }
   .av-wrap.hdr .ch-micro svg { width: 9px; height: 9px; }
   .av-wrap.lg .ch-micro {
     width: 22px;
@@ -752,6 +829,7 @@
     border-width: 2px;
     border-color: var(--bg-surface);
   }
+  .av-wrap.lg .ch-micro.has-icon { border-radius: 6px; }
   .av-wrap.lg .ch-micro svg { width: 12px; height: 12px; }
   .ig-card .ch-micro, .ws-row-item .ch-micro { border-color: var(--bg-surface); }
 
@@ -2327,8 +2405,8 @@
 
   /* ---- Unified Apple-Native Frosted Popover Dropdown (ZERO native select popups!) ---- */
   @keyframes appleMenuIn {
-    from { opacity: 0; transform: scale(0.96) translateY(-3px); }
-    to { opacity: 1; transform: scale(1) translateY(0); }
+    from { transform: scale(0.98) translateY(-2px); }
+    to { transform: scale(1) translateY(0); }
   }
   .apple-dd-trigger {
     display: inline-flex;
@@ -2399,6 +2477,20 @@
     height: 7px;
     border-radius: 50%;
     flex-shrink: 0;
+  }
+  .apple-dd-icon {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    object-fit: contain;
+    flex-shrink: 0;
+    display: block;
+    pointer-events: none;
+  }
+  .apple-menu-item .apple-dd-icon {
+    width: 18px;
+    height: 18px;
+    border-radius: 4.5px;
   }
   .apple-dd-chev {
     width: 12px;
@@ -4569,6 +4661,78 @@ function reconcileIncomingUnreadsFromState(nextState) {
   unreadBaselineReady = true;
 }
 
+function getAiHarnessCatalog() {
+  if (!latestState || !Array.isArray(latestState.ai_harnesses)) return [];
+  return latestState.ai_harnesses;
+}
+
+function resolveChannelIcon(channelId) {
+  if (!channelId || !latestState) return null;
+  const target = String(channelId).trim().toLowerCase();
+  if (!target) return null;
+  for (const p of (latestState.plugins || [])) {
+    if (!p) continue;
+    const pid = String(p.id || "").trim().toLowerCase();
+    const cid = String(p.channel_id || "").trim().toLowerCase();
+    if ((cid === target || pid === target) && isSafeAvatarDataUri(p.icon)) {
+      return p.icon.trim();
+    }
+  }
+  for (const ch of (latestState.channels || [])) {
+    if (!ch) continue;
+    const pid = String(ch.plugin_id || "").trim().toLowerCase();
+    const cid = String(ch.channel_id || "").trim().toLowerCase();
+    if ((cid === target || pid === target) && isSafeAvatarDataUri(ch.icon)) {
+      return ch.icon.trim();
+    }
+  }
+  return null;
+}
+
+function isHarnessChannel(channelId) {
+  if (!channelId) return false;
+  const low = String(channelId).trim().toLowerCase();
+  if (low === "harness") return true;
+  if (!latestState) return false;
+  for (const p of (latestState.plugins || [])) {
+    if (!p) continue;
+    const cid = String(p.channel_id || "").trim().toLowerCase();
+    const pid = String(p.id || "").trim().toLowerCase();
+    if (cid !== low && pid !== low) continue;
+    const actions = Array.isArray(p.actions) ? p.actions : [];
+    if (actions.some(a => a && (a.name === "session.spawn" || a.name === "harness.catalog" || a.name === "ai.draft"))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveAiHarnessIcon(idOrName) {
+  if (!idOrName) return null;
+  const q = String(idOrName).trim().toLowerCase();
+  if (!q) return null;
+  const catalog = getAiHarnessCatalog();
+  for (const item of catalog) {
+    if (!item || !isSafeAvatarDataUri(item.icon)) continue;
+    const id = String(item.id || "").toLowerCase();
+    const dn = String(item.display_name || "").toLowerCase();
+    if (id === q || dn === q) return item.icon.trim();
+  }
+  // Substring / family match (e.g. "local:antigravity:pid-123" or "Claude Code")
+  for (const item of catalog) {
+    if (!item || !isSafeAvatarDataUri(item.icon)) continue;
+    const id = String(item.id || "").toLowerCase();
+    const dn = String(item.display_name || "").toLowerCase();
+    if ((id && q.includes(id)) || (dn && q.includes(dn))) return item.icon.trim();
+    if (id === "claude-code" && q.includes("claude")) return item.icon.trim();
+    if (id === "deepseek-harness" && q.includes("deepseek")) return item.icon.trim();
+    if (id === "workbuddy" && (q.includes("workbuddy") || q.includes("codebuddy"))) return item.icon.trim();
+    if (id === "zcode" && (q.includes("zcode") || q.includes("z-code") || q.includes("z code"))) return item.icon.trim();
+    if (id === "antigravity" && (q.includes("antigravity") || q === "agy")) return item.icon.trim();
+  }
+  return null;
+}
+
 function getConnectedAiHarnesses() {
   if (!latestState) return [];
   const plugins = Array.isArray(latestState.plugins) ? latestState.plugins : [];
@@ -4576,7 +4740,7 @@ function getConnectedAiHarnesses() {
   for (const p of plugins) {
     if (!p) continue;
     const actions = Array.isArray(p.actions) ? p.actions : [];
-    if (actions.some(a => a && (a.name === "session.spawn" || a.name === "ai.draft"))) {
+    if (actions.some(a => a && (a.name === "session.spawn" || a.name === "harness.catalog" || a.name === "ai.draft"))) {
       if (p.channel_id) harnessChannels.add(p.channel_id);
       if (p.id) harnessChannels.add(p.id);
     }
@@ -4591,13 +4755,16 @@ function getConnectedAiHarnesses() {
     if (seenIds.has(id)) continue;
     seenIds.add(id);
     const title = (cv.title && String(cv.title).trim()) || id;
+    const av = isSafeAvatarDataUri(cv.avatar)
+      ? cv.avatar.trim()
+      : (resolveAiHarnessIcon(id) || resolveAiHarnessIcon(title));
     out.push({
       id,
       name: title,
       channel: cv.channel,
       conversation_id: id,
       subtitle: channelDisplayName(cv.channel) + " · 在线",
-      avatar: isSafeAvatarDataUri(cv.avatar) ? cv.avatar : null,
+      avatar: av,
       live: true
     });
   }
@@ -4612,8 +4779,24 @@ function getConnectedAiHarnesses() {
       channel: "harness",
       conversation_id: id,
       subtitle: "已注册 AI 协作者",
-      avatar: null,
+      avatar: resolveAiHarnessIcon(id) || resolveAiHarnessIcon(a.display_name),
       live: true
+    });
+  }
+  for (const cat of getAiHarnessCatalog()) {
+    if (!cat || !cat.id || !cat.installed) continue;
+    const id = String(cat.id);
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    out.push({
+      id,
+      name: cat.display_name || id,
+      channel: cat.channel || "harness",
+      conversation_id: id,
+      subtitle: cat.running ? "本机运行中" : (cat.app_name ? ("本机已安装 · " + cat.app_name.replace(/\.app$/i, "")) : "本机已安装 CLI"),
+      avatar: isSafeAvatarDataUri(cat.icon) ? cat.icon.trim() : null,
+      live: !!cat.running,
+      installed: true
     });
   }
   const gHarness = latestState.responder_global && latestState.responder_global.harness;
@@ -4625,7 +4808,7 @@ function getConnectedAiHarnesses() {
       channel: "harness",
       conversation_id: gHarness,
       subtitle: "全局默认 AI Harness",
-      avatar: null,
+      avatar: resolveAiHarnessIcon(gHarness),
       live: false
     });
   }
@@ -5251,8 +5434,8 @@ function buildCommandPaletteItems(rawQuery) {
         group: "AI Harnesses",
         title: h.name,
         subtitle: selectedChat ? "在当前会话中召唤此 AI 起草回复" : h.subtitle,
-        tag: h.live ? "在线" : "配置",
-        avatarArgs: [h.name, "harness:" + h.id, h.channel, "AI", "sm", h.avatar],
+        tag: h.live ? "在线" : "已安装",
+        avatarArgs: [h.name, "harness:" + h.id, null, "AI", "sm squircle", h.avatar],
         run: () => {
           closeCommandPalette();
           if (currentView === "chats" && selectedChat) {
@@ -6004,15 +6187,46 @@ function isSafeAvatarDataUri(uri) {
   return /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
 }
 
+function makeChannelIcon(channelId, displayName, sizeClass = "") {
+  const wrap = el("div", "ch-app-icon" + (sizeClass ? (" " + sizeClass) : ""));
+  if (channelId) wrap.setAttribute("data-channel-icon", channelId);
+  wrap.title = displayName || channelId || "";
+
+  const renderFallback = () => {
+    wrap.replaceChildren();
+    wrap.classList.add("fallback");
+    const m = resolveChannelMicro(channelId, displayName);
+    wrap.style.background = m.bg;
+    if (m.svg) wrap.innerHTML = m.svg;
+    else wrap.textContent = m.glyph || "C";
+  };
+
+  const iconUri = resolveChannelIcon(channelId);
+  if (iconUri) {
+    wrap.classList.remove("fallback");
+    wrap.style.background = "transparent";
+    const img = document.createElement("img");
+    img.alt = "";
+    img.decoding = "async";
+    img.onerror = renderFallback;
+    img.src = iconUri;
+    wrap.appendChild(img);
+  } else {
+    renderFallback();
+  }
+  return wrap;
+}
+
 function makeAvatar(label, seed, channelId, channelName, variant = "", avatarUri = null) {
   const wrap = el("div", "av-wrap" + (variant ? " " + variant : ""));
   const av = el("div", "avatar");
   const clean = (label || "?").replace(/^[#@]+/, "").trim() || (label || "?").trim();
   const initial = (clean[0] || "?").toUpperCase();
   const fallbackBg = AVATAR_GRADIENTS[hashCode(seed || clean) % AVATAR_GRADIENTS.length];
+  const useSquircle = isHarnessChannel(channelId) || String(variant || "").includes("squircle");
 
   const restoreFallback = () => {
-    av.classList.remove("has-img");
+    av.classList.remove("has-img", "app-squircle");
     av.replaceChildren();
     av.textContent = initial;
     av.style.background = fallbackBg;
@@ -6020,6 +6234,7 @@ function makeAvatar(label, seed, channelId, channelName, variant = "", avatarUri
 
   if (isSafeAvatarDataUri(avatarUri)) {
     av.classList.add("has-img");
+    if (useSquircle) av.classList.add("app-squircle");
     const img = document.createElement("img");
     img.className = "avatar-img";
     img.alt = "";
@@ -6033,12 +6248,32 @@ function makeAvatar(label, seed, channelId, channelName, variant = "", avatarUri
   wrap.appendChild(av);
 
   if (channelId) {
-    const m = resolveChannelMicro(channelId, channelName);
     const badge = el("span", "ch-micro");
-    if (m.svg) badge.innerHTML = m.svg;
-    else badge.textContent = m.glyph || "C";
-    badge.style.background = m.bg;
     badge.title = channelName || channelId;
+    badge.setAttribute("data-channel-badge", channelId);
+    const renderMicroFallback = () => {
+      badge.classList.remove("has-icon");
+      badge.replaceChildren();
+      const m = resolveChannelMicro(channelId, channelName);
+      if (m.svg) badge.innerHTML = m.svg;
+      else badge.textContent = m.glyph || "C";
+      badge.style.background = m.bg;
+    };
+    const chIcon = (useSquircle && isSafeAvatarDataUri(avatarUri))
+      ? avatarUri.trim()
+      : resolveChannelIcon(channelId);
+    if (chIcon) {
+      badge.classList.add("has-icon");
+      badge.style.background = "";
+      const bImg = document.createElement("img");
+      bImg.alt = "";
+      bImg.decoding = "async";
+      bImg.onerror = renderMicroFallback;
+      bImg.src = chIcon;
+      badge.appendChild(bImg);
+    } else {
+      renderMicroFallback();
+    }
     wrap.appendChild(badge);
   }
   return wrap;
@@ -7149,7 +7384,15 @@ function openAppleDropdown(trigger, options, currentValue, onSelect) {
       item.setAttribute("aria-selected", isSel ? "true" : "false");
       item.setAttribute("data-menu-idx", String(idx));
 
-      if (opt.dotColor) {
+      if (isSafeAvatarDataUri(opt.icon)) {
+        const ic = document.createElement("img");
+        ic.className = "apple-dd-icon";
+        ic.alt = "";
+        ic.decoding = "async";
+        ic.src = opt.icon.trim();
+        ic.onerror = () => ic.remove();
+        item.appendChild(ic);
+      } else if (opt.dotColor) {
         const dot = el("span", "apple-dd-dot");
         dot.style.background = opt.dotColor;
         item.appendChild(dot);
@@ -7226,8 +7469,14 @@ function buildAppleDropdown({ options = [], value = "", variant = "field", title
   if (ariaLabel || title) trigger.setAttribute("aria-label", ariaLabel || title);
 
   const mainSpan = el("span", "apple-dd-main");
+  const iconImg = document.createElement("img");
+  iconImg.className = "apple-dd-icon";
+  iconImg.alt = "";
+  iconImg.decoding = "async";
+  iconImg.style.display = "none";
   const dotSpan = el("span", "apple-dd-dot");
   const lblSpan = el("span", "apple-dd-label");
+  mainSpan.appendChild(iconImg);
   mainSpan.appendChild(dotSpan);
   mainSpan.appendChild(lblSpan);
   trigger.appendChild(mainSpan);
@@ -7240,11 +7489,19 @@ function buildAppleDropdown({ options = [], value = "", variant = "field", title
   const syncVisual = () => {
     const curOpt = opts.find(o => o.value === currentVal) || opts[0] || { value: currentVal, label: String(currentVal || "") };
     lblSpan.textContent = curOpt.label;
-    if (curOpt.dotColor) {
-      dotSpan.style.display = "inline-block";
-      dotSpan.style.background = curOpt.dotColor;
-    } else {
+    if (isSafeAvatarDataUri(curOpt.icon)) {
+      iconImg.src = curOpt.icon.trim();
+      iconImg.style.display = "block";
       dotSpan.style.display = "none";
+    } else {
+      iconImg.style.display = "none";
+      iconImg.removeAttribute("src");
+      if (curOpt.dotColor) {
+        dotSpan.style.display = "inline-block";
+        dotSpan.style.background = curOpt.dotColor;
+      } else {
+        dotSpan.style.display = "none";
+      }
     }
     const isAct = activeWhenNonEmpty && !!currentVal;
     trigger.className = "apple-dd-trigger " + variant + (isAct ? " active" : "") +
@@ -7296,8 +7553,16 @@ function buildHarnessField(initialHarness, onChange, opts = {}) {
   wrap.style.width = "100%";
 
   const liveList = getConnectedAiHarnesses().filter(h => h.live);
+  const catalogList = getAiHarnessCatalog();
   const liveIds = new Set(liveList.map(h => h.id));
-  const allOptionIds = new Set([...liveIds, ...KNOWN_HARNESSES]);
+  const catalogInstalled = catalogList.filter(c => c && c.id && c.installed && !liveIds.has(c.id));
+  const catalogInstalledIds = new Set(catalogInstalled.map(c => c.id));
+  const catalogOther = catalogList.filter(c => c && c.id && !c.installed && !liveIds.has(c.id));
+  const allOptionIds = new Set([
+    ...liveIds,
+    ...catalogList.map(c => c && c.id).filter(Boolean),
+    ...KNOWN_HARNESSES
+  ]);
   const isCustom = !!initialHarness && !allOptionIds.has(initialHarness);
 
   const emptyLabel = opts.allowInherit
@@ -7310,18 +7575,43 @@ function buildHarnessField(initialHarness, onChange, opts = {}) {
       options.push({
         value: lh.id,
         label: lh.name || lh.id,
+        icon: lh.avatar || resolveAiHarnessIcon(lh.id) || resolveAiHarnessIcon(lh.name),
         dotColor: "#10b981",
         badge: "在线",
         groupHeader: "本机实时在线"
       });
     }
   }
+  if (catalogInstalled.length > 0) {
+    for (const cat of catalogInstalled) {
+      options.push({
+        value: cat.id,
+        label: cat.display_name || cat.id,
+        icon: isSafeAvatarDataUri(cat.icon) ? cat.icon.trim() : resolveAiHarnessIcon(cat.id),
+        badge: cat.has_app_bundle ? "已安装" : "CLI",
+        groupHeader: "本机已安装 AI 应用"
+      });
+    }
+  }
+  const seenFallback = new Set([...liveIds, ...catalogInstalledIds]);
+  for (const cat of catalogOther) {
+    if (seenFallback.has(cat.id)) continue;
+    seenFallback.add(cat.id);
+    options.push({
+      value: cat.id,
+      label: cat.display_name || cat.id,
+      icon: isSafeAvatarDataUri(cat.icon) ? cat.icon.trim() : resolveAiHarnessIcon(cat.id),
+      groupHeader: (liveList.length > 0 || catalogInstalled.length > 0) ? "其他常用 AI Harness" : "支持的标准 Harness"
+    });
+  }
   for (const h of KNOWN_HARNESSES) {
-    if (liveIds.has(h)) continue;
+    if (seenFallback.has(h)) continue;
+    seenFallback.add(h);
     options.push({
       value: h,
       label: h,
-      groupHeader: liveList.length > 0 ? "常用 AI Harness" : "支持的标准 Harness"
+      icon: resolveAiHarnessIcon(h),
+      groupHeader: (liveList.length > 0 || catalogInstalled.length > 0) ? "其他常用 AI Harness" : "支持的标准 Harness"
     });
   }
   options.push({ value: "__custom__", label: "自定义...", groupHeader: "其他" });
@@ -7934,7 +8224,7 @@ async function openSyncScopeSheet(initialResource = "contacts", focusChannel = n
           };
         }
         const left = el("div", "scope-channel-left");
-        left.appendChild(makeAvatar(ch.display_name, ch.channel_id, ch.channel_id, ch.display_name, "sm"));
+        left.appendChild(makeChannelIcon(ch.channel_id, ch.display_name, "sm"));
         const meta = el("div", "scope-channel-meta");
         meta.appendChild(el("div", "scope-channel-name", ch.display_name));
         if (!chStatus.ready) {
@@ -8682,6 +8972,7 @@ function renderSidebar() {
         chOpts.push({
           value: cid,
           label: cname,
+          icon: resolveChannelIcon(cid),
           dotColor: micro && micro.bg ? micro.bg : "var(--accent)",
           count: chCounts.get(cid) || 0
         });
@@ -8843,6 +9134,7 @@ function renderSidebar() {
         chOpts.push({
           value: ch.channel_id,
           label: cname,
+          icon: resolveChannelIcon(ch.channel_id),
           dotColor: micro && micro.bg ? micro.bg : "var(--accent)"
         });
       }
@@ -9264,7 +9556,7 @@ function renderAtAiPopoverInto(pop, chId, convId, ta) {
       const item = el("button", "at-ai-item" + (idx === atAiState.selectedIdx ? " active" : ""));
       item.type = "button";
       item.setAttribute("data-at-ai-idx", String(idx));
-      const av = makeAvatar(h.name, "harness:" + h.id, h.channel, "AI", "sm", h.avatar);
+      const av = makeAvatar(h.name, "harness:" + h.id, null, "AI", "sm squircle", h.avatar);
       av.style.transform = "scale(0.86)";
       item.appendChild(av);
 
@@ -11670,6 +11962,7 @@ function renderGoalsWorkspace(root) {
     chOpts.push({
       value: cid,
       label: channelDisplayName(cid),
+      icon: resolveChannelIcon(cid),
       dotColor: pl.connected ? "#10b981" : "#f59e0b"
     });
   }
@@ -11679,6 +11972,7 @@ function renderGoalsWorkspace(root) {
     chOpts.push({
       value: ch.channel_id,
       label: channelDisplayName(ch.channel_id),
+      icon: resolveChannelIcon(ch.channel_id),
       dotColor: "#10b981"
     });
   }
@@ -12286,7 +12580,7 @@ function renderSettingsChannels(inner) {
 
       const mainRow = el("div", "plugin-row-main");
       const lhs = el("div", "plugin-row-left");
-      lhs.appendChild(makeAvatar(p.display_name || p.id, p.channel_id, p.channel_id, p.display_name || p.id, "sm"));
+      lhs.appendChild(makeChannelIcon(p.channel_id || p.id, p.display_name || p.id));
       const info = el("div", "plugin-row-info");
       info.appendChild(el("div", "hdr-name", p.display_name || p.id));
 

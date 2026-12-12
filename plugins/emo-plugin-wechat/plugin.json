@@ -6,6 +6,10 @@
   "version": "0.3.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-wechat",
+  "host_apps": [
+    "WeChat.app",
+    "微信.app"
+  ],
   "capabilities": [
     "receive_text",
     "send_text",

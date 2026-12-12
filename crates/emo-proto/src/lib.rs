@@ -3,6 +3,7 @@
 //! This crate intentionally depends only on `serde`, `serde_json`, and
 //! `thiserror`. Metadata types never carry message bodies.
 
+pub mod app_icon;
 pub mod approval;
 pub mod avatar;
 pub mod collab;
@@ -12,6 +13,10 @@ pub mod ipc;
 pub mod plugin;
 pub mod responder;
 
+pub use app_icon::{
+    enclosing_app_bundle, extract_app_icon_data_uri, find_installed_app_bundle,
+    resolve_host_apps_icon,
+};
 pub use approval::{ApprovalMetadata, ApprovalState, ApprovalView};
 pub use avatar::{
     MAX_AVATAR_DATA_URI_BYTES, detect_raster_image_mime, encode_avatar_data_uri,
@@ -102,6 +107,7 @@ mod tests {
             required_env: vec!["EMO_TEST_SECRET".into()],
             optional_env: vec![],
             actions: vec![],
+            host_apps: vec![],
         }
     }
 
@@ -124,6 +130,18 @@ mod tests {
         let mut no_recv = sample_manifest();
         no_recv.capabilities = vec!["send_text".into()];
         assert!(no_recv.validate().is_err());
+
+        let mut good_apps = sample_manifest();
+        good_apps.host_apps = vec!["/System/Applications/Mail.app".into(), "Mail.app".into()];
+        assert!(good_apps.validate().is_ok());
+
+        let mut bad_app_traversal = sample_manifest();
+        bad_app_traversal.host_apps = vec!["../Evil.app".into()];
+        assert!(bad_app_traversal.validate().is_err());
+
+        let mut too_many_apps = sample_manifest();
+        too_many_apps.host_apps = (0..17).map(|i| format!("App{i}.app")).collect();
+        assert!(too_many_apps.validate().is_err());
     }
 
     #[test]

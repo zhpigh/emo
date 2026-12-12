@@ -25,7 +25,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use emo_proto::{
     Envelope, HostToPlugin, MessageKind, MessageView, PROTOCOL_VERSION, PluginActionSpec,
     PluginContact, PluginContactKind, PluginConversation, PluginConversationKind, PluginToHost,
-    encode_avatar_data_uri, sanitize_avatar_data_uri,
+    enclosing_app_bundle, encode_avatar_data_uri, extract_app_icon_data_uri,
+    find_installed_app_bundle, sanitize_avatar_data_uri,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -118,6 +119,7 @@ struct DiscoveredSession {
     model: String,
     pid: Option<i32>,
     host_app: Option<String>,
+    app_bundle_path: Option<PathBuf>,
     short_id: Option<String>,
 }
 
@@ -180,6 +182,7 @@ struct SessionRecord {
     origin: SessionOrigin,
     pid: Option<i32>,
     host_app: Option<String>,
+    app_bundle_path: Option<PathBuf>,
     short_id: Option<String>,
 }
 
@@ -259,6 +262,7 @@ impl HarnessState {
                 origin,
                 pid,
                 host_app: host_app.clone(),
+                app_bundle_path: None,
                 short_id: None,
             });
         if let Some(h) = harness
@@ -303,14 +307,18 @@ impl HarnessState {
             }
             PluginConversationKind::Direct => PluginContactKind::Friend,
         };
-        let avatar = harness_family_avatar_uri(&rec.harness, rec.host_app.as_deref());
+        let avatar = harness_session_avatar_uri(
+            &rec.harness,
+            rec.host_app.as_deref(),
+            rec.app_bundle_path.as_deref(),
+        );
         self.contacts
             .entry(rec.session_id.clone())
             .and_modify(|c| {
                 c.display_name = rec.title.clone();
                 c.kind = contact_kind;
                 c.handle = handle.clone();
-                if c.avatar.is_none() {
+                if avatar.is_some() {
                     c.avatar = avatar.clone();
                 }
             })
@@ -361,6 +369,19 @@ impl HarnessState {
             );
             if let Some(rec) = self.sessions.get_mut(&d.session_id) {
                 rec.short_id = d.short_id;
+                if d.app_bundle_path.is_some() {
+                    rec.app_bundle_path = d.app_bundle_path;
+                    let refreshed_avatar = harness_session_avatar_uri(
+                        &rec.harness,
+                        rec.host_app.as_deref(),
+                        rec.app_bundle_path.as_deref(),
+                    );
+                    if let Some(contact) = self.contacts.get_mut(&d.session_id)
+                        && refreshed_avatar.is_some()
+                    {
+                        contact.avatar = refreshed_avatar;
+                    }
+                }
             }
         }
     }
@@ -471,7 +492,11 @@ impl HarnessState {
                 kind: s.kind,
                 unread_count: s.unread_count,
                 last_activity_ms: Some(s.last_activity_ms),
-                avatar: harness_family_avatar_uri(&s.harness, s.host_app.as_deref()),
+                avatar: harness_session_avatar_uri(
+                    &s.harness,
+                    s.host_app.as_deref(),
+                    s.app_bundle_path.as_deref(),
+                ),
                 owner_name: None,
                 owner_avatar: None,
             })
@@ -827,35 +852,124 @@ fn default_display_name(slug: &str) -> String {
     match slug {
         "codex" => "Codex".into(),
         "claude-code" => "Claude Code".into(),
+        "chatgpt" => "ChatGPT".into(),
         "gemini" => "Gemini".into(),
         "antigravity" => "Antigravity".into(),
+        "workbuddy" => "WorkBuddy".into(),
+        "qoder" => "Qoder CN".into(),
+        "zcode" => "Z Code".into(),
+        "deepseek-harness" => "DeepSeek Harness".into(),
+        "opencode" => "OpenCode".into(),
         "orca" => "Orca".into(),
         "cursor" => "Cursor".into(),
+        "windsurf" => "Windsurf".into(),
+        "trae" => "Trae".into(),
+        "doubao" => "豆包".into(),
+        "qianwen" => "通义千问".into(),
+        "grok" => "Grok".into(),
         "harness" => "AI Harness".into(),
         other => other.to_string(),
     }
 }
 
-/// Minimalist flat-2D Swiss geometric SVG avatar (< 1 KiB) per AI Harness family,
-/// encoded as a validated `data:image/svg+xml;base64,...` URI strictly in RAM.
-fn harness_family_avatar_uri(harness: &str, host_app: Option<&str>) -> Option<String> {
+fn harness_candidate_apps(family: &str) -> &'static [&'static str] {
+    match family {
+        "antigravity" => &["Antigravity.app"],
+        "claude-code" => &["Claude.app"],
+        "chatgpt" => &["ChatGPT.app"],
+        "codex" => &["Codex.app", "ChatGPT.app"],
+        "gemini" => &["Gemini.app"],
+        "workbuddy" => &["WorkBuddy.app", "CodeBuddy.app"],
+        "qoder" => &["Qoder CN.app", "Qoder.app"],
+        "zcode" => &["Z Code.app", "ZCode.app"],
+        "deepseek-harness" => &["DeepSeek Harness.app", "DeepSeek.app"],
+        "opencode" => &["OpenCode.app"],
+        "cursor" => &["Cursor.app"],
+        "windsurf" => &["Windsurf.app"],
+        "trae" => &["Trae.app"],
+        "orca" => &["Orca.app"],
+        "doubao" => &["DoubaoWork.app", "Doubao.app"],
+        "qianwen" => &["Qianwen.app"],
+        "grok" => &["Grok Bot.app", "Grok.app"],
+        _ => &[],
+    }
+}
+
+/// Resolve the best in-memory avatar URI for a local AI Harness session or catalog entry:
+/// 1. Real installed macOS `.app` icon for the harness family (RAM-only PNG <= 32 KiB)
+/// 2. Real installed macOS `.app` icon for the process's enclosing `*.app` bundle
+/// 3. Real installed macOS `.app` icon for the detected host app (e.g. `Orca.app`)
+/// 4. Clean flat-2D Swiss SVG fallback (CLI-only harnesses or non-macOS hosts)
+fn harness_session_avatar_uri(
+    harness: &str,
+    host_app: Option<&str>,
+    app_bundle_path: Option<&Path>,
+) -> Option<String> {
     let family = resolve_harness_family(harness, host_app);
+
+    let candidates: Vec<String> = harness_candidate_apps(family)
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    if let Some(bundle) = find_installed_app_bundle(&candidates)
+        && let Some(uri) = extract_app_icon_data_uri(&bundle)
+    {
+        return Some(uri);
+    }
+
+    if let Some(bundle) = app_bundle_path
+        && let Some(uri) = extract_app_icon_data_uri(bundle)
+    {
+        return Some(uri);
+    }
+
+    if let Some(host) = host_app.map(str::trim).filter(|s| !s.is_empty()) {
+        let host_candidates = vec![format!("{host}.app"), host.to_owned()];
+        if let Some(bundle) = find_installed_app_bundle(&host_candidates)
+            && let Some(uri) = extract_app_icon_data_uri(&bundle)
+        {
+            return Some(uri);
+        }
+    }
+
+    harness_family_svg_avatar_uri(family)
+}
+
+fn harness_family_avatar_uri(harness: &str, host_app: Option<&str>) -> Option<String> {
+    harness_session_avatar_uri(harness, host_app, None)
+}
+
+/// Minimalist flat-2D Swiss geometric SVG avatar (< 1 KiB) per AI Harness family,
+/// used as a clean fallback when no installed macOS `.app` bundle exists (CLI-only / Linux / Windows).
+fn harness_family_svg_avatar_uri(family: &str) -> Option<String> {
     let svg: &'static str = match family {
         // Antigravity: cobalt circle + ascending geometric delta & orbital dot
         "antigravity" => {
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#2563EB"/><path d="M32 16L48 45H39.5L32 31L24.5 45H16L32 16Z" fill="#FFFFFF"/><circle cx="32" cy="43" r="3.5" fill="#93C5FD"/></svg>"##
         }
-        // Codex: obsidian circle + flat geometric terminal chevron & bar
-        "codex" => {
+        // Codex / ChatGPT: obsidian circle + flat geometric terminal chevron & bar
+        "codex" | "chatgpt" => {
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#18181B"/><path d="M19 22L31 32L19 42" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><line x1="34" y1="42" x2="46" y2="42" stroke="#34D399" stroke-width="5" stroke-linecap="round"/></svg>"##
         }
         // Claude Code: terracotta circle + crisp 8-point Swiss sunburst spark
         "claude-code" => {
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#C86A4B"/><g stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"><line x1="32" y1="15" x2="32" y2="49"/><line x1="15" y1="32" x2="49" y2="32"/><line x1="20" y1="20" x2="44" y2="44"/><line x1="44" y1="20" x2="20" y2="44"/></g><circle cx="32" cy="32" r="4.5" fill="#C86A4B"/></svg>"##
         }
-        // Gemini: sapphire circle + crisp flat 4-point star
+        // Gemini: official 4-point sapphire sparkle star
         "gemini" => {
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#3B82F6"/><path d="M32 13C34.2 24.4 39.6 29.8 51 32C39.6 34.2 34.2 39.6 32 51C29.8 39.6 24.4 34.2 13 32C24.4 29.8 29.8 24.4 32 13Z" fill="#FFFFFF"/></svg>"##
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#1A73E8"/><path d="M32 12C34.4 24.2 39.8 29.6 52 32C39.8 34.4 34.4 39.8 32 52C29.6 39.8 24.2 34.4 12 32C24.2 29.6 29.6 24.2 32 12Z" fill="#FFFFFF"/></svg>"##
+        }
+        // OpenCode: sleek charcoal squircle + geometric code brackets
+        "opencode" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#18181B"/><path d="M25 22L15 32L25 42M39 22L49 32L39 42" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+        }
+        // Z Code: bold indigo squircle + geometric Z glyph
+        "zcode" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#4F46E5"/><path d="M20 20H44L20 44H44" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+        }
+        // DeepSeek Harness: deep cobalt squircle + stylized wave
+        "deepseek-harness" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#3B5BDB"/><path d="M16 36C20 24 31 19 44 23C40 28 38 35 46 39C37 45 22 45 16 36Z" fill="#FFFFFF"/></svg>"##
         }
         // Orca: deep teal circle + flat dual geometric interlock waves
         "orca" => {
@@ -881,17 +995,50 @@ fn resolve_harness_family(harness: &str, host_app: Option<&str>) -> &'static str
     if h.contains("codex") {
         return "codex";
     }
+    if h.contains("chatgpt") {
+        return "chatgpt";
+    }
     if h.contains("claude") {
         return "claude-code";
     }
     if h.contains("gemini") {
         return "gemini";
     }
+    if h.contains("workbuddy") || h.contains("codebuddy") {
+        return "workbuddy";
+    }
+    if h.contains("qoder") {
+        return "qoder";
+    }
+    if h.contains("zcode") || h.contains("z-code") || h.contains("z code") {
+        return "zcode";
+    }
+    if h.contains("deepseek") {
+        return "deepseek-harness";
+    }
+    if h.contains("opencode") {
+        return "opencode";
+    }
     if h.contains("cursor") {
         return "cursor";
     }
+    if h.contains("windsurf") {
+        return "windsurf";
+    }
+    if h.contains("trae") {
+        return "trae";
+    }
     if h.contains("orca") {
         return "orca";
+    }
+    if h.contains("doubao") || h.contains("豆包") {
+        return "doubao";
+    }
+    if h.contains("qianwen") || h.contains("千问") {
+        return "qianwen";
+    }
+    if h.contains("grok") {
+        return "grok";
     }
     if let Some(app) = host_app {
         let a = app.trim().to_ascii_lowercase();
@@ -904,6 +1051,27 @@ fn resolve_harness_family(harness: &str, host_app: Option<&str>) -> &'static str
         if a.contains("antigravity") {
             return "antigravity";
         }
+        if a.contains("claude") {
+            return "claude-code";
+        }
+        if a.contains("chatgpt") {
+            return "chatgpt";
+        }
+        if a.contains("workbuddy") || a.contains("codebuddy") {
+            return "workbuddy";
+        }
+        if a.contains("qoder") {
+            return "qoder";
+        }
+        if a.contains("z code") || a.contains("zcode") {
+            return "zcode";
+        }
+        if a.contains("deepseek") {
+            return "deepseek-harness";
+        }
+        if a.contains("opencode") {
+            return "opencode";
+        }
     }
     "harness"
 }
@@ -912,10 +1080,21 @@ fn harness_aliases(harness: &str) -> &'static [&'static str] {
     match resolve_harness_family(harness, None) {
         "antigravity" => &["antigravity", "agy"],
         "codex" => &["codex", "codex-cli"],
+        "chatgpt" => &["chatgpt"],
         "claude-code" => &["claude code", "claude-code", "claude_code", "claude"],
         "gemini" => &["gemini", "gemini-cli"],
+        "workbuddy" => &["workbuddy", "codebuddy"],
+        "qoder" => &["qoder", "qoder cn"],
+        "zcode" => &["zcode", "z code", "z-code"],
+        "deepseek-harness" => &["deepseek harness", "deepseek-harness", "deepseek"],
+        "opencode" => &["opencode"],
         "orca" => &["orca"],
         "cursor" => &["cursor", "cursor-agent"],
+        "windsurf" => &["windsurf"],
+        "trae" => &["trae"],
+        "doubao" => &["doubao", "doubaowork", "豆包"],
+        "qianwen" => &["qianwen", "通义千问"],
+        "grok" => &["grok", "grok bot"],
         _ => &["ai harness", "harness"],
     }
 }
@@ -1799,6 +1978,60 @@ fn classify_harness_process(comm: &str, args: &str) -> Option<&'static str> {
         return Some("cursor");
     }
 
+    // 6. ChatGPT desktop
+    if args_low.contains("/chatgpt.app/contents/macos/") || comm_base == "chatgpt" {
+        return Some("chatgpt");
+    }
+
+    // 7. Claude desktop
+    if args_low.contains("/claude.app/contents/macos/") {
+        return Some("claude-code");
+    }
+
+    // 8. WorkBuddy / CodeBuddy
+    if args_low.contains("/workbuddy.app/contents/macos/")
+        || args_low.contains("/codebuddy.app/contents/macos/")
+        || matches!(comm_base.as_str(), "workbuddy" | "codebuddy")
+    {
+        return Some("workbuddy");
+    }
+
+    // 9. Qoder / Qoder CN
+    if args_low.contains("/qoder cn.app/contents/macos/")
+        || args_low.contains("/qoder.app/contents/macos/")
+        || matches!(comm_base.as_str(), "qoder" | "qoder cn")
+    {
+        return Some("qoder");
+    }
+
+    // 10. Z Code
+    if args_low.contains("/z code.app/contents/macos/")
+        || args_low.contains("/zcode.app/contents/macos/")
+        || matches!(comm_base.as_str(), "zcode" | "z-code")
+        || matches!(first_tok.as_deref(), Some("zcode" | "z-code"))
+    {
+        return Some("zcode");
+    }
+
+    // 11. DeepSeek Harness
+    if args_low.contains("/deepseek harness.app/contents/macos/")
+        || args_low.contains("/deepseek.app/contents/macos/")
+        || comm_base == "deepseek-harness"
+    {
+        return Some("deepseek-harness");
+    }
+
+    // 12. OpenCode CLI / App
+    if args_low.contains("/opencode.app/contents/macos/")
+        || comm_base == "opencode"
+        || matches!(first_tok.as_deref(), Some("opencode"))
+        || (matches!(comm_base.as_str(), "node" | "bun" | "deno")
+            && (matches!(second_tok.as_deref(), Some("opencode"))
+                || args_low.contains("/bin/opencode")))
+    {
+        return Some("opencode");
+    }
+
     None
 }
 
@@ -1868,6 +2101,52 @@ fn match_known_host_app(text: &str) -> Option<&'static str> {
     }
     if low.contains("terminal.app") || basename_lower(text) == "terminal" {
         return Some("Terminal");
+    }
+    None
+}
+
+fn extract_enclosing_app_from_cmdline(cmdline: &str) -> Option<PathBuf> {
+    // Handle macOS `.app` paths with spaces (e.g. `/Applications/Qoder CN.app/Contents/MacOS/Qoder CN`)
+    let low = cmdline.to_ascii_lowercase();
+    let mut search_from = 0usize;
+    while let Some(rel) = low[search_from..].find(".app/") {
+        let app_end = search_from + rel + 4;
+        // Walk backwards to the start of the path (beginning of string, quote, or ` /` boundary).
+        let prefix = &cmdline[..app_end];
+        let start = if let Some(idx) = prefix.rfind(" /") {
+            idx + 1
+        } else if let Some(idx) = prefix.rfind("\"/") {
+            idx + 1
+        } else if let Some(idx) = prefix.rfind("'/") {
+            idx + 1
+        } else if prefix.starts_with('/') {
+            0
+        } else {
+            search_from = app_end;
+            continue;
+        };
+        let candidate = PathBuf::from(&cmdline[start..app_end]);
+        if let Some(bundle) = enclosing_app_bundle(&candidate) {
+            return Some(bundle);
+        }
+        search_from = app_end;
+    }
+    None
+}
+
+fn infer_enclosing_app_bundle(pid: i32, by_pid: &HashMap<i32, &PsProcess>) -> Option<PathBuf> {
+    let mut cur = pid;
+    for _ in 0..16 {
+        let proc_entry = by_pid.get(&cur)?;
+        if let Some(bundle) = extract_enclosing_app_from_cmdline(&proc_entry.args)
+            .or_else(|| extract_enclosing_app_from_cmdline(&proc_entry.comm))
+        {
+            return Some(bundle);
+        }
+        if proc_entry.ppid <= 1 || proc_entry.ppid == cur {
+            break;
+        }
+        cur = proc_entry.ppid;
     }
     None
 }
@@ -1954,6 +2233,7 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
             model: "bridge".to_owned(),
             pid: None,
             host_app: Some("Orca".to_owned()),
+            app_bundle_path: None,
             short_id: None,
         });
     }
@@ -2037,6 +2317,7 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
                 let model =
                     extract_safe_model_arg(&p.args).unwrap_or_else(|| default_model.to_owned());
                 let host_app = infer_host_app(p.pid, &by_pid);
+                let app_bundle_path = infer_enclosing_app_bundle(p.pid, &by_pid);
                 let workspace = extract_safe_workspace_label(&p.args).or_else(|| {
                     if is_mock_ps {
                         None
@@ -2058,6 +2339,7 @@ fn discover_local_sessions(channel_filter: &str, default_model: &str) -> Vec<Dis
                     model,
                     pid: Some(p.pid),
                     host_app,
+                    app_bundle_path,
                     short_id,
                 });
             }
@@ -2456,7 +2738,192 @@ fn declared_actions() -> Vec<PluginActionSpec> {
             }),
             requires_approval: false,
         },
+        PluginActionSpec {
+            name: "harness.catalog".into(),
+            description: "List installed and running local AI Harnesses with their real in-memory app icons".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+            requires_approval: false,
+        },
     ]
+}
+
+fn cli_binary_installed(binary_names: &[&str]) -> bool {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_env) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_env));
+    }
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let p = PathBuf::from(extra);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = PathBuf::from(home);
+        for rel in [".local/bin", ".opencode/bin", ".cargo/bin"] {
+            let p = h.join(rel);
+            if !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+    }
+    for name in binary_names {
+        for dir in &dirs {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Strictly in-memory catalog of installed and running local AI Harnesses with real OS app icons.
+fn build_harness_catalog(state: &Arc<Mutex<HarnessState>>) -> Value {
+    struct CatalogDef {
+        id: &'static str,
+        display_name: &'static str,
+        cli_bins: &'static [&'static str],
+    }
+
+    const CATALOG_DEFS: &[CatalogDef] = &[
+        CatalogDef {
+            id: "antigravity",
+            display_name: "Antigravity",
+            cli_bins: &["antigravity", "agy"],
+        },
+        CatalogDef {
+            id: "claude-code",
+            display_name: "Claude",
+            cli_bins: &["claude", "claude-code"],
+        },
+        CatalogDef {
+            id: "chatgpt",
+            display_name: "ChatGPT",
+            cli_bins: &[],
+        },
+        CatalogDef {
+            id: "codex",
+            display_name: "Codex",
+            cli_bins: &["codex", "codex-cli"],
+        },
+        CatalogDef {
+            id: "gemini",
+            display_name: "Gemini",
+            cli_bins: &["gemini", "gemini-cli"],
+        },
+        CatalogDef {
+            id: "workbuddy",
+            display_name: "WorkBuddy",
+            cli_bins: &["workbuddy", "codebuddy"],
+        },
+        CatalogDef {
+            id: "qoder",
+            display_name: "Qoder CN",
+            cli_bins: &["qoder"],
+        },
+        CatalogDef {
+            id: "zcode",
+            display_name: "Z Code",
+            cli_bins: &["zcode", "z-code"],
+        },
+        CatalogDef {
+            id: "deepseek-harness",
+            display_name: "DeepSeek Harness",
+            cli_bins: &["deepseek-harness"],
+        },
+        CatalogDef {
+            id: "opencode",
+            display_name: "OpenCode",
+            cli_bins: &["opencode"],
+        },
+        CatalogDef {
+            id: "cursor",
+            display_name: "Cursor",
+            cli_bins: &["cursor", "cursor-agent"],
+        },
+        CatalogDef {
+            id: "orca",
+            display_name: "Orca",
+            cli_bins: &["orca"],
+        },
+        CatalogDef {
+            id: "windsurf",
+            display_name: "Windsurf",
+            cli_bins: &["windsurf"],
+        },
+        CatalogDef {
+            id: "trae",
+            display_name: "Trae",
+            cli_bins: &["trae"],
+        },
+        CatalogDef {
+            id: "doubao",
+            display_name: "豆包",
+            cli_bins: &[],
+        },
+        CatalogDef {
+            id: "qianwen",
+            display_name: "通义千问",
+            cli_bins: &[],
+        },
+        CatalogDef {
+            id: "grok",
+            display_name: "Grok",
+            cli_bins: &[],
+        },
+    ];
+
+    let running_families: HashSet<String> = {
+        let guard = state.lock().expect("state lock poisoned");
+        guard
+            .sessions
+            .values()
+            .map(|s| resolve_harness_family(&s.harness, s.host_app.as_deref()).to_owned())
+            .collect()
+    };
+
+    let mut entries = Vec::new();
+    for def in CATALOG_DEFS {
+        let app_candidates: Vec<String> = harness_candidate_apps(def.id)
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let found_bundle = find_installed_app_bundle(&app_candidates);
+        let cli_present = !def.cli_bins.is_empty() && cli_binary_installed(def.cli_bins);
+        let running = running_families.contains(def.id);
+        let installed = found_bundle.is_some() || cli_present || running;
+
+        let app_name = found_bundle
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned);
+
+        let icon = found_bundle
+            .as_deref()
+            .and_then(extract_app_icon_data_uri)
+            .or_else(|| harness_family_svg_avatar_uri(def.id));
+
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(def.id));
+        obj.insert("display_name".into(), json!(def.display_name));
+        obj.insert("installed".into(), json!(installed));
+        obj.insert("running".into(), json!(running));
+        obj.insert("has_app_bundle".into(), json!(found_bundle.is_some()));
+        if let Some(an) = app_name {
+            obj.insert("app_name".into(), json!(an));
+        }
+        if let Some(ic) = icon {
+            obj.insert("icon".into(), json!(ic));
+        }
+        entries.push(Value::Object(obj));
+    }
+
+    json!({ "harnesses": entries })
 }
 
 fn emit_frame(stdout: &Arc<Mutex<io::Stdout>>, frame: &PluginToHost) -> io::Result<()> {
@@ -3238,6 +3705,20 @@ fn main() {
                 params,
             } => {
                 let norm = action.trim();
+                if matches!(norm, "harness.catalog" | "harness_catalog") {
+                    refresh_local(false, &mut last_discovery, &state);
+                    let data = build_harness_catalog(&state);
+                    let _ = emit_frame(
+                        &stdout,
+                        &PluginToHost::ActionResult {
+                            request_id,
+                            ok: true,
+                            data: Some(data),
+                            error: None,
+                        },
+                    );
+                    continue;
+                }
                 if matches!(norm, "locate_target" | "locate.target") {
                     refresh_local(false, &mut last_discovery, &state);
                     match handle_locate_target(&params, &state) {
@@ -3368,13 +3849,20 @@ mod tests {
         manifest.validate().expect("plugin.json must validate");
         assert_eq!(manifest.id, "harness");
         assert_eq!(manifest.channel_id, "harness");
-        assert_eq!(manifest.actions.len(), 4);
+        assert_eq!(manifest.actions.len(), 5);
         assert!(
             manifest
                 .actions
                 .iter()
                 .any(|a| a.name == "locate_target" && !a.requires_approval)
         );
+        assert!(
+            manifest
+                .actions
+                .iter()
+                .any(|a| a.name == "harness.catalog" && !a.requires_approval)
+        );
+        assert!(!manifest.host_apps.is_empty());
     }
 
     #[test]
@@ -3447,6 +3935,7 @@ mod tests {
                     model: "gpt-5.4".into(),
                     pid: Some(111),
                     host_app: Some("Orca".into()),
+                    app_bundle_path: None,
                     short_id: None,
                 },
                 DiscoveredSession {
@@ -3456,6 +3945,7 @@ mod tests {
                     model: String::new(),
                     pid: Some(222),
                     host_app: Some("Terminal".into()),
+                    app_bundle_path: None,
                     short_id: None,
                 },
             ],
@@ -3473,6 +3963,7 @@ mod tests {
                 model: "gpt-5.4".into(),
                 pid: Some(111),
                 host_app: Some("Orca".into()),
+                app_bundle_path: None,
                 short_id: None,
             }],
             300,
@@ -3494,6 +3985,7 @@ mod tests {
                 model: "claude-sonnet-4-5".into(),
                 pid: Some(555),
                 host_app: Some("Orca".into()),
+                app_bundle_path: None,
                 short_id: None,
             }],
             1000,
@@ -3617,14 +4109,20 @@ mod tests {
         for family in [
             "antigravity",
             "codex",
+            "chatgpt",
             "claude-code",
             "gemini",
+            "workbuddy",
+            "qoder",
+            "zcode",
+            "deepseek-harness",
+            "opencode",
             "orca",
             "cursor",
             "harness",
         ] {
-            let uri = harness_family_avatar_uri(family, None)
-                .unwrap_or_else(|| panic!("missing SVG avatar for `{family}`"));
+            let uri = harness_family_svg_avatar_uri(family)
+                .unwrap_or_else(|| panic!("missing SVG fallback avatar for `{family}`"));
             assert!(
                 uri.starts_with("data:image/svg+xml;base64,"),
                 "unexpected avatar prefix for `{family}`"
@@ -3639,7 +4137,72 @@ mod tests {
                 Some(uri.as_str()),
                 "avatar for `{family}` failed proto sanitizer"
             );
+
+            // Runtime avatar URI (real macOS .app PNG when installed, SVG fallback otherwise)
+            let live_uri = harness_family_avatar_uri(family, None)
+                .unwrap_or_else(|| panic!("missing live avatar for `{family}`"));
+            assert_eq!(
+                sanitize_avatar_data_uri(&live_uri).as_deref(),
+                Some(live_uri.as_str()),
+                "live avatar for `{family}` failed proto sanitizer"
+            );
         }
+
+        // Catalog returns sanitized icons for all defined harnesses strictly in RAM
+        let state = Arc::new(Mutex::new(HarnessState::default()));
+        let catalog = build_harness_catalog(&state);
+        let items = catalog["harnesses"].as_array().expect("harnesses array");
+        assert!(items.len() >= 10);
+        for item in items {
+            let id = item["id"].as_str().unwrap_or("");
+            let icon = item["icon"].as_str().unwrap_or("");
+            assert!(
+                sanitize_avatar_data_uri(icon).is_some(),
+                "catalog icon for `{id}` must be valid sanitized data URI"
+            );
+        }
+
+        // Process classification for desktop & CLI AI harnesses
+        assert_eq!(
+            classify_harness_process(
+                "ChatGPT",
+                "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+            ),
+            Some("chatgpt")
+        );
+        assert_eq!(
+            classify_harness_process("Claude", "/Applications/Claude.app/Contents/MacOS/Claude"),
+            Some("claude-code")
+        );
+        assert_eq!(
+            classify_harness_process(
+                "WorkBuddy",
+                "/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"
+            ),
+            Some("workbuddy")
+        );
+        assert_eq!(
+            classify_harness_process(
+                "Qoder CN",
+                "/Applications/Qoder CN.app/Contents/MacOS/Qoder CN"
+            ),
+            Some("qoder")
+        );
+        assert_eq!(
+            classify_harness_process(
+                "DeepSeek Harness",
+                "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness"
+            ),
+            Some("deepseek-harness")
+        );
+        assert_eq!(
+            classify_harness_process("opencode", "/Users/dev/.opencode/bin/opencode"),
+            Some("opencode")
+        );
+        assert_eq!(
+            classify_harness_process("zcode", "/Applications/Z Code.app/Contents/MacOS/Z Code"),
+            Some("zcode")
+        );
 
         // Workspace extraction & clean titles (leading with meaningful names, no duplicate prefix)
         assert_eq!(
@@ -3824,6 +4387,7 @@ mod tests {
                 model: String::new(),
                 pid: Some(101),
                 host_app: Some("Orca".into()),
+                app_bundle_path: None,
                 short_id: Some("aaaa".into()),
             },
             // Same workspace, different harnesses: disambiguate via concise harness suffix.
@@ -3834,6 +4398,7 @@ mod tests {
                 model: String::new(),
                 pid: Some(201),
                 host_app: Some("Orca".into()),
+                app_bundle_path: None,
                 short_id: Some("bbbb".into()),
             },
             DiscoveredSession {
@@ -3843,6 +4408,7 @@ mod tests {
                 model: String::new(),
                 pid: Some(202),
                 host_app: Some("Orca".into()),
+                app_bundle_path: None,
                 short_id: None,
             },
             // Same workspace, SAME harness: disambiguate via concise short id.
@@ -3853,6 +4419,7 @@ mod tests {
                 model: String::new(),
                 pid: Some(301),
                 host_app: Some("Orca".into()),
+                app_bundle_path: None,
                 short_id: Some("7915".into()),
             },
             DiscoveredSession {
@@ -3862,6 +4429,7 @@ mod tests {
                 model: String::new(),
                 pid: Some(302),
                 host_app: Some("Orca".into()),
+                app_bundle_path: None,
                 short_id: Some("a20e".into()),
             },
         ];
