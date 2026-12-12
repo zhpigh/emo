@@ -6,6 +6,17 @@
   "version": "0.3.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-harness",
+  "host_apps": [
+    "Antigravity.app",
+    "Claude.app",
+    "ChatGPT.app",
+    "Codex.app",
+    "WorkBuddy.app",
+    "Qoder CN.app",
+    "DeepSeek Harness.app",
+    "Cursor.app",
+    "Orca.app"
+  ],
   "capabilities": [
     "receive_text",
     "send_text",
@@ -79,6 +90,15 @@
           "target_id": { "type": "string" },
           "display_name": { "type": "string" }
         }
+      },
+      "requires_approval": false
+    },
+    {
+      "name": "harness.catalog",
+      "description": "List installed and running local AI Harnesses with their real in-memory app icons",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
       },
       "requires_approval": false
     }

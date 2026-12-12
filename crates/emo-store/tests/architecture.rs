@@ -123,6 +123,8 @@ fn schema_sql_contains_no_body_or_content_columns() {
         "avatar",
         "avatar_bytes",
         "owner_avatar",
+        "icon",
+        "channel_icon",
     ] {
         assert!(
             !sanitized.contains(forbidden),
@@ -138,8 +140,8 @@ fn facts_db_has_zero_avatar_columns_and_never_persists_avatar_bytes() {
         for (col, _) in &table.columns {
             let low = col.to_ascii_lowercase();
             assert!(
-                !low.contains("avatar"),
-                "table {} must never persist avatar column `{col}` — avatars live strictly in RAM",
+                !low.contains("avatar") && !low.contains("icon"),
+                "table {} must never persist avatar/icon column `{col}` — avatars & icons live strictly in RAM",
                 table.name
             );
         }

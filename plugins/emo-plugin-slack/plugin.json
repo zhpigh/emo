@@ -6,6 +6,9 @@
   "version": "0.3.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-slack",
+  "host_apps": [
+    "Slack.app"
+  ],
   "capabilities": [
     "receive_text",
     "send_text",

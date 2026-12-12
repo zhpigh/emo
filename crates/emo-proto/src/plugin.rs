@@ -25,6 +25,11 @@ pub struct PluginManifest {
     pub optional_env: Vec<String>,
     #[serde(default)]
     pub actions: Vec<PluginActionSpec>,
+    /// Optional declarative list of host desktop `.app` bundle names/paths (e.g. `["Lark.app", "Feishu.app"]`)
+    /// declared by the plugin itself so the host can resolve the real OS app icon strictly in RAM
+    /// without hardcoding channel names in core.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_apps: Vec<String>,
 }
 
 impl PluginManifest {
@@ -65,8 +70,36 @@ impl PluginManifest {
         for action in &self.actions {
             validate_action_name("action.name", &action.name)?;
         }
+        if self.host_apps.len() > 16 {
+            return Err(ProtoError::InvalidManifest(
+                "host_apps must not exceed 16 entries".into(),
+            ));
+        }
+        for app in &self.host_apps {
+            validate_host_app_entry(app)?;
+        }
         Ok(())
     }
+}
+
+fn validate_host_app_entry(value: &str) -> Result<(), ProtoError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err(ProtoError::InvalidManifest(
+            "host_apps entry length must be 1..=256".into(),
+        ));
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(ProtoError::InvalidManifest(
+            "host_apps entry must not contain control characters".into(),
+        ));
+    }
+    if trimmed.contains("..") || trimmed.contains('\\') {
+        return Err(ProtoError::InvalidManifest(
+            "host_apps entry must not contain path traversal".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn validate_action_name(field: &str, value: &str) -> Result<(), ProtoError> {
@@ -197,6 +230,10 @@ pub struct PluginInfo {
     pub last_error: Option<String>,
     #[serde(default)]
     pub actions: Vec<PluginActionSpec>,
+    /// Strictly in-memory sanitized `data:image/...;base64,...` icon (<= 32 KiB) resolved
+    /// from the plugin's real installed desktop app or live runtime status. Never persisted to disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// Plugin-declared platform-unique extension action (two-layer plugin capability model).
@@ -453,5 +490,10 @@ pub enum PluginToHost {
         data: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    /// Optional strictly in-memory runtime channel icon override (`data:image/...;base64,...`, <= 32 KiB).
+    ChannelIcon {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
     },
 }

@@ -6,6 +6,9 @@
   "version": "0.3.0",
   "protocol_version": 1,
   "entrypoint": "bin/emo-plugin-whatsapp",
+  "host_apps": [
+    "WhatsApp.app"
+  ],
   "capabilities": [
     "receive_text",
     "send_text",
