@@ -7,10 +7,11 @@ use emo_proto::{
     StepState, Visibility,
 };
 use emo_store::{
-    APPROVAL_FACT_COLUMNS, FactStore, GOAL_FACT_COLUMNS, GOAL_STEP_FACT_COLUMNS,
-    HANDOFF_FACT_COLUMNS, RESPONDER_RULE_COLUMNS, ROSTER_FACT_COLUMNS, SESSION_FACT_COLUMNS,
-    STEP_RECEIPT_FACT_COLUMNS, SYNC_SCOPE_COLUMNS, SyncResourceType, SyncScope, SyncScopeMode,
-    TASK_FACT_COLUMNS,
+    APPROVAL_FACT_COLUMNS, COGNITIVE_MEMORY_COLUMNS, DOWNSTREAM_ENGINE_COLUMNS,
+    ENTITY_CHANNEL_LINK_COLUMNS, ENTITY_IDENTITY_COLUMNS, FactStore, GOAL_FACT_COLUMNS,
+    GOAL_STEP_FACT_COLUMNS, HANDOFF_FACT_COLUMNS, RESPONDER_RULE_COLUMNS, ROLE_PROFILE_COLUMNS,
+    ROSTER_FACT_COLUMNS, SESSION_FACT_COLUMNS, STEP_RECEIPT_FACT_COLUMNS, SYNC_SCOPE_COLUMNS,
+    SyncResourceType, SyncScope, SyncScopeMode, TASK_FACT_COLUMNS,
 };
 
 #[test]
@@ -22,6 +23,22 @@ fn persisted_schema_matches_exact_metadata_only_allowlist() {
         (
             "approval_facts",
             APPROVAL_FACT_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "cognitive_memories",
+            COGNITIVE_MEMORY_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "downstream_engines",
+            DOWNSTREAM_ENGINE_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "entity_channel_links",
+            ENTITY_CHANNEL_LINK_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "entity_identities",
+            ENTITY_IDENTITY_COLUMNS.iter().copied().collect(),
         ),
         ("goal_facts", GOAL_FACT_COLUMNS.iter().copied().collect()),
         (
@@ -35,6 +52,10 @@ fn persisted_schema_matches_exact_metadata_only_allowlist() {
         (
             "responder_rules",
             RESPONDER_RULE_COLUMNS.iter().copied().collect(),
+        ),
+        (
+            "role_profiles",
+            ROLE_PROFILE_COLUMNS.iter().copied().collect(),
         ),
         (
             "roster_facts",

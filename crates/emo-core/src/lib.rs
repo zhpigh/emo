@@ -7,8 +7,11 @@
 pub mod approval;
 pub mod collab;
 pub mod dispatch;
+pub mod engine;
+pub mod memory;
 pub mod responder;
 pub mod ring;
+pub mod roles;
 pub mod roster;
 pub mod security;
 
@@ -20,10 +23,28 @@ pub use dispatch::{
     DEFAULT_ACTOR_LATENCY_MS, DEFAULT_ACTOR_MAX_CONCURRENCY, DEFAULT_ACTOR_TTL_MS, DispatchEngine,
     DispatchOutcome, MAX_ACTOR_TTL_MS, MAX_GOAL_STEPS, RouteDecision,
 };
+pub use engine::{
+    ApiDialect, CliInvocationPlan, DEFAULT_ENGINE_TIMEOUT_MS, DetectedCli, DownstreamEngineSpec,
+    EngineKind, ExecutionRequest, ExecutionResponse, ExternalBotBridgeDescriptor, HttpRequestSpec,
+    KNOWN_LOCAL_CLIS, MAX_CLI_STDERR_BYTES, MAX_CLI_STDOUT_BYTES, build_cli_invocation,
+    build_external_api_request, detect_local_clis, detect_local_clis_in_path, execute_local_cli,
+    infer_api_dialect, parse_external_api_response,
+};
+pub use memory::{
+    AssembledContext, ContextAssemblyRequest, ContextBudget, DistillApplyReport,
+    DistilledMemoryCandidate, MAX_FACT_KEY_CHARS, MAX_FACT_SUMMARY_CHARS, MemoryCategory,
+    MemoryDistiller, MemoryItem, MemoryLayer, MemorySourceKind, MemoryStatus, RamTurn,
+    assemble_context, estimate_tokens,
+};
 pub use responder::{
     AUTO_REPLY_WINDOW_MS, InboundRoutingDecision, MAX_RESPONDER_EVENTS, ResponderEngine,
 };
 pub use ring::{DEFAULT_MAX_BYTES, DEFAULT_MAX_MESSAGES, RingBuffer, RingEntry};
+pub use roles::{
+    AgentRollupOutcome, AgentTask, AgentTaskState, DEFAULT_BOT_ID, DEFAULT_BOT_MISSION,
+    DEFAULT_BOT_NAME, RoleKind, RoleLifecycle, RoleOrchestrator, RoleReplyPolicy, RoleSpec,
+    default_emo_bot,
+};
 pub use roster::{RosterEngine, RosterSyncOutcome, UnpinOutcome};
 pub use security::{
     canonical_target, constant_time_eq, generate_hex_token, now_unix_ms, sha256_hex,

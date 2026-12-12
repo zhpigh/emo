@@ -238,9 +238,11 @@ dependencies = [
  "emo-proto",
  "hex",
  "rand",
+ "serde",
  "serde_json",
  "sha2",
  "subtle",
+ "tempfile",
  "thiserror",
  "zeroize",
 ]
@@ -310,11 +312,18 @@ dependencies = [
 name = "emo-store"
 version = "0.3.0"
 dependencies = [
+ "chacha20poly1305",
  "emo-proto",
+ "hex",
+ "hkdf",
+ "rand",
  "rusqlite",
  "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

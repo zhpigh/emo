@@ -14,6 +14,18 @@ use emo_proto::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+pub mod vault;
+
+pub use vault::{
+    AccountMergeReport, COGNITIVE_MEMORY_COLUMNS, CognitiveMemoryRecord, DEFAULT_ACCOUNT_ID,
+    DEFAULT_BOT_ID, DEFAULT_BOT_NAME, DOWNSTREAM_ENGINE_COLUMNS, DownstreamEngineKind,
+    DownstreamEngineRecord, ENTITY_CHANNEL_LINK_COLUMNS, ENTITY_IDENTITY_COLUMNS,
+    EncryptedVaultEnvelope, EntityChannelLinkRecord, EntityIdentityRecord, EntityKind,
+    MAX_FACT_KEY_CHARS, MAX_FACT_SUMMARY_CHARS, MAX_MISSION_CHARS, MemoryCategory, MemoryLayer,
+    MemorySourceKind, MemoryStatus, ROLE_PROFILE_COLUMNS, RoleKind, RoleLifecycle,
+    RoleProfileRecord, RoleReplyPolicy, VaultSnapshot, decrypt_vault_payload, normalize_fact_key,
+};
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
@@ -22,6 +34,10 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("invalid persisted reference: {0}")]
     InvalidReference(String),
+    #[error("incognito entity blocks memory persistence: {0}")]
+    IncognitoBlocked(String),
+    #[error("vault encryption/decryption error: {0}")]
+    Crypto(String),
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;
@@ -331,6 +347,97 @@ CREATE TABLE IF NOT EXISTS sync_scopes (
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (resource_type, channel)
 );
+
+CREATE TABLE IF NOT EXISTS downstream_engines (
+    account_id TEXT NOT NULL DEFAULT 'local',
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    command_or_endpoint TEXT NOT NULL,
+    model_override TEXT,
+    api_key_ref TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (account_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_downstream_engines_account_default
+    ON downstream_engines (account_id, is_default DESC, enabled DESC);
+
+CREATE TABLE IF NOT EXISTS role_profiles (
+    account_id TEXT NOT NULL DEFAULT 'local',
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    role_kind TEXT NOT NULL,
+    lifecycle TEXT NOT NULL,
+    parent_bot_id TEXT,
+    engine_id TEXT,
+    mission TEXT NOT NULL,
+    reply_policy TEXT NOT NULL,
+    is_default_bot INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (account_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_role_profiles_account_kind
+    ON role_profiles (account_id, role_kind, is_default_bot DESC);
+
+CREATE TABLE IF NOT EXISTS entity_identities (
+    account_id TEXT NOT NULL DEFAULT 'local',
+    entity_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    entity_kind TEXT NOT NULL,
+    incognito INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (account_id, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS entity_channel_links (
+    account_id TEXT NOT NULL DEFAULT 'local',
+    entity_id TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (account_id, channel, external_id),
+    FOREIGN KEY (account_id, entity_id)
+        REFERENCES entity_identities(account_id, entity_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_entity_channel_links_entity
+    ON entity_channel_links (account_id, entity_id);
+
+CREATE TABLE IF NOT EXISTS cognitive_memories (
+    account_id TEXT NOT NULL DEFAULT 'local',
+    id TEXT NOT NULL,
+    layer TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    fact_key TEXT NOT NULL,
+    fact_digest TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    importance INTEGER NOT NULL,
+    source_kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    expires_at_ms INTEGER,
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (account_id, id),
+    UNIQUE (account_id, layer, owner_id, fact_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cognitive_memories_lookup
+    ON cognitive_memories (account_id, layer, owner_id, status, updated_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_cognitive_memories_expiry
+    ON cognitive_memories (account_id, status, expires_at_ms);
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -415,7 +522,7 @@ pub struct SchemaTable {
 }
 
 pub struct FactStore {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl FactStore {
