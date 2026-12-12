@@ -1,12 +1,14 @@
 use std::time::Instant;
 
+#[cfg(unix)]
+use emo_core::execute_local_cli;
 use emo_core::{
     ApiDialect, ContextAssemblyRequest, ContextBudget, DEFAULT_BOT_ID, DEFAULT_BOT_NAME,
     DownstreamEngineSpec, EngineKind, ExecutionRequest, ExternalBotBridgeDescriptor,
     MAX_FACT_SUMMARY_CHARS, MemoryCategory, MemoryDistiller, MemoryItem, MemoryLayer,
     MemorySourceKind, MemoryStatus, RamTurn, RoleKind, RoleLifecycle, RoleOrchestrator,
     RoleReplyPolicy, RoleSpec, assemble_context, build_cli_invocation, build_external_api_request,
-    detect_local_clis_in_path, execute_local_cli, parse_external_api_response,
+    detect_local_clis_in_path, parse_external_api_response,
 };
 use zeroize::Zeroizing;
 
